@@ -12,18 +12,22 @@ use tracing::{info, warn};
 
 use crate::index::graph::{CPIndex, IndexBackend};
 
-/// The format version declared by the image at `path`.
+/// The `(format_version, schema_version)` declared by the image at `path`.
 ///
 /// `None` when the file is missing or too short to hold a header. The
 /// version is the **mode marker** of the image (ADR-0057 D1): the reader
 /// decides by the bytes on disk, never by the configuration.
-fn image_version(path: &Path) -> Option<u16> {
+fn image_header_versions(path: &Path) -> Option<(u16, u16)> {
     use std::io::Read;
     let mut file = File::open(path).ok()?;
     let mut head = [0u8; crate::binary_header::Header::SIZE];
     file.read_exact(&mut head).ok()?;
     let header = crate::binary_header::Header::deserialize(&head).ok()?;
-    (header.magic == *b"VNDX").then_some(header.format_version)
+    (header.magic == *b"VNDX").then_some((header.format_version, header.schema_version))
+}
+
+fn image_version(path: &Path) -> Option<u16> {
+    image_header_versions(path).map(|(fmt, _)| fmt)
 }
 
 /// Map a crate error onto an `io::Error` (the index file API is `io`-shaped).
@@ -210,16 +214,29 @@ impl CPIndex {
 
         // The ciphertext is released before the index is built: the peak is
         // the ciphertext plus the decrypted payload, never the three.
-        let payload = {
+        // Parse `schema_version` directly from the header bytes already read
+        // (avoids re-opening `path` / TOCTOU and never masks a bad header).
+        let (schema_version, payload) = {
             let bytes = std::fs::read(path)?;
-            let body = &bytes[crate::binary_header::Header::SIZE..];
-            crypto.open_image(body)?
-        };
-        let index = Self::deserialize_payload(&payload, crate::index::graph::VECTOR_INDEX_VERSION)
+            let header = crate::binary_header::Header::deserialize(
+                &bytes[..crate::binary_header::Header::SIZE],
+            )
             .map_err(|e| crate::error::Error::EncryptionCorrupt {
                 artifact: icrypto::ARTIFACT.to_string(),
-                detail: e.to_string(),
+                detail: format!("invalid VNDX header: {e}"),
             })?;
+            let body = &bytes[crate::binary_header::Header::SIZE..];
+            (header.schema_version, crypto.open_image(body)?)
+        };
+        let index = Self::deserialize_payload_with_schema(
+            &payload,
+            crate::index::graph::VECTOR_INDEX_VERSION,
+            schema_version,
+        )
+        .map_err(|e| crate::error::Error::EncryptionCorrupt {
+            artifact: icrypto::ARTIFACT.to_string(),
+            detail: e.to_string(),
+        })?;
         // The image keeps the `MMapFile` backend (without a live mapping): the
         // write path then goes through the atomic tmp+rename, and the file
         // it maps is the **ciphertext** — the plaintext lives in the index.
@@ -291,9 +308,11 @@ impl CPIndex {
 
         let new_index = match &payload {
             // The encrypted image: the payload was decrypted in RAM.
-            Some(payload) => {
-                Self::deserialize_payload(payload, crate::index::graph::VECTOR_INDEX_VERSION)?
-            }
+            Some(payload) => Self::deserialize_payload_with_schema(
+                payload,
+                crate::index::graph::VECTOR_INDEX_VERSION,
+                crate::index::graph::VECTOR_INDEX_COMPACT_SCHEMA,
+            )?,
             // The plaintext image: the bytes are the file's own.
             None => Self::deserialize_from_bytes(&data, false)?,
         };
@@ -425,7 +444,7 @@ fn encrypted_header() -> crate::binary_header::Header {
     crate::binary_header::Header::new(
         *b"VNDX",
         crate::index::graph::VECTOR_INDEX_ENCRYPTED_VERSION,
-        0,
+        crate::index::graph::VECTOR_INDEX_COMPACT_SCHEMA,
     )
 }
 

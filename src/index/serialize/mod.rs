@@ -70,6 +70,7 @@ mod test_util {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         }
     }
 }

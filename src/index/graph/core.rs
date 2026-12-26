@@ -101,6 +101,9 @@ pub struct CPIndex {
     /// before this change.
     #[cfg_attr(not(feature = "encryption"), allow(dead_code))]
     pub(crate) crypto: crate::index::serialize::crypto::HnswImageCryptoSlot,
+    /// Per-instance adaptive `ef_search` state (U-30). Keeps sibling indexes
+    /// and parallel tests isolated from the process-global `static AUTO_TUNE`.
+    pub(crate) auto_tune_state: crate::index::auto_tune::AutoTune,
 }
 #[inline]
 pub(crate) fn cached_norms_for_metric(
@@ -152,6 +155,7 @@ impl CPIndex {
             neighbor_index: crate::index::neighbor_index::HnswNeighborIndex::new(),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         }
     }
 
@@ -225,12 +229,8 @@ impl CPIndex {
             total += std::mem::size_of::<HnswNode>();
         }
         total += self.total_nodes.load(Ordering::Relaxed) as usize * 60;
-        // Rough estimate for neighbor index storage (DashMap entries)
-        for entry in self.neighbor_index.id_to_meta.iter() {
-            let num_layers = *entry.value();
-            total += num_layers
-                * (std::mem::size_of::<(u128, usize)>() + std::mem::size_of::<NeighborVec>());
-        }
+        // Estimate neighbor index storage (compact u32 slot representation).
+        total += self.neighbor_index.estimated_bytes();
         total
     }
 
@@ -1023,32 +1023,35 @@ impl CPIndex {
         m_max: usize,
         current_neighbors: &[u128],
     ) -> Option<NeighborVec> {
-        let n = self.nodes.get(&neighbor_id)?;
-        let nb_v = n.vec_data.as_f32_slice()?;
-        let nb_inv_norm = n.inv_cached_norm;
-
         let mut cand_heap = BinaryHeap::new();
-        let q_norm = if nb_inv_norm > f32::EPSILON {
-            Some(1.0 / nb_inv_norm)
-        } else {
-            None
-        };
-        let q_inv_norm = if nb_inv_norm > f32::EPSILON {
-            Some(nb_inv_norm)
-        } else {
-            None
-        };
-        for &n_target in current_neighbors {
-            if let Some(nt) = self.nodes.get(&n_target) {
-                let d = self.fast_similarity(
-                    nb_v,
-                    q_norm,
-                    q_inv_norm,
-                    &nt,
-                    self.config.distance_metric,
-                );
-                cand_heap.push(NodeSimMin(d, n_target));
+        {
+            let n = self.nodes.get(&neighbor_id)?;
+            let nb_v = n.vec_data.as_f32_slice()?;
+            let nb_inv_norm = n.inv_cached_norm;
+            let q_norm = if nb_inv_norm > f32::EPSILON {
+                Some(1.0 / nb_inv_norm)
+            } else {
+                None
+            };
+            let q_inv_norm = if nb_inv_norm > f32::EPSILON {
+                Some(nb_inv_norm)
+            } else {
+                None
+            };
+            for &n_target in current_neighbors {
+                if let Some(nt) = self.nodes.get(&n_target) {
+                    let d = self.fast_similarity(
+                        nb_v,
+                        q_norm,
+                        q_inv_norm,
+                        &nt,
+                        self.config.distance_metric,
+                    );
+                    cand_heap.push(NodeSimMin(d, n_target));
+                }
             }
+            // Drop `n` before calling `select_neighbors` so no DashMap shard
+            // read guard is held during candidate vector snapshotting (U-28).
         }
         // INV-024 M-8 (reachability): never drop the last remaining
         // incoming link of a node. The just-added reverse link
@@ -1097,18 +1100,12 @@ impl CPIndex {
                 if self.nodes.contains_key(&node_id) {
                     let num_layers = self.neighbor_index.num_layers(node_id).unwrap_or(0);
                     for layer in (0..num_layers).rev() {
-                        // ERR-045: borrow the list instead of cloning it. This
-                        // BFS walks every node's lists during compaction, so
-                        // get_neighbors() here would be O(N×M) allocations.
-                        if let Some(neighbors) =
-                            self.neighbor_index.get_neighbors_ref(node_id, layer)
-                        {
-                            for &neighbor_id in neighbors.iter() {
+                        self.neighbor_index
+                            .for_each_neighbor(node_id, layer, |neighbor_id| {
                                 if seen.insert(neighbor_id) {
                                     queue.push_back(neighbor_id);
                                 }
-                            }
-                        }
+                            });
                     }
                 }
             }
@@ -1125,28 +1122,21 @@ impl CPIndex {
         order
     }
 
-    /// Scans all nodes in the graph and removes neighbor links that point
-    /// to node IDs that no longer exist in `self.nodes` (orphan links).
+    /// Scans orphan links via the reverse index `owners` (FIND-1040, U-32)
+    /// and removes neighbor links pointing to node IDs absent from
+    /// `self.nodes`.
     ///
-    /// Orphan links accumulate when nodes are removed via `apply_delete`
-    /// (which removes the node from `self.nodes` but does not update the
-    /// neighbor lists of surviving nodes). This degrades search quality
-    /// over time because the graph becomes less navigable.
-    ///
-    /// # ponytail
-    /// O(n × m × layers) scan. For ~10M nodes with M=32, that is ~320M
-    /// `contains_key` checks. Do not optimize prematuramente.
+    /// Steady state (0 orphans): zero `NeighborVec` clones, zero `lists`
+    /// lookups, zero write locks — only checks `owners` target keys against
+    /// the live node snapshot. When `D` dead targets exist with mean inbound
+    /// degree `d`, only the `O(D × d)` affected `(owner, layer)` lists are
+    /// mutated.
     ///
     /// # Deadlock avoidance
-    /// DashMap's `iter()` locks **all** shards. Calling `contains_key()` or
-    /// `get_mut()` while the iter lock is held would deadlock. This method
-    /// uses a three-phase approach:
-    ///   1. Snapshot all existing node IDs into a local HashSet.
-    ///   2. Scan neighbor lists under the iter lock (read-only, using the
-    ///      snapshot for existence checks). Record (node_id, layer) pairs
-    ///      that need repair.
-    ///   3. Repair each recorded pair with `get_mut()` — iter lock is
-    ///      released, so only one shard is locked at a time.
+    /// DashMap's `iter()` locks all shards. Phase 1 snapshots live IDs;
+    /// Phase 2 inspects `owners` (read-only) and releases the iter guard
+    /// before Phase 3 mutates `lists` and syncs the inline `neighbor_lists`
+    /// cache (ERR-020).
     pub fn repair_orphan_links(&self) -> FreshHnswReport {
         let start = web_time::Instant::now();
 
@@ -1154,44 +1144,21 @@ impl CPIndex {
         let active_nodes: std::collections::HashSet<u128> =
             self.nodes.iter().map(|kv| *kv.key()).collect();
 
-        // Phase 2: Scan neighbor lists via neighbor_index.for_each(), identify
-        // orphan links (neighbor IDs not in active_nodes). Record (node_id, layer)
-        // pairs that need repair and count all individual orphan links found.
-        let mut scanned_nodes: u64 = 0;
-        let mut total_layers: u64 = 0;
-        let mut orphan_count: u64 = 0;
-        let mut to_repair: Vec<(u128, usize)> = Vec::new();
+        // Phase 2 + 3: Use the reverse index `owners` to locate and scrub
+        // only lists that actually reference dead targets (no full graph clone).
+        let (scanned_nodes, total_layers, orphan_count, repaired_pairs) = self
+            .neighbor_index
+            .repair_orphan_links_using_owners(&active_nodes);
 
-        self.neighbor_index.for_each(|node_id, layers| {
-            scanned_nodes += 1;
-            for (layer_idx, neighbors) in layers.iter().enumerate() {
-                total_layers += 1;
-                let mut layer_has_orphan = false;
-                for &nid in neighbors {
-                    if !active_nodes.contains(&nid) {
-                        orphan_count += 1;
-                        layer_has_orphan = true;
-                    }
-                }
-                if layer_has_orphan {
-                    to_repair.push((node_id, layer_idx));
-                }
-            }
-        });
-
-        // Phase 3: Repair each recorded layer — retain only links whose
-        // target ID exists in active_nodes. Keep the node's inline
-        // `neighbor_lists` cache in sync: `search_layer` (including the
-        // ACORN second-hop expansion) reads the inline cache first and falls
-        // back to `neighbor_index` only when it is empty, so a stale inline
-        // list would keep walking the just-removed orphan edges (ERR-020).
-        for (node_id, layer) in &to_repair {
-            self.neighbor_index
-                .retain_neighbors(*node_id, *layer, |nid| active_nodes.contains(nid));
-            if let Some(repaired) = self.neighbor_index.get_neighbors(*node_id, *layer) {
-                if let Some(mut node_ref) = self.nodes.get_mut(node_id) {
-                    if node_ref.neighbor_lists.len() > *layer {
-                        node_ref.neighbor_lists[*layer] = repaired;
+        // Keep each affected node's inline `neighbor_lists` cache in sync:
+        // `search_layer` (including ACORN second-hop expansion) reads the
+        // inline cache first, so a stale inline list would keep walking the
+        // just-removed orphan edges (ERR-020).
+        for (node_id, layer) in repaired_pairs {
+            if let Some(repaired) = self.neighbor_index.get_neighbors(node_id, layer) {
+                if let Some(mut node_ref) = self.nodes.get_mut(&node_id) {
+                    if node_ref.neighbor_lists.len() > layer {
+                        node_ref.neighbor_lists[layer] = repaired;
                     }
                 }
             }

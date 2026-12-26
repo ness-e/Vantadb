@@ -182,9 +182,11 @@ impl IndexPort for CPIndex {
 
             let mut new_index = match &payload {
                 // The encrypted image: the payload was decrypted in RAM.
-                Some(payload) => {
-                    CPIndex::deserialize_payload(payload, crate::index::graph::VECTOR_INDEX_VERSION)
-                }
+                Some(payload) => CPIndex::deserialize_payload_with_schema(
+                    payload,
+                    crate::index::graph::VECTOR_INDEX_VERSION,
+                    crate::index::graph::VECTOR_INDEX_COMPACT_SCHEMA,
+                ),
                 // The plaintext image: the bytes are the file's own.
                 None => CPIndex::deserialize_from_bytes(&data, false),
             }
@@ -341,8 +343,8 @@ impl IndexPort for CPIndex {
 
     fn layer_neighbors(&self, id: u128, layer: usize) -> Vec<u128> {
         self.neighbor_index
-            .get_neighbors_ref(id, layer)
-            .map(|r| r.iter().copied().collect())
+            .get_neighbors(id, layer)
+            .map(|r| r.into_vec())
             .unwrap_or_default()
     }
 

@@ -851,15 +851,38 @@ fn test_select_neighbors_diversity_prunes_similar() {
     heap.push(NodeSimMin(0.85, 1));
     heap.push(NodeSimMin(0.1, 2));
 
-    // select_neighbors now uses simple top-M (no diversity check):
-    // sorted: [0 (0.9), 1 (0.85), 2 (0.1)] → top 2 = [0, 1]
+    // Algorithm 4 diversity heuristic (U-28):
+    // 0 ([1.0, 0.0], sim=0.9) is selected first.
+    // 1 ([0.99, 0.01], sim=0.85) has sim(1, 0) ≈ 0.9999 > 0.85 → redundant, deferred to discarded.
+    // 2 ([-1.0, 0.0], sim=0.1) has sim(2, 0) = -1.0 <= 0.1 → diverse, kept!
     let selected = index.select_neighbors(heap, 2, |_| false);
     assert_eq!(selected.len(), 2);
     assert!(selected.contains(&0), "best candidate should be selected");
     assert!(
-        selected.contains(&1),
-        "second-best should also be selected with top-M"
+        selected.contains(&2),
+        "diverse candidate should be preferred over redundant node 1"
     );
+    assert!(
+        !selected.contains(&1),
+        "redundant candidate close to already-selected node 0 should be pruned"
+    );
+}
+
+#[test]
+fn test_select_neighbors_diversity_euclidean_prunes_redundant() {
+    let index = make_index(DistanceMetric::Euclidean);
+    // Base node at origin [0, 0].
+    add_node(&index, 0, vec![1.0, 0.0]);
+    add_node(&index, 1, vec![1.2, 0.0]); // dist(1,0)^2 = 0.04 < dist(1,origin)^2 = 1.44 → redundant
+    add_node(&index, 2, vec![0.0, 1.5]); // dist(2,0)^2 = 3.25 > dist(2,origin)^2 = 2.25 → diverse
+
+    let mut heap = BinaryHeap::new();
+    heap.push(NodeSimMin(-1.0, 0));
+    heap.push(NodeSimMin(-1.44, 1));
+    heap.push(NodeSimMin(-2.25, 2));
+
+    let selected = index.select_neighbors(heap, 2, |_| false);
+    assert_eq!(selected.as_slice(), &[0, 2]);
 }
 
 #[test]

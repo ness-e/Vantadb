@@ -46,6 +46,18 @@ pub const VECTOR_INDEX_VERSION: u16 = 8;
 ///   explicit `EncryptionKeyRequired`, never "corrupt" (ADR-0057 D7).
 pub const VECTOR_INDEX_ENCRYPTED_VERSION: u16 = 9;
 
+/// Schema version for the compact CSR/`u32` adjacency layout (U-29).
+///
+/// Carried in `Header::schema_version` so `format_version` stays `8`
+/// (plaintext) / `9` (encrypted) — preserving full compatibility with
+/// `storage/engine/init.rs` encryption-mode detection (`>= 9`) and
+/// `tests/compat_v090.rs`.
+/// - `schema_version = 0`: legacy inline 16-byte `u128` neighbor IDs.
+/// - `schema_version = 1`: compact CSR block with 4-byte `u32` slot indices
+///   (4× smaller adjacency on disk) plus optional overflow table for dangling
+///   orphan IDs.
+pub(crate) const VECTOR_INDEX_COMPACT_SCHEMA: u16 = 1;
+
 /// The highest vector index format version this build can read.
 ///
 /// v9 (the encrypted format) is only readable with the `encryption` feature:

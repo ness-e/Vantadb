@@ -9,7 +9,7 @@ use rand::SeedableRng;
 
 use crate::index::graph::{
     self, CPIndex, HnswNode, IndexBackend, IvfSnapshot, NeighborVec, ScannSnapshot,
-    VECTOR_INDEX_VERSION,
+    VECTOR_INDEX_COMPACT_SCHEMA, VECTOR_INDEX_VERSION,
 };
 use crate::index::ivf::IvfIndex;
 use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
@@ -24,24 +24,38 @@ impl CPIndex {
     }
 
     pub fn serialize_to_writer(&self, w: &mut impl Write) -> std::io::Result<()> {
-        let header = crate::binary_header::Header::new(*b"VNDX", VECTOR_INDEX_VERSION, 0);
+        let header = crate::binary_header::Header::new(
+            *b"VNDX",
+            VECTOR_INDEX_VERSION,
+            VECTOR_INDEX_COMPACT_SCHEMA,
+        );
         w.write_all(&header.serialize())?;
-        self.serialize_payload(w, crate::binary_header::Header::SIZE)
+        self.serialize_payload_with_schema(
+            w,
+            crate::binary_header::Header::SIZE,
+            VECTOR_INDEX_COMPACT_SCHEMA,
+        )
     }
 
     /// Serialize the **payload** of the image — everything after the 16-byte
-    /// cleartext header.
-    ///
-    /// `start_pos` is the byte offset the payload starts at **inside the
-    /// file** (16): the `f32` payloads are 4-byte aligned relative to the
-    /// file start, and the alignment must not depend on whether the payload
-    /// is written in cleartext or sealed into an AEAD envelope (ADR-0057
-    /// W5). 16 is a multiple of 4, so the padding of a standalone payload is
-    /// the same as the padding of the payload inside the file.
+    /// cleartext header (legacy `schema_version = 0`).
+    #[allow(dead_code)]
     pub(crate) fn serialize_payload(
         &self,
         w: &mut impl Write,
         start_pos: usize,
+    ) -> std::io::Result<()> {
+        self.serialize_payload_with_schema(w, start_pos, 0)
+    }
+
+    /// Serialize the payload using the requested `schema_version`:
+    /// - `0`: legacy inline 16-byte `u128` neighbor IDs.
+    /// - `1`: compact CSR block with 4-byte `u32` slot indices (U-29).
+    pub(crate) fn serialize_payload_with_schema(
+        &self,
+        w: &mut impl Write,
+        start_pos: usize,
+        schema_version: u16,
     ) -> std::io::Result<()> {
         let mut pos = start_pos;
 
@@ -109,11 +123,21 @@ impl CPIndex {
         // Build lookup map once (O(N)) — not per-node.
         let neighbor_map: std::collections::HashMap<u128, Vec<NeighborVec>> =
             self.neighbor_index.collect_all().into_iter().collect();
+        let use_compact_csr = schema_version >= VECTOR_INDEX_COMPACT_SCHEMA;
+        let ordered_ids = self.serialization_order();
+        let mut written_ids: Vec<u128> = if use_compact_csr {
+            Vec::with_capacity(ordered_ids.len())
+        } else {
+            Vec::new()
+        };
 
-        for node_id in self.serialization_order() {
+        for node_id in ordered_ids {
             let Some(node) = self.nodes.get(&node_id) else {
                 continue;
             };
+            if use_compact_csr {
+                written_ids.push(node.id);
+            }
             let id_bytes = node.id.to_le_bytes();
             w.write_all(&id_bytes)?;
             pos += id_bytes.len();
@@ -203,22 +227,98 @@ impl CPIndex {
                 }
             }
 
-            if let Some(layers) = neighbor_map.get(&node.id) {
-                let layer_count = layers.len() as u64;
-                let lc = layer_count.to_le_bytes();
-                w.write_all(&lc)?;
-                pos += lc.len();
-                for layer in layers {
-                    let neighbor_count = layer.len() as u64;
-                    let nc = neighbor_count.to_le_bytes();
-                    w.write_all(&nc)?;
-                    pos += nc.len();
-                    for &nid in layer {
-                        let nidb = nid.to_le_bytes();
-                        w.write_all(&nidb)?;
-                        pos += nidb.len();
+            if !use_compact_csr {
+                if let Some(layers) = neighbor_map.get(&node.id) {
+                    let layer_count = layers.len() as u64;
+                    let lc = layer_count.to_le_bytes();
+                    w.write_all(&lc)?;
+                    pos += lc.len();
+                    for layer in layers {
+                        let neighbor_count = layer.len() as u64;
+                        let nc = neighbor_count.to_le_bytes();
+                        w.write_all(&nc)?;
+                        pos += nc.len();
+                        for &nid in layer {
+                            let nidb = nid.to_le_bytes();
+                            w.write_all(&nidb)?;
+                            pos += nidb.len();
+                        }
                     }
                 }
+            }
+        }
+
+        // U-29: compact CSR/u32 adjacency block (schema_version >= 1).
+        // Omitted when no nodes were written so empty images preserve exact
+        // legacy tail offsets.
+        if use_compact_csr && !written_ids.is_empty() {
+            let slot_count = u32::try_from(written_ids.len()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "node count exceeds u32::MAX for compact CSR format",
+                )
+            })?;
+            let mut id_to_slot: std::collections::HashMap<u128, u32> =
+                std::collections::HashMap::with_capacity(written_ids.len());
+            for (idx, &id) in written_ids.iter().enumerate() {
+                id_to_slot.insert(id, idx as u32);
+            }
+
+            w.write_all(&slot_count.to_le_bytes())?;
+
+            let mut layer_degrees: Vec<u32> = Vec::new();
+            let mut edges: Vec<u32> = Vec::new();
+            let mut overflow: Vec<(u64, u128)> = Vec::new();
+            for &id in &written_ids {
+                if let Some(layers) = neighbor_map.get(&id) {
+                    let lc = u16::try_from(layers.len()).map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "layer count exceeds u16::MAX for compact CSR format",
+                        )
+                    })?;
+                    w.write_all(&lc.to_le_bytes())?;
+                    for layer in layers {
+                        let deg = u32::try_from(layer.len()).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "neighbor degree exceeds u32::MAX for compact CSR format",
+                            )
+                        })?;
+                        layer_degrees.push(deg);
+                        for &nid in layer {
+                            match id_to_slot.get(&nid) {
+                                Some(&slot) => edges.push(slot),
+                                None => {
+                                    overflow.push((edges.len() as u64, nid));
+                                    edges.push(u32::MAX);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    w.write_all(&0u16.to_le_bytes())?;
+                }
+            }
+
+            w.write_all(&(layer_degrees.len() as u64).to_le_bytes())?;
+            for deg in layer_degrees {
+                w.write_all(&deg.to_le_bytes())?;
+            }
+            w.write_all(&(edges.len() as u64).to_le_bytes())?;
+            for slot in edges {
+                w.write_all(&slot.to_le_bytes())?;
+            }
+            let overflow_count = u32::try_from(overflow.len()).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "CSR overflow table exceeds u32::MAX",
+                )
+            })?;
+            w.write_all(&overflow_count.to_le_bytes())?;
+            for (edge_idx, raw_id) in overflow {
+                w.write_all(&edge_idx.to_le_bytes())?;
+                w.write_all(&raw_id.to_le_bytes())?;
             }
         }
 
@@ -262,10 +362,14 @@ impl CPIndex {
     /// AEAD envelope (ADR-0057 W5).
     #[cfg(feature = "encryption")]
     pub(crate) fn serialize_payload_to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(self.nodes.len() * 256 + 128);
+        let mut buf = Vec::with_capacity(self.nodes.len() * 128 + 128);
         // INVARIANT (B2b, cat. (b)): `Write` on a `Vec` is infallible.
-        self.serialize_payload(&mut buf, crate::binary_header::Header::SIZE)
-            .expect("Vec::write cannot fail");
+        self.serialize_payload_with_schema(
+            &mut buf,
+            crate::binary_header::Header::SIZE,
+            VECTOR_INDEX_COMPACT_SCHEMA,
+        )
+        .expect("Vec::write cannot fail");
         buf
     }
 
@@ -322,19 +426,38 @@ impl CPIndex {
             return Err(Error::new(ErrorKind::InvalidData, format!("{}", e)));
         }
 
-        Self::deserialize_payload(
+        Self::deserialize_payload_with_schema(
             &data[crate::binary_header::Header::SIZE..],
             header.format_version,
+            header.schema_version,
         )
     }
 
-    /// Deserialize the **payload** of an image — the bytes after the 16-byte
-    /// cleartext header.
-    ///
-    /// `version` is the format version of the payload layout (the encrypted
-    /// image carries a **plaintext** v8 payload inside its envelope).
+    /// Deserialize the **payload** of a legacy (`schema_version = 0`) image.
+    #[allow(dead_code)]
     pub(crate) fn deserialize_payload(data: &[u8], version: u16) -> std::io::Result<Self> {
+        Self::deserialize_payload_with_schema(data, version, 0)
+    }
+
+    /// Deserialize the **payload** of an image — the bytes after the 16-byte
+    /// cleartext header — honoring `schema_version` (`0` = legacy 16B `u128`
+    /// neighbors, `1` = compact CSR/`u32` slot adjacency block).
+    pub(crate) fn deserialize_payload_with_schema(
+        data: &[u8],
+        version: u16,
+        schema_version: u16,
+    ) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind};
+
+        if schema_version > VECTOR_INDEX_COMPACT_SCHEMA {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "Unsupported VNDX schema_version {schema_version} (max {VECTOR_INDEX_COMPACT_SCHEMA})"
+                ),
+            ));
+        }
+        let use_compact_csr = schema_version >= VECTOR_INDEX_COMPACT_SCHEMA;
 
         use crate::index::graph::{HnswConfig, ENTRY_POINT_NONE};
         use dashmap::DashMap;
@@ -449,9 +572,15 @@ impl CPIndex {
 
         let node_count = read_le_u64(data, &mut pos, "node_count")? as usize;
 
-        const MIN_BYTES_PER_NODE: usize = 16 + 4 + 8 + 1 + 8 + 8;
+        // Compact v1 omits the 8-byte inline `layer_count` per node and writes
+        // a 2-byte `csr_layer_count` instead: 39B vs 45B minimum per node.
+        let min_bytes_per_node: usize = if use_compact_csr {
+            16 + 4 + 8 + 1 + 8 + 2
+        } else {
+            16 + 4 + 8 + 1 + 8 + 8
+        };
         let remaining = data.len().saturating_sub(pos);
-        if node_count > remaining / MIN_BYTES_PER_NODE {
+        if node_count > remaining / min_bytes_per_node {
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 format!(
@@ -462,6 +591,11 @@ impl CPIndex {
 
         let mut derived_dim: Option<usize> = None;
         let nodes: DashMap<u128, HnswNode> = DashMap::with_capacity(node_count);
+        let mut parsed_ids: Vec<u128> = if use_compact_csr {
+            Vec::with_capacity(node_count)
+        } else {
+            Vec::new()
+        };
         let mut neighbors_data: std::collections::HashMap<u128, Vec<NeighborVec>> =
             std::collections::HashMap::with_capacity(node_count);
 
@@ -536,38 +670,42 @@ impl CPIndex {
                 _ => VectorRepresentations::None,
             };
 
-            let layer_count = read_le_u64(data, &mut pos, "layer_count")? as usize;
-            let layer_remaining = data.len().saturating_sub(pos);
-            if layer_count > layer_remaining / 8 {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    format!("layer_count ({layer_count}) exceeds remaining data"),
-                ));
-            }
-
-            let mut layers = Vec::with_capacity(layer_count);
-            for _ in 0..layer_count {
-                let neighbor_count = read_le_u64(data, &mut pos, "neighbor_count")? as usize;
-
-                let byte_len = neighbor_count
-                    .checked_mul(16)
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "neighbor_count overflow"))?;
-                let nbr_bytes = take_bytes(data, &mut pos, byte_len, "neighbor ids")?;
-                let mut layer_neighbors = NeighborVec::with_capacity(neighbor_count);
-                for i in 0..neighbor_count {
-                    let start = i * 16;
-                    layer_neighbors.push(u128::from_le_bytes(
-                        nbr_bytes[start..start + 16].try_into().map_err(|e| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                format!("neighbor id at byte {start} expected 16 bytes: {e}"),
-                            )
-                        })?,
+            if use_compact_csr {
+                parsed_ids.push(id);
+            } else {
+                let layer_count = read_le_u64(data, &mut pos, "layer_count")? as usize;
+                let layer_remaining = data.len().saturating_sub(pos);
+                if layer_count > layer_remaining / 8 {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!("layer_count ({layer_count}) exceeds remaining data"),
                     ));
                 }
-                layers.push(layer_neighbors);
+
+                let mut layers = Vec::with_capacity(layer_count);
+                for _ in 0..layer_count {
+                    let neighbor_count = read_le_u64(data, &mut pos, "neighbor_count")? as usize;
+
+                    let byte_len = neighbor_count.checked_mul(16).ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidData, "neighbor_count overflow")
+                    })?;
+                    let nbr_bytes = take_bytes(data, &mut pos, byte_len, "neighbor ids")?;
+                    let mut layer_neighbors = NeighborVec::with_capacity(neighbor_count);
+                    for i in 0..neighbor_count {
+                        let start = i * 16;
+                        layer_neighbors.push(u128::from_le_bytes(
+                            nbr_bytes[start..start + 16].try_into().map_err(|e| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    format!("neighbor id at byte {start} expected 16 bytes: {e}"),
+                                )
+                            })?,
+                        ));
+                    }
+                    layers.push(layer_neighbors);
+                }
+                neighbors_data.insert(id, layers);
             }
-            neighbors_data.insert(id, layers);
 
             // FIND-494: capture the first parsed dimension for free (no
             // extra pass) — ground truth to validate the persisted field
@@ -597,6 +735,169 @@ impl CPIndex {
                     neighbor_lists,
                 },
             );
+        }
+
+        // U-29: read compact CSR/u32 adjacency block when schema_version >= 1.
+        if use_compact_csr && !parsed_ids.is_empty() {
+            let slot_bytes = take_bytes(data, &mut pos, 4, "csr_slot_count")?;
+            let slot_count =
+                u32::from_le_bytes(slot_bytes.try_into().map_err(|e| {
+                    Error::new(ErrorKind::InvalidData, format!("csr_slot_count: {e}"))
+                })?) as usize;
+            if slot_count != parsed_ids.len() {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "csr_slot_count ({slot_count}) != parsed node_count ({})",
+                        parsed_ids.len()
+                    ),
+                ));
+            }
+
+            let lc_bytes = take_bytes(
+                data,
+                &mut pos,
+                slot_count.checked_mul(2).ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidData, "csr_layer_counts overflow")
+                })?,
+                "csr_layer_counts",
+            )?;
+            let mut layer_counts: Vec<usize> = Vec::with_capacity(slot_count);
+            let mut sum_layers: usize = 0;
+            for i in 0..slot_count {
+                let lc = u16::from_le_bytes([lc_bytes[i * 2], lc_bytes[i * 2 + 1]]) as usize;
+                layer_counts.push(lc);
+                sum_layers = sum_layers
+                    .checked_add(lc)
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "csr sum_layers overflow"))?;
+            }
+
+            let total_layers = read_le_u64(data, &mut pos, "csr_total_layers")? as usize;
+            if total_layers != sum_layers {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "csr_total_layers ({total_layers}) != sum of layer_counts ({sum_layers})"
+                    ),
+                ));
+            }
+
+            let deg_byte_len = total_layers
+                .checked_mul(4)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "csr_degrees overflow"))?;
+            let deg_bytes = take_bytes(data, &mut pos, deg_byte_len, "csr_degrees")?;
+            let mut layer_degrees: Vec<usize> = Vec::with_capacity(total_layers);
+            let mut sum_edges: usize = 0;
+            for i in 0..total_layers {
+                let start = i * 4;
+                let deg =
+                    u32::from_le_bytes(deg_bytes[start..start + 4].try_into().map_err(|e| {
+                        Error::new(ErrorKind::InvalidData, format!("csr_degree: {e}"))
+                    })?) as usize;
+                layer_degrees.push(deg);
+                sum_edges = sum_edges
+                    .checked_add(deg)
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "csr sum_edges overflow"))?;
+            }
+
+            let edge_count = read_le_u64(data, &mut pos, "csr_edge_count")? as usize;
+            if edge_count != sum_edges {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!("csr_edge_count ({edge_count}) != sum of degrees ({sum_edges})"),
+                ));
+            }
+
+            let edge_byte_len = edge_count
+                .checked_mul(4)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "csr_edges overflow"))?;
+            let edge_bytes = take_bytes(data, &mut pos, edge_byte_len, "csr_edges")?;
+            let mut edges: Vec<u32> = Vec::with_capacity(edge_count);
+            for i in 0..edge_count {
+                let start = i * 4;
+                edges.push(u32::from_le_bytes(
+                    edge_bytes[start..start + 4].try_into().map_err(|e| {
+                        Error::new(ErrorKind::InvalidData, format!("csr_edge: {e}"))
+                    })?,
+                ));
+            }
+
+            let ov_bytes = take_bytes(data, &mut pos, 4, "csr_overflow_count")?;
+            let overflow_count = u32::from_le_bytes(ov_bytes.try_into().map_err(|e| {
+                Error::new(ErrorKind::InvalidData, format!("csr_overflow_count: {e}"))
+            })?) as usize;
+            if overflow_count > edge_count {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "csr_overflow_count ({overflow_count}) exceeds edge_count ({edge_count})"
+                    ),
+                ));
+            }
+            let ov_byte_len = overflow_count
+                .checked_mul(24)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "csr_overflow overflow"))?;
+            let ov_remaining = data.len().saturating_sub(pos);
+            if ov_byte_len > ov_remaining {
+                return Err(Error::new(
+                    ErrorKind::UnexpectedEof,
+                    format!(
+                        "Truncated csr_overflow entries: need {ov_byte_len} bytes, have {ov_remaining}"
+                    ),
+                ));
+            }
+            let mut overflow_map: std::collections::HashMap<usize, u128> =
+                std::collections::HashMap::with_capacity(overflow_count);
+            for _ in 0..overflow_count {
+                let idx = read_le_u64(data, &mut pos, "csr_overflow_idx")? as usize;
+                let raw_id = read_le_u128(data, &mut pos, "csr_overflow_id")?;
+                if idx >= edge_count {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!("csr_overflow_idx ({idx}) out of bounds (edge_count={edge_count})"),
+                    ));
+                }
+                if overflow_map.insert(idx, raw_id).is_some() {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!("duplicate csr_overflow_idx ({idx})"),
+                    ));
+                }
+            }
+
+            let mut deg_cursor = 0usize;
+            let mut edge_cursor = 0usize;
+            for (slot_idx, &node_id) in parsed_ids.iter().enumerate() {
+                let lc = layer_counts[slot_idx];
+                let mut layers = Vec::with_capacity(lc);
+                for _ in 0..lc {
+                    let deg = layer_degrees[deg_cursor];
+                    deg_cursor += 1;
+                    let mut layer_neighbors = NeighborVec::with_capacity(deg);
+                    for _ in 0..deg {
+                        let edge_slot = edges[edge_cursor];
+                        let nid = if edge_slot == u32::MAX {
+                            *overflow_map.get(&edge_cursor).ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::InvalidData,
+                                    format!("missing CSR overflow entry for edge {edge_cursor}"),
+                                )
+                            })?
+                        } else {
+                            *parsed_ids.get(edge_slot as usize).ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::InvalidData,
+                                    format!("CSR neighbor slot {edge_slot} out of bounds"),
+                                )
+                            })?
+                        };
+                        edge_cursor += 1;
+                        layer_neighbors.push(nid);
+                    }
+                    layers.push(layer_neighbors);
+                }
+                neighbors_data.insert(node_id, layers);
+            }
         }
 
         // v8: deserialize optional IVF index data (version >= 8)
@@ -691,6 +992,7 @@ impl CPIndex {
             // 0 for an empty index (derived lazily / adoptable, FIND-411).
             vector_dim: AtomicUsize::new(restored_dim),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         })
     }
 }
@@ -770,6 +1072,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -814,6 +1117,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -861,6 +1165,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -908,6 +1213,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -1002,6 +1308,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let data = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&data, true).unwrap();
@@ -1241,6 +1548,152 @@ mod tests {
     }
 
     #[test]
+    fn compact_csr_schema_v1_roundtrip_and_smaller_than_legacy_v0() {
+        let index = CPIndex::new_with_config(HnswConfig {
+            m: 8,
+            m_max0: 16,
+            ef_construction: 32,
+            ef_search: 32,
+            ml: 1.0 / (8_f64).ln(),
+            distance_metric: DistanceMetric::Cosine,
+            flat_threshold: None,
+            ..HnswConfig::default()
+        });
+        for i in 0..64u128 {
+            let v: Vec<f32> = (0..8)
+                .map(|d| ((i as usize * 7 + d) as f32).sin() + 0.1)
+                .collect();
+            index
+                .add(
+                    i + 1,
+                    FilterBitset::all_set(),
+                    VectorRepresentations::Full(v),
+                    0,
+                )
+                .expect("insert");
+        }
+
+        // Legacy schema_version = 0 image (16B per neighbor ID).
+        let v0_header = crate::binary_header::Header::new(*b"VNDX", VECTOR_INDEX_VERSION, 0);
+        let mut v0_bytes = v0_header.serialize().to_vec();
+        index
+            .serialize_payload_with_schema(&mut v0_bytes, crate::binary_header::Header::SIZE, 0)
+            .expect("serialize v0");
+
+        // New compact CSR schema_version = 1 image (4B u32 slots per neighbor).
+        let v1_bytes = index.serialize_to_bytes();
+        let v1_header = crate::binary_header::Header::deserialize(&v1_bytes[..16]).unwrap();
+        assert_eq!(v1_header.format_version, VECTOR_INDEX_VERSION);
+        assert_eq!(v1_header.schema_version, VECTOR_INDEX_COMPACT_SCHEMA);
+        assert!(
+            v1_bytes.len() < v0_bytes.len(),
+            "compact CSR schema v1 ({}B) must be smaller than legacy v0 ({}B)",
+            v1_bytes.len(),
+            v0_bytes.len()
+        );
+
+        // Both decode identically and v0 re-saves cleanly as v1.
+        let from_v0 = CPIndex::deserialize_from_bytes(&v0_bytes, false).expect("decode v0");
+        let from_v1 = CPIndex::deserialize_from_bytes(&v1_bytes, false).expect("decode v1");
+        assert_eq!(from_v0.nodes.len(), from_v1.nodes.len());
+        assert_eq!(from_v0.get_entry_point(), from_v1.get_entry_point());
+        for id in 1..=64u128 {
+            assert_eq!(
+                from_v0.neighbor_index.get_neighbors(id, 0),
+                from_v1.neighbor_index.get_neighbors(id, 0),
+                "layer-0 neighbors mismatch for node {id}"
+            );
+        }
+
+        let upgraded = from_v0.serialize_to_bytes();
+        let up_hdr = crate::binary_header::Header::deserialize(&upgraded[..16]).unwrap();
+        assert_eq!(up_hdr.schema_version, VECTOR_INDEX_COMPACT_SCHEMA);
+    }
+
+    #[test]
+    fn compact_csr_schema_v1_preserves_dangling_orphan_via_overflow() {
+        let index = single_full_node_index();
+        let mut neighbors = index.neighbor_index.get_neighbors(42, 0).unwrap();
+        neighbors.push(999_999u128);
+        index.neighbor_index.set_neighbors(42, 0, neighbors);
+
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, false).expect("decode with overflow");
+        let got = deser.neighbor_index.get_neighbors(42, 0).unwrap();
+        assert!(
+            got.contains(&999_999u128),
+            "dangling orphan ID must be preserved via CSR overflow table: {got:?}"
+        );
+        assert!(got.contains(&99u128));
+    }
+
+    #[test]
+    fn deserialize_rejects_future_schema_version() {
+        let index = single_full_node_index();
+        let mut bytes = index.serialize_to_bytes();
+        bytes[6..8].copy_from_slice(&99u16.to_le_bytes());
+        let err = unwrap_io_err(CPIndex::deserialize_from_bytes(&bytes, false));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("schema_version"));
+    }
+
+    #[test]
+    fn deserialize_rejects_absurd_csr_overflow_count_without_oom() {
+        // Layout before trailing ivf_present (1B) + vector_dim (8B):
+        // overflow_count (u32, 4B) at len - 13..len - 9 when overflow is empty.
+        let index = single_full_node_index();
+        let mut bytes = index.serialize_to_bytes();
+        let ov_offset = bytes.len() - 13;
+        bytes[ov_offset..ov_offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = unwrap_io_err(CPIndex::deserialize_from_bytes(&bytes, false));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("csr_overflow_count"));
+    }
+
+    #[test]
+    fn deserialize_rejects_duplicate_and_oob_csr_overflow_idx() {
+        let index = single_full_node_index();
+        let mut neighbors = index.neighbor_index.get_neighbors(42, 0).unwrap();
+        neighbors.push(999_999u128);
+        index.neighbor_index.set_neighbors(42, 0, neighbors);
+        let base = index.serialize_to_bytes();
+        // Trailing layout with 1 overflow entry:
+        // [overflow_idx: u64 (8B)][raw_id: u128 (16B)][ivf_present: 1B][vector_dim: 8B]
+        let idx_offset = base.len() - (8 + 16 + 1 + 8);
+
+        let mut oob = base.clone();
+        oob[idx_offset..idx_offset + 8].copy_from_slice(&9999u64.to_le_bytes());
+        let err = unwrap_io_err(CPIndex::deserialize_from_bytes(&oob, false));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("out of bounds"));
+
+        // Inject a second identical overflow entry (idx = 1, same as existing).
+        let mut dup = Vec::with_capacity(base.len() + 24);
+        let ov_count_offset = idx_offset - 4;
+        dup.extend_from_slice(&base[..ov_count_offset]);
+        dup.extend_from_slice(&2u32.to_le_bytes());
+        dup.extend_from_slice(&base[idx_offset..idx_offset + 24]);
+        dup.extend_from_slice(&base[idx_offset..idx_offset + 24]);
+        dup.extend_from_slice(&base[idx_offset + 24..]);
+        let err = unwrap_io_err(CPIndex::deserialize_from_bytes(&dup, false));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn compact_csr_schema_v1_roundtrips_vectorless_nodes() {
+        let index = CPIndex::new();
+        for id in [1u128, 2, 3] {
+            index
+                .add(id, FilterBitset::new(), VectorRepresentations::None, 0)
+                .expect("vectorless insert");
+        }
+        let bytes = index.serialize_to_bytes();
+        let deser = CPIndex::deserialize_from_bytes(&bytes, false).expect("decode vectorless v1");
+        assert_eq!(deser.nodes.len(), 3);
+    }
+
+    #[test]
     fn serialize_mmapfull_none_fails() {
         let nodes = dashmap::DashMap::new();
         let neighbor_index = crate::index::neighbor_index::HnswNeighborIndex::new();
@@ -1274,6 +1727,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let err = index
             .serialize_to_writer(&mut std::io::Cursor::new(Vec::new()))
@@ -1425,6 +1879,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -1471,6 +1926,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -1520,6 +1976,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
@@ -1569,6 +2026,7 @@ mod tests {
             scann_rebuild_lock: parking_lot::Mutex::new(()),
             vector_dim: AtomicUsize::new(0),
             crypto: Default::default(),
+            auto_tune_state: crate::index::auto_tune::AutoTune::new_instance(),
         };
         let bytes = index.serialize_to_bytes();
         let deser = CPIndex::deserialize_from_bytes(&bytes, true).unwrap();
