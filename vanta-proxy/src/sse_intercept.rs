@@ -42,6 +42,21 @@ pub(crate) struct Accumulated {
 /// `server::MAX_TRANSLATED_RESPONSE_BYTES`).
 pub(crate) const MAX_SSE_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Unbuffered remainder of an upstream SSE stream captured after hitting
+/// [`MAX_SSE_CAPTURE_BYTES`].
+pub(crate) struct StreamTail {
+    pub first_chunk: Bytes,
+    pub rest: axum::body::BodyDataStream,
+}
+
+impl std::fmt::Debug for StreamTail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamTail")
+            .field("first_chunk_len", &self.first_chunk.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Buffered stream: original chunk boundaries (for verbatim replay) plus the
 /// concatenated bytes (for parsing). Both share one refcounted `Bytes`
 /// allocation (single copy, no 2× RAM overhead).
@@ -52,9 +67,10 @@ pub(crate) struct StreamCapture {
     /// `true` when the upstream stream exceeded [`MAX_SSE_CAPTURE_BYTES`] and
     /// capture stopped at the last intact chunk boundary. When `true`, `full`
     /// is left empty so no partial or multi-event-truncated memory tool call
-    /// can be extracted or executed.
-    #[allow(dead_code)] // read in server.rs follow-up to stream tail / audit truncation
+    /// can be extracted or executed, and `tail` carries the unbuffered
+    /// remainder for verbatim streaming.
     pub truncated: bool,
+    pub tail: Option<StreamTail>,
 }
 
 /// Drain a response body into memory up to [`MAX_SSE_CAPTURE_BYTES`],
@@ -73,13 +89,15 @@ pub(crate) async fn drain(body: Body) -> Result<StreamCapture, ProxyError> {
 ///
 /// If adding the next chunk would exceed `cap`, capture stops before that
 /// chunk (never slicing a `Bytes` chunk), emits `tracing::warn!`, marks
-/// `truncated = true`, and leaves `full` empty so callers cannot extract or
-/// execute a partial or mid-arguments tool call.
+/// `truncated = true`, leaves `full` empty so callers cannot extract or
+/// execute a partial or mid-arguments tool call, and stores the overflow chunk
+/// plus remaining stream in `tail` for verbatim streaming.
 async fn drain_with_cap(body: Body, cap: usize) -> Result<StreamCapture, ProxyError> {
     use futures::StreamExt;
     let mut buf = Vec::new();
     let mut boundaries = Vec::new();
     let mut truncated = false;
+    let mut tail = None;
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| ProxyError::Forward(format!("stream read: {e}")))?;
@@ -93,8 +111,12 @@ async fn drain_with_cap(body: Body, cap: usize) -> Result<StreamCapture, ProxyEr
                 cap,
                 buffered = buf.len(),
                 chunk_bytes = chunk.len(),
-                "SSE capture cap reached; stopping capture and disabling tool interception"
+                "SSE capture cap reached; stopping capture, disabling tool interception, and streaming remainder verbatim"
             );
+            tail = Some(StreamTail {
+                first_chunk: chunk,
+                rest: stream,
+            });
             break;
         }
         buf.extend_from_slice(&chunk);
@@ -112,10 +134,32 @@ async fn drain_with_cap(body: Body, cap: usize) -> Result<StreamCapture, ProxyEr
         chunks,
         full,
         truncated,
+        tail,
     })
 }
 
+/// Replay a [`StreamCapture`] verbatim under the original status/headers,
+/// streaming any unbuffered [`StreamTail`] after the captured prefix without
+/// buffering it in memory.
+pub(crate) fn replay_capture(
+    parts: http::response::Parts,
+    captured: StreamCapture,
+) -> axum::response::Response<Body> {
+    use futures::{stream, StreamExt};
+    let prefix = stream::iter(captured.chunks.into_iter().map(Ok::<Bytes, std::io::Error>));
+    let body = match captured.tail {
+        Some(tail) => {
+            let first = stream::once(async move { Ok::<Bytes, std::io::Error>(tail.first_chunk) });
+            let rest = tail.rest.map(|item| item.map_err(std::io::Error::other));
+            Body::from_stream(prefix.chain(first).chain(rest))
+        }
+        None => Body::from_stream(prefix),
+    };
+    axum::response::Response::from_parts(parts, body)
+}
+
 /// Replay buffered chunks verbatim under the original status/headers.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn replay(
     parts: http::response::Parts,
     chunks: Vec<Bytes>,
@@ -482,6 +526,7 @@ mod tests {
 
     #[test]
     fn drain_with_cap_exact_fit_is_not_truncated() {
+        use futures::StreamExt;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -497,13 +542,24 @@ mod tests {
             .await
             .expect("drain");
             assert!(!captured.truncated);
+            assert!(captured.tail.is_none());
             assert_eq!(captured.full.as_ref(), b"abcde");
             assert_eq!(captured.chunks, vec![Bytes::from("abc"), Bytes::from("de")]);
+
+            let (parts, _) = axum::response::Response::new(Body::empty()).into_parts();
+            let replayed = replay_capture(parts, captured);
+            let mut stream = replayed.into_body().into_data_stream();
+            let mut got = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                got.push(chunk.expect("chunk"));
+            }
+            assert_eq!(got, vec![Bytes::from("abc"), Bytes::from("de")]);
         });
     }
 
     #[test]
     fn drain_with_cap_truncates_at_chunk_boundary_without_slicing() {
+        use futures::StreamExt;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -521,21 +577,36 @@ mod tests {
             .expect("drain");
             assert!(captured.truncated);
             assert!(captured.full.is_empty());
+            assert!(captured.tail.is_some());
             assert_eq!(captured.chunks, vec![Bytes::from("abc")]);
+
+            let (parts, _) = axum::response::Response::new(Body::empty()).into_parts();
+            let replayed = replay_capture(parts, captured);
+            let mut stream = replayed.into_body().into_data_stream();
+            let mut got = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                got.push(chunk.expect("chunk"));
+            }
+            assert_eq!(
+                got,
+                vec![Bytes::from("abc"), Bytes::from("def"), Bytes::from("ghi")]
+            );
         });
     }
 
     #[test]
     fn drain_with_cap_oversized_first_chunk_buffers_nothing() {
+        use futures::StreamExt;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("rt");
         rt.block_on(async move {
             let captured = drain_with_cap(
-                Body::from_stream(futures::stream::iter([Ok::<_, std::convert::Infallible>(
-                    Bytes::from("abcdef"),
-                )])),
+                Body::from_stream(futures::stream::iter([
+                    Ok::<_, std::convert::Infallible>(Bytes::from("abcdef")),
+                    Ok(Bytes::from("ghi")),
+                ])),
                 5,
             )
             .await
@@ -543,11 +614,22 @@ mod tests {
             assert!(captured.truncated);
             assert!(captured.full.is_empty());
             assert!(captured.chunks.is_empty());
+            assert!(captured.tail.is_some());
+
+            let (parts, _) = axum::response::Response::new(Body::empty()).into_parts();
+            let replayed = replay_capture(parts, captured);
+            let mut stream = replayed.into_body().into_data_stream();
+            let mut got = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                got.push(chunk.expect("chunk"));
+            }
+            assert_eq!(got, vec![Bytes::from("abcdef"), Bytes::from("ghi")]);
         });
     }
 
     #[test]
     fn drain_with_cap_prevents_partial_tool_call_extraction() {
+        use futures::StreamExt;
         let chunk1 = concat!(
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",",
             "\"type\":\"function\",\"function\":{\"name\":\"vanta_memory_capture\",\"arguments\":\"\"}}]}}]}\n\n",
@@ -582,10 +664,21 @@ mod tests {
             .await
             .expect("drain");
             assert!(captured.truncated);
+            assert!(captured.tail.is_some());
             assert_eq!(captured.chunks, vec![Bytes::from_static(chunk1.as_bytes())]);
             let events = data_events(&captured.full);
             assert!(events.is_empty());
             assert!(crate::memory_tools::extract(&openai_message(&events)).is_empty());
+
+            let (parts, _) = axum::response::Response::new(Body::empty()).into_parts();
+            let replayed = replay_capture(parts, captured);
+            let mut stream = replayed.into_body().into_data_stream();
+            let mut got = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                got.extend_from_slice(&chunk.expect("chunk"));
+            }
+            let expected = format!("{chunk1}{chunk2}");
+            assert_eq!(got, expected.as_bytes());
         });
     }
 

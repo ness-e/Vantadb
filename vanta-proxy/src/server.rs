@@ -811,6 +811,13 @@ impl AppState {
                 Ok(captured) => captured,
                 Err(e) => return e.into_response(),
             };
+            if captured.truncated {
+                tracing::warn!(
+                    buffered_chunks = captured.chunks.len(),
+                    "SSE capture cap exceeded; tool interception disabled, streaming remainder verbatim"
+                );
+                return sse_intercept::replay_capture(parts, captured);
+            }
             let events = sse_intercept::data_events(&captured.full);
             let message = match protocol {
                 Protocol::OpenAI => sse_intercept::openai_message(&events),
@@ -826,13 +833,13 @@ impl AppState {
                     remaining_calls = calls.len(),
                     "memory-tool loop finished"
                 );
-                return sse_intercept::replay(parts, captured.chunks);
+                return sse_intercept::replay_capture(parts, captured);
             }
 
             // Unparseable current body → cannot rebuild history; replay.
             let Ok(mut request) = serde_json::from_slice::<serde_json::Value>(current.as_ref())
             else {
-                return sse_intercept::replay(parts, captured.chunks);
+                return sse_intercept::replay_capture(parts, captured);
             };
             let mut results = Vec::with_capacity(calls.len());
             for call in calls {
@@ -879,7 +886,7 @@ impl AppState {
             memory_tools::append_exchange(protocol, &mut request, &message, &results);
             current = match serde_json::to_vec(&request) {
                 Ok(bytes) => Bytes::from(bytes),
-                Err(_) => return sse_intercept::replay(parts, captured.chunks),
+                Err(_) => return sse_intercept::replay_capture(parts, captured),
             };
         }
     }
