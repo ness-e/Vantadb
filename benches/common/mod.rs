@@ -77,6 +77,29 @@ pub fn gen_f32(count: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
         .collect()
 }
 
+/// Generate `count` deterministic L2-normalized vectors of `dim` dimensions
+/// centered in `[-1, 1)` by rescaling [`gen_f32`] and normalizing non-zero
+/// vectors (preserving cosine-similarity symmetry across benches).
+pub fn gen_unit_f32(count: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
+    gen_f32(count, dim, seed)
+        .into_iter()
+        .map(|mut v| {
+            let mut norm_sq = 0.0f32;
+            for x in &mut v {
+                *x = *x * 2.0 - 1.0;
+                norm_sq += *x * *x;
+            }
+            let norm = norm_sq.sqrt();
+            if norm > 0.0 {
+                for x in &mut v {
+                    *x /= norm;
+                }
+            }
+            v
+        })
+        .collect()
+}
+
 /// Serialize vectors as little-endian f32 flat buffer with header:
 /// magic `VNDS` + u32 version + u32 dim + u32 count, then dim*count f32 LE.
 pub fn write_dataset(path: &str, data: &[Vec<f32>]) {

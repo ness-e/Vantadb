@@ -18,6 +18,18 @@
 //!   corpus loaded once outside the timed region).
 //! - Search latency histogram computed per query and printed as p50/p95/p99,
 //!   plus recall@10 against the file ground truth (untimed).
+//!
+//! ## Memory / RAM requirements (U-143)
+//! - Current corpus (`glove-100`, 100k × 100d `f32`):
+//!   - `train.f32` on disk: `40 MB` (`100_000 * 100 * 4 B`).
+//!   - `to_vecs()` (`Vec<Vec<f32>>`) + in-memory `CPIndex` copy + HNSW graph
+//!     (`m=16, m_max0=32`): ~150–300 MB peak estimated while Criterion holds
+//!     `vectors` and the built index simultaneously.
+//!   - Recommended host RAM: **≥ 2 GB free** (comfortable on 4–8 GB+ CI runners).
+//! - Legacy/superseded corpus (`100k × 1536d`, referenced in U-143):
+//!   - Raw vectors alone are `614.4 MB` per copy (`~1.2+ GB` for `vectors` +
+//!     `CPIndex` before graph overhead). Do not run concurrently with other
+//!     heavy release builds or memory-intensive benches.
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::time::{Duration, Instant};

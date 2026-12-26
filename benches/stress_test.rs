@@ -1,6 +1,16 @@
 // ponytail: blanket allow — unwraps with documented invariants; documented per-call.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+//! Storage point-lookup & Bloom-filter negative-lookup benchmark.
+//!
+//! Status (U-141 / FIND-666):
+//! - Already updated by `FIND-666` to sample 1,024 Zipf-like hot/cold keys
+//!   (instead of a single fixed key) across `100_000` nodes (`1_000_000` with
+//!   `STRESS_LEVEL=ULTRA`).
+//! - Scope limitation: **read-only and single-threaded** (no concurrent
+//!   writers or mixed R/W load). For mixed 1-writer / T-reader concurrency,
+//!   use `benches/bench_concurrent.rs`.
+
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};

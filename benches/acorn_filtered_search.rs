@@ -17,8 +17,6 @@
 //! Run: cargo bench --bench acorn_filtered_search
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::hint::black_box;
 use vantadb::index::{auto_tune::AutoTune, cosine_sim_f32, CPIndex, HnswConfig, IndexType};
 use vantadb::node::{DistanceMetric, FilterBitset, VectorRepresentations};
@@ -31,22 +29,6 @@ const N_QUERIES: usize = 200;
 const TOP_K: usize = 10;
 const CORPUS_SEED: u64 = 42;
 const QUERY_SEED: u64 = 1042;
-
-fn generate_vectors(count: usize, dims: usize, seed: u64) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut vectors = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut vec: Vec<f32> = (0..dims).map(|_| rng.random_range(-1.0..1.0)).collect();
-        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for v in &mut vec {
-                *v /= norm;
-            }
-        }
-        vectors.push(vec);
-    }
-    vectors
-}
 
 fn brute_force_filtered_knn(
     query: &[f32],
@@ -67,8 +49,9 @@ fn brute_force_filtered_knn(
 fn bench_acorn(c: &mut Criterion) {
     AutoTune::set_ef(100);
 
-    let raw_vectors = generate_vectors(N_VECTORS, DIMS, CORPUS_SEED);
-    let queries = generate_vectors(N_QUERIES, DIMS, QUERY_SEED);
+    // Deterministic centered unit-norm vectors shared via `common::gen_unit_f32` (U-140).
+    let raw_vectors = common::gen_unit_f32(N_VECTORS, DIMS, CORPUS_SEED);
+    let queries = common::gen_unit_f32(N_QUERIES, DIMS, QUERY_SEED);
 
     // Bitsets encode selectivity levels (nested: bit0 ⊂ bit1 ⊂ bit2 ⊂ bit3).
     let mut dataset = Vec::with_capacity(N_VECTORS);

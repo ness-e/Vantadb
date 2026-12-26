@@ -15,8 +15,6 @@
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use dashmap::DashMap;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::hint::black_box;
 use std::time::Instant;
 use vantadb::index::ivf::{IvfConfig, IvfIndex};
@@ -24,6 +22,8 @@ use vantadb::index::{
     cosine_sim_f32, CPIndex, HnswConfig, HnswNode, IndexType, VectorRepresentations,
 };
 use vantadb::node::{DistanceMetric, FilterBitset};
+
+mod common;
 
 const DIMS: usize = 128;
 const N_VECTORS: usize = 10_000;
@@ -33,22 +33,6 @@ const SEED: u64 = 42;
 
 const NLIST_SWEEP: &[usize] = &[25, 100, 400];
 const NPROBE_SWEEP: &[usize] = &[1, 5, 10];
-
-fn generate_vectors(count: usize, dims: usize, seed: u64) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut vectors = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut vec: Vec<f32> = (0..dims).map(|_| rng.random_range(-1.0..1.0)).collect();
-        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for v in &mut vec {
-                *v /= norm;
-            }
-        }
-        vectors.push(vec);
-    }
-    vectors
-}
 
 /// Build the DashMap<node> representation IvfIndex::build consumes.
 fn make_nodes(dataset: &[(u128, Vec<f32>)]) -> DashMap<u128, HnswNode> {
@@ -154,14 +138,15 @@ fn bench_ivf(c: &mut Criterion) {
     let mut group = c.benchmark_group("ivf_bench");
     group.sample_size(10);
 
-    let raw_vectors = generate_vectors(N_VECTORS, DIMS, SEED);
+    // Deterministic centered unit-norm vectors shared via `common::gen_unit_f32` (U-140).
+    let raw_vectors = common::gen_unit_f32(N_VECTORS, DIMS, SEED);
     let dataset: Vec<(u128, Vec<f32>)> = raw_vectors
         .into_iter()
         .enumerate()
         .map(|(i, v)| (i as u128, v))
         .collect();
     let nodes = make_nodes(&dataset);
-    let queries = generate_vectors(N_QUERIES, DIMS, SEED + 1000);
+    let queries = common::gen_unit_f32(N_QUERIES, DIMS, SEED + 1000);
 
     // `VANTA_BENCH_LAZY_ONLY=1` skips the minutes-long sweeps below and runs
     // only the lazy-rebuild peak measurement (FIND-1129). Exactly "1": any

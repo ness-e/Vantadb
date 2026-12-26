@@ -16,7 +16,7 @@
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Instant;
 use vantadb::index::{auto_tune::AutoTune, CPIndex, HnswConfig, IndexType, VectorRepresentations};
 use vantadb::node::{DistanceMetric, FilterBitset};
@@ -33,15 +33,20 @@ const EF_C_VALUES: &[usize] = &[50, 100, 200, 400];
 
 // ── Data loading ──────────────────────────────────────────────────────
 
-fn load_f32(path: &str) -> Vec<f32> {
-    let bytes = std::fs::read(path).unwrap_or_else(|_| panic!("missing {path}"));
-    assert_eq!(bytes.len() % 4, 0);
-    let n = bytes.len() / 4;
-    let mut v = vec![0.0f32; n];
-    for (i, chunk) in bytes.chunks_exact(4).enumerate() {
-        v[i] = f32::from_le_bytes(chunk.try_into().unwrap());
+fn try_load_f32(path: &Path) -> Result<Vec<f32>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("missing {} ({e})", path.display()))?;
+    if bytes.len() % 4 != 0 {
+        return Err(format!(
+            "invalid f32 byte length ({}) in {}",
+            bytes.len(),
+            path.display()
+        ));
     }
-    v
+    let mut v = Vec::with_capacity(bytes.len() / 4);
+    for chunk in bytes.chunks_exact(4) {
+        v.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Ok(v)
 }
 
 struct Dataset {
@@ -56,9 +61,13 @@ struct Dataset {
     ground_truth: Vec<Vec<u128>>,
 }
 
-fn load_dataset(name: &str) -> Dataset {
-    let base = PathBuf::from("data/benchmark").join(name);
-    let meta_s = std::fs::read_to_string(base.join("meta.json")).unwrap();
+fn try_load_dataset(name: &str) -> Result<Dataset, String> {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("data/benchmark")
+        .join(name);
+    let meta_path = base.join("meta.json");
+    let meta_s = std::fs::read_to_string(&meta_path)
+        .map_err(|e| format!("missing dataset metadata {} ({e})", meta_path.display()))?;
 
     let dims = json_int(&meta_s, "\"dims\"");
     let n_train = json_int(&meta_s, "\"n_train\"");
@@ -68,11 +77,16 @@ fn load_dataset(name: &str) -> Dataset {
     let metric = match metric_str {
         "euclidean" => DistanceMetric::Euclidean,
         "angular" | "cosine" => DistanceMetric::Cosine,
-        _ => panic!("Unknown metric: {metric_str}"),
+        _ => {
+            return Err(format!(
+                "unknown metric '{metric_str}' in {}",
+                meta_path.display()
+            ))
+        }
     };
 
-    let train = load_f32(&base.join("train.f32").to_string_lossy());
-    let test = load_f32(&base.join("test.f32").to_string_lossy());
+    let train = try_load_f32(&base.join("train.f32"))?;
+    let test = try_load_f32(&base.join("test.f32"))?;
 
     // Compute ground truth via brute-force exact search
     println!("  Computing brute-force ground truth for {name} ({n_train}×{dims})...");
@@ -83,7 +97,7 @@ fn load_dataset(name: &str) -> Dataset {
         t0.elapsed().as_secs_f64()
     );
 
-    Dataset {
+    Ok(Dataset {
         train,
         test,
         dims,
@@ -92,7 +106,7 @@ fn load_dataset(name: &str) -> Dataset {
         k,
         metric,
         ground_truth,
-    }
+    })
 }
 
 fn compute_brute_force_gt(
@@ -260,7 +274,20 @@ fn bench_ef_curve(
 // ── Entry point ───────────────────────────────────────────────────────
 
 fn bench_param_sweep(c: &mut Criterion) {
-    let ds = load_dataset("sift-128");
+    let ds = match try_load_dataset("sift-128") {
+        Ok(ds) => ds,
+        Err(err) => {
+            eprintln!(
+                "[param_sweep] SKIPPED: {err}\n\
+                 [param_sweep] To download sift-128 (meta.json, train.f32, test.f32), run:\n\
+                 [param_sweep]   python scripts/download_ground_truth.py --datasets sift-128\n\
+                 [param_sweep] For dataset-free synthetic HNSW/IVF benches, run:\n\
+                 [param_sweep]   cargo bench -p vantadb --bench ivf_bench\n\
+                 [param_sweep]   cargo bench -p vantadb --bench acorn_filtered_search"
+            );
+            return;
+        }
+    };
     println!(
         "\n  ── sift-128 (D={}, N={}, Nq={}) ──",
         ds.dims, ds.n_train, ds.n_queries

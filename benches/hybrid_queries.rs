@@ -2,9 +2,14 @@
 //! Hybrid retrieval modes over REAL text (BEIR-SciFact).
 //!
 //! Corpus: first 1000 SciFact docs; queries: first 50 test queries.
+//! Note (U-139): `data/benchmark/beir-scifact/corpus.jsonl` only contains
+//! 5,183 documents total (339 qrels judgments), so raising `N_DOCS >= 10_000`
+//! is not possible on BEIR-SciFact alone without another corpus or synthetic
+//! padding.
 //! Vectors are deterministic random (128d, normalized) — the vector leg
-//! measures plumbing, the text leg measures REAL BM25 recall via qrels
-//! (computed once, untimed). Category filter keeps the filtered path.
+//! measures plumbing, the text leg measures REAL BM25 recall via qrels, and
+//! `hybrid_rrf_recall` (untimed) checks whether RRF fusion with the synthetic
+//! vector leg preserves or degrades lexical recall (NOT semantic vector recall).
 //!
 //! Data: data/benchmark/beir-scifact/ (scripts/download_ground_truth.py).
 //! Run: cargo bench --bench hybrid_queries
@@ -143,8 +148,13 @@ fn bench_memory_retrieval_modes(c: &mut Criterion) {
         queries.len()
     );
 
-    // Text-only recall vs qrels (untimed): the real BM25 quality signal.
+    // Text-only & hybrid RRF recall vs qrels (untimed):
+    // - text-only recall is the real BM25 quality signal.
+    // - hybrid RRF recall uses the same synthetic `vec![1.0; DIM]` query leg as
+    //   the timed RRF bench below, so it checks fusion plumbing (whether the
+    //   random vector leg degrades lexical recall), NOT semantic vector recall.
     let mut hits = 0usize;
+    let mut hybrid_hits = 0usize;
     let mut total = 0usize;
     for (qid, text) in &queries {
         if let Some(rel) = qrels.get(qid) {
@@ -166,18 +176,43 @@ fn bench_memory_retrieval_modes(c: &mut Criterion) {
                 .iter()
                 .map(|h| h.record.key.clone())
                 .collect();
+            let got_hybrid: Vec<String> = fixture
+                .db
+                .search(MemorySearchRequest {
+                    namespace: "bench/main".to_string(),
+                    query_vector: vec![1.0; DIM],
+                    filters: MemoryMetadata::new(),
+                    text_query: Some(text.clone()),
+                    top_k: TOP_K,
+                    range: None,
+                    group_by: None,
+                    mmr: None,
+                    cursor: None,
+                    ..Default::default()
+                })
+                .expect("hybrid recall search")
+                .iter()
+                .map(|h| h.record.key.clone())
+                .collect();
             total += rel.len();
             hits += rel.iter().filter(|id| got.contains(id)).count();
+            hybrid_hits += rel.iter().filter(|id| got_hybrid.contains(id)).count();
         }
     }
     if total > 0 {
         let recall = hits as f64 / total as f64;
+        let hybrid_recall = hybrid_hits as f64 / total as f64;
         println!("hybrid text-only recall@{TOP_K} vs qrels: {recall:.4} ({hits}/{total})");
+        println!(
+            "hybrid rrf (synthetic vector leg) recall@{TOP_K} vs qrels: {hybrid_recall:.4} ({hybrid_hits}/{total})"
+        );
         // Machine-readable summary for the dashboard (metricas/benchmarks/).
+        // Preserves existing keys (`recall`, `hits`, `total`, `docs`, `queries`)
+        // and adds `hybrid_recall` / `hybrid_hits`.
         common::write_metric_json(
             "hybrid_recall.json",
             &format!(
-                "{{\"recall\":{recall:.4},\"hits\":{hits},\"total\":{total},\"docs\":{N_DOCS},\"queries\":{}}}",
+                "{{\"recall\":{recall:.4},\"hits\":{hits},\"hybrid_recall\":{hybrid_recall:.4},\"hybrid_hits\":{hybrid_hits},\"total\":{total},\"docs\":{N_DOCS},\"queries\":{}}}",
                 queries.len()
             ),
         );

@@ -11,19 +11,21 @@
 //!   - **Incremental**: `InsertMode::Incremental` (explicit per-node HNSW insert)
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 use vantadb::config::Config;
 use vantadb::node::{FilterBitset, UnifiedNode};
 use vantadb::storage::{BackendKind, BatchInsertOptions, InsertMode, StorageEngine};
 
+mod common;
+
 // ─── Constants ───────────────────────────────────────────────────────
 
 const DIM: usize = 768;
 const BATCH_SIZES: &[usize] = &[10, 50, 100, 500, 1000, 2000];
 const SAMPLE_SIZE: usize = 10;
+const CORPUS_SEED: u64 = 42;
+const QUERY_SEED: u64 = 1234;
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
@@ -38,19 +40,9 @@ fn make_engine() -> StorageEngine {
     .expect("in-memory engine")
 }
 
-fn generate_vectors(count: usize, dim: usize) -> Vec<Vec<f32>> {
-    generate_vectors_seeded(count, dim, 42)
-}
-
-fn generate_vectors_seeded(count: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    (0..count)
-        .map(|_| (0..dim).map(|_| rng.random::<f32>()).collect())
-        .collect()
-}
-
 fn make_nodes(count: usize, dim: usize) -> Vec<UnifiedNode> {
-    let vectors = generate_vectors(count, dim);
+    // Deterministic xorshift64* `[0, 1)` vectors shared via `common::gen_f32` (U-140).
+    let vectors = common::gen_f32(count, dim, CORPUS_SEED);
     vectors
         .into_iter()
         .enumerate()
@@ -208,8 +200,8 @@ fn bench_incremental(c: &mut Criterion) {
     for &batch_size in &[50, 500, 2000] {
         let nodes = make_nodes(batch_size, DIM);
         // Held-out queries (seed != corpus seed) and the stored corpus built ONCE.
-        let stored = generate_vectors(batch_size, DIM);
-        let held_out = generate_vectors_seeded(batch_size.min(100), DIM, 1234);
+        let stored = common::gen_f32(batch_size, DIM, CORPUS_SEED);
+        let held_out = common::gen_f32(batch_size.min(100), DIM, QUERY_SEED);
 
         // Incremental recall
         let engine_inc = make_engine();
