@@ -120,10 +120,11 @@ impl AuthDb {
 
     /// Resolve a user key to its identity — O(1) once warm (PRX-08 S1).
     ///
-    /// First call scans the `user` entity collection (comparing keys in
-    /// constant time, MEM-05 parity) and memoizes every user first-wins
-    /// (list order preserved via `or_insert`, so duplicate keys keep the
-    /// pre-index semantics); later calls are HashMap lookups.
+    /// First call scans the `user` entity collection and memoizes every user
+    /// first-wins (list order preserved via `or_insert`, so duplicate keys
+    /// keep the pre-index semantics); all lookups go through `HashMap::get`
+    /// (`std::collections::RandomState` SipHash) — this is NOT a constant-time
+    /// comparison.
     ///
     /// # Errors
     /// [`ProxyError::Storage`] on local read failures.

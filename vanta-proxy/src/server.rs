@@ -126,13 +126,17 @@ impl AppState {
         // wiring diagnostics. `new` delegates here, so `main` is covered too.
         let provisioned = AuthDb::new(engine.clone()).provisioned_user_count()?;
         config.validate_startup(provisioned)?;
-        // PRX-08 S2: fail fast on self-forwarding loops (default upstream
-        // 127.0.0.1:8096 == default listen port) instead of recursing to timeout.
-        if config.upstream.points_at_self(config.server.port) {
-            return Err(crate::error::ProxyError::Config(format!(
-                "upstream {} points at this proxy itself (listen port {})",
-                config.upstream.url, config.server.port
-            )));
+        // PRX-08 S2 + FIND-1165: fail fast on self-forwarding loops across
+        // ALL resolved upstreams (`[[upstreams]]` when set, else legacy
+        // `upstream`) instead of recursing to timeout.
+        for upstream in config.upstreams_resolved() {
+            if upstream.points_at_self(config.server.port) {
+                return Err(crate::error::ProxyError::Config(format!(
+                    "upstream {} points at this proxy itself (listen port {})",
+                    crate::config::redact_url_for_log(&upstream.url),
+                    config.server.port
+                )));
+            }
         }
         let forwarder = Forwarder::new(&config.upstream)?;
         let persist_path = (!config.writeback.persist_path.is_empty())
@@ -927,6 +931,12 @@ pub fn router(state: AppState) -> Router {
             "/{agent}/{space_id}/v1/messages/count_tokens",
             post(handlers::auxiliary::count_tokens),
         )
+        // FIND-1165: explicit request body cap (16 MiB) replacing axum 0.8's
+        // implicit 2 MiB default so long conversations pass without affecting
+        // SSE streaming responses.
+        .layer(axum::extract::DefaultBodyLimit::max(
+            crate::config::DEFAULT_MAX_REQUEST_BODY_BYTES,
+        ))
         .with_state(state)
 }
 
@@ -1390,5 +1400,101 @@ mod tests {
         let engine = memory_engine();
         seed_user_key(&engine);
         assert!(AppState::from_engine(startup_config("0.0.0.0"), engine).is_ok());
+    }
+
+    #[test]
+    fn refuse_startup_failover_upstream_pointing_at_self() {
+        // FIND-1165: `upstream` is non-self, but `[[upstreams]]` loops back
+        // into this proxy's listen port — startup must reject it.
+        let engine = memory_engine();
+        let mut cfg = startup_config("127.0.0.1");
+        cfg.upstreams = vec![
+            UpstreamConfig {
+                url: "https://api.anthropic.com".into(),
+                ..UpstreamConfig::default()
+            },
+            UpstreamConfig {
+                url: format!("http://127.0.0.1:{}", cfg.server.port),
+                ..UpstreamConfig::default()
+            },
+        ];
+        let err = match AppState::from_engine(cfg, engine) {
+            Ok(_) => panic!("self-forwarding entry in [[upstreams]] must refuse startup"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("points at this proxy itself"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn body_limit_accepts_over_2mib_and_rejects_over_cap_with_413() {
+        use crate::config::DEFAULT_MAX_REQUEST_BODY_BYTES;
+        use axum::routing::post as route_post;
+
+        // Drain the full request body in the mock so hyper does not reset the
+        // connection mid-upload while forwarding 3 MiB over loopback, and
+        // confirm the entire payload arrived intact.
+        let upstream = Router::new()
+            .route(
+                "/v1/messages",
+                route_post(|body: Bytes| async move {
+                    if body.len() == 3 * 1024 * 1024 {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    }
+                }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(
+                DEFAULT_MAX_REQUEST_BODY_BYTES,
+            ));
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let up_addr = up_listener.local_addr().expect("upstream addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream).await;
+        });
+
+        let engine = memory_engine();
+        seed_user_key(&engine);
+        let mut cfg = startup_config("127.0.0.1");
+        cfg.upstream.url = format!("http://{up_addr}");
+        let state = AppState::from_engine(cfg, engine).expect("state");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind proxy");
+        let addr = listener.local_addr().expect("proxy addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/agent/space/v1/messages");
+
+        // 3 MiB > axum 0.8's implicit 2 MiB default must be accepted.
+        let over_2mib = vec![b'a'; 3 * 1024 * 1024];
+        let ok_resp = client
+            .post(&url)
+            .header("x-vanta-user-key", "sk-provisioned")
+            .body(over_2mib)
+            .send()
+            .await
+            .expect("send 3 MiB");
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        // DEFAULT_MAX_REQUEST_BODY_BYTES + 1 must be rejected with 413.
+        let over_cap = vec![b'b'; DEFAULT_MAX_REQUEST_BODY_BYTES + 1];
+        let too_large = client
+            .post(&url)
+            .header("x-vanta-user-key", "sk-provisioned")
+            .body(over_cap)
+            .send()
+            .await
+            .expect("send over cap");
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

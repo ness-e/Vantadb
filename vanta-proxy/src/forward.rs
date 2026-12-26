@@ -1,14 +1,15 @@
 //! Verbatim forwarding engine: strip hop-by-hop headers, forward bytes
 //! unmodified, stream the upstream response back without buffering.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Response};
 use bytes::Bytes;
 use reqwest::Client;
 
-use crate::config::UpstreamConfig;
+use crate::config::{UpstreamConfig, DEFAULT_CONNECT_TIMEOUT_SECS};
 use crate::error::ProxyError;
 
 /// Base backoff between PRX-02 failover attempts (decisión 4).
@@ -27,13 +28,57 @@ pub fn is_retryable_status(status: u16) -> bool {
     status == 429 || (500..600).contains(&status)
 }
 
-/// Exponential backoff for failover attempt `attempt` (0-based):
-/// `min(base_ms * 2^attempt, max_ms)`, saturating. Pure — exact values
-/// unit-tested. No jitter by design (decisión 4: determinism).
-/// `ponytail:` no jitter — add `+/−25%` if real traffic shows thundering herd.
+/// RFC 9110 §9.2.2 idempotent HTTP methods safe to retry after an upstream
+/// HTTP 429/5xx response or post-send transport error. Non-idempotent methods
+/// (`POST`, `PATCH`) are deliberately excluded so requests that may already
+/// have reached the upstream are never replayed (avoiding duplicate side
+/// effects or billing).
+pub fn is_idempotent_method(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
+    )
+}
+
+/// Deterministic exponential base backoff for failover attempt `attempt`
+/// (0-based): `min(base_ms * 2^attempt, max_ms)`, saturating. Pure — exact
+/// values unit-tested. Runtime retries layer bounded ±25% jitter via
+/// [`backoff_delay_with_jitter`].
 pub fn backoff_delay(attempt: u32, base_ms: u64, max_ms: u64) -> Duration {
     let scaled = base_ms.saturating_mul(1u64 << attempt.min(31));
     Duration::from_millis(scaled.min(max_ms))
+}
+
+/// Bounded ±25% jitter over [`backoff_delay`], uniformly mapped across
+/// `[0.75 * base, min(1.25 * base, max_ms)]` so retries spread out without
+/// exceeding `max_ms` or piling up on the cap. Overflow-safe via `u128`.
+fn backoff_delay_with_jitter(attempt: u32, base_ms: u64, max_ms: u64, sample: u64) -> Duration {
+    let base = backoff_delay(attempt, base_ms, max_ms).as_millis() as u128;
+    let cap = max_ms as u128;
+    let min_ms = base.saturating_mul(750) / 1000;
+    let max_jittered = (base.saturating_mul(1250) / 1000).min(cap).max(min_ms);
+    let span = max_jittered - min_ms;
+    let offset = if span == 0 {
+        0
+    } else {
+        u128::from(sample) % (span + 1)
+    };
+    Duration::from_millis((min_ms + offset).min(u64::MAX as u128) as u64)
+}
+
+/// Monotonic + wall-clock mixed entropy sample (SplitMix64 finalizer) so
+/// concurrent retries waking in the same tick diverge with zero extra deps.
+fn jitter_sample() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let mut z = nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Per-upstream consecutive-failure counters (PRX-02 decisión 5). Hysteresis
@@ -143,15 +188,19 @@ pub struct Forwarder {
 }
 
 impl Forwarder {
-    /// Build a forwarder with a total request timeout of `cfg.forward_timeout_secs`.
+    /// Build a forwarder with a dedicated connect timeout
+    /// (`min(DEFAULT_CONNECT_TIMEOUT_SECS, forward_timeout_secs.max(1))`) and
+    /// an idle `read_timeout` of `cfg.forward_timeout_secs`. Using
+    /// `read_timeout` instead of a total request timeout prevents cutting long,
+    /// active SSE streams while still timing out stalled upstreams.
     ///
     /// # Errors
     /// Returns [`ProxyError::Config`] if the client cannot be built.
     pub fn new(cfg: &UpstreamConfig) -> Result<Self, ProxyError> {
+        let connect_secs = DEFAULT_CONNECT_TIMEOUT_SECS.min(cfg.forward_timeout_secs.max(1));
         let client = Client::builder()
-            .timeout(Duration::from_secs(cfg.forward_timeout_secs))
-            // ponytail: client-level timeout caps total stream duration at 600s —
-            // streams longer than the timeout are cut; per-phase timeouts if real traffic hits it.
+            .connect_timeout(Duration::from_secs(connect_secs))
+            .read_timeout(Duration::from_secs(cfg.forward_timeout_secs))
             .build()
             .map_err(|e| ProxyError::Config(format!("http client: {e}")))?;
         Ok(Self {
@@ -162,7 +211,9 @@ impl Forwarder {
 
     /// Send one request to one upstream and return the raw response so the
     /// caller can inspect the status before streaming (failover needs the
-    /// status without consuming the body).
+    /// status without consuming the body). On error, also reports whether the
+    /// failure occurred pre-send (`reqwest::Error::is_connect()`), which is
+    /// safe to retry even for non-idempotent methods.
     async fn send_once(
         &self,
         cfg: &UpstreamConfig,
@@ -170,7 +221,7 @@ impl Forwarder {
         wire_path: &str,
         headers: &HeaderMap,
         body: Bytes,
-    ) -> Result<reqwest::Response, ProxyError> {
+    ) -> Result<reqwest::Response, (ProxyError, bool)> {
         let base = cfg.url.trim_end_matches('/');
         let url = format!("{base}{wire_path}");
 
@@ -180,7 +231,7 @@ impl Forwarder {
             let _ = upstream_headers.insert(
                 reqwest::header::AUTHORIZATION,
                 reqwest::header::HeaderValue::from_str(&format!("Bearer {}", cfg.api_key))
-                    .map_err(|e| ProxyError::Forward(format!("api key header: {e}")))?,
+                    .map_err(|e| (ProxyError::Forward(format!("api key header: {e}")), false))?,
             );
         }
 
@@ -190,7 +241,7 @@ impl Forwarder {
             .body(body)
             .send()
             .await
-            .map_err(classify_send)
+            .map_err(classify_send_with_retry)
     }
 
     /// Forward `body` verbatim to `{base_url}{wire_path}` and return the
@@ -209,17 +260,25 @@ impl Forwarder {
     ) -> Result<Response<Body>, ProxyError> {
         let resp = self
             .send_once(cfg, method, wire_path, headers, body)
-            .await?;
+            .await
+            .map_err(|(err, _)| err)?;
         into_axum(resp)
     }
 
-    /// PRX-02 failover: try `upstreams` in config order, moving to the next
-    /// on 429/5xx or transport error with exponential backoff between
-    /// attempts. Unhealthy upstreams (≥3 consecutive failures) are skipped
-    /// unless all are skipped (fail-open). The LAST attempt's outcome is
-    /// returned verbatim — including a 429/5xx status — so clients see the
-    /// real upstream signal, never a synthetic error. Streaming starts only
-    /// on the winning response (no buffering — SSE-safe).
+    /// PRX-02 failover: try `upstreams` in config order with jittered
+    /// exponential backoff between attempts.
+    ///
+    /// Retry safety (FIND-1165):
+    /// - Idempotent methods (`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`) retry on
+    ///   429/5xx responses and transport errors.
+    /// - Non-idempotent methods (`POST`/`PATCH`) retry **only** on pre-send
+    ///   connect errors (`is_connect()`); HTTP 429/5xx or post-send errors
+    ///   return immediately verbatim so requests that may have reached the
+    ///   upstream are never duplicated.
+    ///
+    /// Unhealthy upstreams (≥3 consecutive failures) are skipped unless all are
+    /// skipped (fail-open). Streaming starts only on the winning response
+    /// (no buffering — SSE-safe).
     ///
     /// # Errors
     /// - [`ProxyError::Config`] when `upstreams` is empty (cannot happen via
@@ -238,6 +297,7 @@ impl Forwarder {
                 "forward_with_failover: no upstreams configured".to_string(),
             ));
         }
+        let method_is_idempotent = is_idempotent_method(&method);
         let fail_open = self
             .failover_health
             .lock()
@@ -256,11 +316,11 @@ impl Forwarder {
             {
                 Ok(resp) => {
                     let retryable = is_retryable_status(resp.status().as_u16());
-                    // Retryable AND a later candidate will be tried → drop this
-                    // body (status already observed) and move on. Otherwise
-                    // this response — success or last-viable retryable — goes
-                    // to the client verbatim with its real status.
+                    // Only idempotent methods retry after an HTTP response;
+                    // non-idempotent POST/PATCH return verbatim so side effects
+                    // or billing cannot be duplicated.
                     if retryable
+                        && method_is_idempotent
                         && Self::has_viable_later(upstreams, i, fail_open, &self.failover_health)
                     {
                         self.note_failover_failure(i);
@@ -276,8 +336,14 @@ impl Forwarder {
                     }
                     return into_axum(resp);
                 }
-                Err(e) => {
+                Err((e, is_connect)) => {
                     self.note_failover_failure(i);
+                    let can_retry = method_is_idempotent || is_connect;
+                    if !can_retry
+                        || !Self::has_viable_later(upstreams, i, fail_open, &self.failover_health)
+                    {
+                        return Err(e);
+                    }
                     last_err = Some(e);
                     failed_attempts = failed_attempts.saturating_add(1);
                     Self::sleep_backoff(failed_attempts).await;
@@ -308,13 +374,15 @@ impl Forwarder {
         ((i + 1)..upstreams.len()).any(|j| !h.should_skip(j))
     }
 
-    /// Backoff sleep before the next attempt (`failed_attempts` ≥ 1).
+    /// Backoff sleep with bounded ±25% jitter before the next attempt
+    /// (`failed_attempts` ≥ 1).
     async fn sleep_backoff(failed_attempts: u32) {
         let attempt = failed_attempts.saturating_sub(1);
-        tokio::time::sleep(backoff_delay(
+        tokio::time::sleep(backoff_delay_with_jitter(
             attempt,
             FAILOVER_BASE_BACKOFF_MS,
             FAILOVER_MAX_BACKOFF_MS,
+            jitter_sample(),
         ))
         .await;
     }
@@ -356,6 +424,11 @@ fn convert_method(m: Method) -> reqwest::Method {
 
 fn axum_status(s: reqwest::StatusCode) -> axum::http::StatusCode {
     axum::http::StatusCode::from_u16(s.as_u16()).unwrap_or(axum::http::StatusCode::BAD_GATEWAY)
+}
+
+fn classify_send_with_retry(e: reqwest::Error) -> (ProxyError, bool) {
+    let pre_send = e.is_connect();
+    (classify_send(e), pre_send)
 }
 
 fn classify_send(e: reqwest::Error) -> ProxyError {
@@ -430,5 +503,47 @@ mod tests {
         assert!(h.all_skipped(2));
         assert!(!UpstreamHealthSet::new(2).all_skipped(2));
         assert!(!h.all_skipped(0), "empty set never fail-opens");
+    }
+
+    #[test]
+    fn is_idempotent_method_excludes_post_and_patch() {
+        for m in [
+            Method::GET,
+            Method::HEAD,
+            Method::OPTIONS,
+            Method::PUT,
+            Method::DELETE,
+        ] {
+            assert!(is_idempotent_method(&m), "{m} must be idempotent");
+        }
+        for m in [Method::POST, Method::PATCH] {
+            assert!(!is_idempotent_method(&m), "{m} must NOT be idempotent");
+        }
+    }
+
+    #[test]
+    fn backoff_with_jitter_stays_bounded_and_varies() {
+        // Attempt 0: base=100, cap=2000 → [75, 125].
+        let samples: Vec<u64> = (0..128)
+            .map(|s| backoff_delay_with_jitter(0, 100, 2000, s).as_millis() as u64)
+            .collect();
+        assert!(samples.iter().all(|&d| (75..=125).contains(&d)));
+        let unique: std::collections::HashSet<u64> = samples.into_iter().collect();
+        assert!(unique.len() > 1, "jitter must spread retry delays");
+
+        // Attempt 5: base=2000 == cap → [1500, 2000], never exceeds max_ms.
+        for s in [0, 17, 250, 500, 9999] {
+            let d = backoff_delay_with_jitter(5, 100, 2000, s).as_millis() as u64;
+            assert!(
+                (1500..=2000).contains(&d),
+                "capped jitter out of range: {d}"
+            );
+        }
+    }
+
+    #[test]
+    fn backoff_with_jitter_saturates_without_overflow() {
+        let d = backoff_delay_with_jitter(u32::MAX, u64::MAX, u64::MAX, u64::MAX);
+        assert!(d <= Duration::from_millis(u64::MAX));
     }
 }
