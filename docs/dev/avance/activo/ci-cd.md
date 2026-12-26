@@ -2012,3 +2012,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** alinear metadatos/README e interlock de `release-npm.yml` con los 7 `napi.targets` reales preservando el modelo fat tarball de ADR-0068 (sin `optionalDependencies`).
 - **Resultado:** ✅ `vantadb/native/package.json` (`repository.directory`), `README.md` (links + `VantaDb` + tabla 7 targets + nota D7 `win32-arm64` → WASM) e interlock exact-set en `release-npm.yml` (`actionlint` exit 0, `npm pack --dry-run --json` OK). P2-01 `REQUEST_CHANGES` (M-1/L-1/L-2) corregido.
 - **Commit:** 281527f5d (local, sin push)
+
+### FIND-1147: gate bloqueante de regresión perf en `nightly.yml`
+- **Fecha:** 2026-12-25
+- **Objetivo:** eliminar `continue-on-error: true` de `Compare against baseline` para que `--fail-on-regression` falle realmente en schedule/dispatch sin mover el bench de 240 min a PR (`FIND-317`).
+- **Resultado:** ✅ `--baseline metricas/benchmarks/baseline/criterion_baseline.json` + cold-start `::notice::` + exit 3 en reporte faltante (`scripts/bench_regression.py`); 7/7 pruebas sintéticas y `actionlint nightly.yml` exit 0. P2-01 `APPROVE`.
+- **Commit:** ecd4a4d32 (local, sin push)

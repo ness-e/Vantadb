@@ -3885,3 +3885,21 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** eliminar deriva entre `config.rs`, `MCP.md`, `test-mcp.py` y referencias, extendiendo `check_mcp_parity.mjs`.
 - **Resultado:** ✅ conteos derivados (`104 defined`, `brain=16`, `memory=24`, `agent=41`, `dev=40`, `full=89`, `absorbed=12`) sincronizados; `check_mcp_parity.mjs` añade `checkConfigDocs`/`checkTestMcpPy` (16 assertions OK); P2-01 `REQUEST_CHANGES` corregido (`memory_forget` en `brain`).
 - **Commit:** 9160b6973 (local, sin push)
+
+### FIND-1139: suite `pytest` Python verde (`u128::MAX` reservado)
+- **Fecha:** 2026-12-25
+- **Objetivo:** re-medir `pytest` contra `.pyd` fresco de `FIND-1138` y corregir fallos residuales reales sin debilitar `FIND-570`.
+- **Resultado:** ✅ 11/12 fallos stale desaparecieron; en `test_sdk.py` (`TestU128NodeIds`), `BIG_IDS` reemplaza `2**128-1` por `2**128-2` y se agrega `test_reserved_u128_max_rejected`. `pytest tests -q -p no:cacheprovider`: **290 passed, 0 failed**. P2-01 `APPROVE`.
+- **Commit:** 1e9c9fe30 (local, sin push)
+
+### FIND-1140: política de pánico WASM + tests trap + evaluación fuzzing
+- **Fecha:** 2026-12-25
+- **Objetivo:** documentar la política `panic → trap → WebAssembly.RuntimeError`, actualizar cita `lib.rs:1901` → `2245` en `OBSERVABILITY.md`, añadir tests `#[wasm_bindgen_test]` y evaluar fuzzing sin crear un target roto en Windows.
+- **Resultado:** ✅ `lib.rs` (doc-policy crate-level + `init()`), `OBSERVABILITY.md` §6.1, 3 tests `#[wasm_bindgen_test]` (`wasm-pack test --chrome --headless`: **76 passed; 0 failed**). P2-01 `APPROVE` (2 Low corregidos).
+- **Commit:** 66d673086 (local, sin push)
+
+### FIND-1142: cierre de evasión `strict_profile`/`allow_tools` en meta-tools `vanta_*`
+- **Fecha:** 2026-12-25
+- **Objetivo:** impedir que `vanta_scene`, `vanta_dream`, `vanta_graph` y `vanta_dispatch` escalen `config.profile = Full` al re-despachar, preservando el default `strict_profile: false`.
+- **Resultado:** ✅ los 4 re-despachos pasan `config` sin mutar `profile`; 2 tests unitarios `find1142_*` verdes (`nextest` 5/5, `clippy -D warnings` 0). P2-01 `APPROVE`.
+- **Commit:** acce88477 (local, sin push)

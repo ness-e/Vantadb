@@ -72,3 +72,9 @@ tags: [vantadb, avance, vanta-proxy, proxy, gateway, knowledge, wiki, rate-limit
 - **Objetivo:** acotar la memoria de `sse_intercept::drain` (4 MiB), eliminar la doble copia `full`/`chunks` e impedir ejecución de tool calls parciales.
 - **Resultado:** ✅ `Bytes` único refcounted compartido, `drain_with_cap`, `truncated: bool` + `full` vacío al exceder cap, terminador `\n\n` exigido en `data_events`; `cargo nextest` 332 passed / 4 skipped, `clippy -D warnings` 0. P2-01 `APPROVE` (acotado a `sse_intercept.rs`). **Seguimiento High (release):** `server.rs:790-810` aún no lee `truncated` ni hace pass-through de la cola (ver `docs/dev/tasks/complete/FIND-1144.md`).
 - **Commit:** 7594b7c63 (local, sin push)
+
+### FIND-1145: aislamiento cross-tenant/space/upstream en `ExactCache`
+- **Fecha:** 2026-12-25
+- **Objetivo:** incluir identidad autenticada (`user_id` sin credenciales crudas), `space_id` y upstream en `cache::Key`, `lookup`, `lookup_similar` (embed + léxico) y `store`.
+- **Resultado:** ✅ `CacheScope<'a>` + deduplicación de `authenticate(headers)` en `process_inner` + 5 unit tests y 3 tests integración (`prx09_cache` 9/9, lib `cache` 24/24, `clippy -D warnings` 0). P2-01 `APPROVE`.
+- **Commit:** 9a0ff7e3c (local, sin push)
