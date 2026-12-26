@@ -203,10 +203,12 @@ impl ProxyHandle {
         }
         let body: Value = resp.json().await.ok()?;
         // health_v2 returns { status: "healthy" | "degraded", ... }
-        let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        if status != "healthy" {
-            tracing::warn!(status, "health probe degraded");
-            return None;
+        match body.get("status").and_then(|v| v.as_str()) {
+            Some("healthy") => {}
+            other => {
+                tracing::warn!(status = ?other, "health probe degraded or missing status");
+                return None;
+            }
         }
 
         // MCP-05: Best-effort verification of writer profile against local profile

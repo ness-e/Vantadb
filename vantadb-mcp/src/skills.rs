@@ -319,15 +319,21 @@ fn bugfix_record(args: &Value, store: &SkillStore, _config: &McpConfig) -> Resul
     }))))
 }
 
+fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(McpError::invalid_params(format!("'{key}' must be a string")).to_json()),
+    }
+}
+
 fn bugfix_query(args: &Value, store: &SkillStore, _config: &McpConfig) -> Result<Value, Value> {
-    let matches = if let Some(file) = args.get("file").and_then(Value::as_str) {
+    let matches = if let Some(file) = optional_str(args, "file")? {
         store.query_bugfix_by_file(file)
     } else {
-        let q = args
-            .get("query")
-            .or_else(|| args.get("symptom"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let query = optional_str(args, "query")?;
+        let symptom = optional_str(args, "symptom")?;
+        let q = query.or(symptom).unwrap_or_default();
         store.query_bugfix(q)
     }
     .map_err(|e| McpError::internal_error(e.to_string()).to_json())?;

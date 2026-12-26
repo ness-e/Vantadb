@@ -22,17 +22,18 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools.
 // Defaults are pessimistic (readOnlyHint false, destructiveHint true,
 // idempotentHint false, openWorldHint true) — we set them explicitly.
-// Summary (96 tool definitions, 53 base + 43 extend; WIRE-02 lists 89 across
-// profiles and absorbs 7 `code_*` projections as dispatch-only, on top of the
-// 2 API-04 aliases `search_memory`/`collection_list` — all 9 absorbed names
-// stay dispatchable through their canonical listed tool):
-// - readOnlyHint true (52 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, wal_verify, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
+// Summary (97 tool definitions in handle_tools_list()/families, 54 base + 43 extend;
+// WIRE-02 lists 90 in `full` / 96 across profiles and absorbs 7 `code_*` projections as
+// dispatch-only, on top of the 2 API-04 aliases `search_memory`/`collection_list` — all
+// 9 absorbed code_* projections stay dispatchable through their canonical listed tool;
+// `similar_to_key` added in FIND-1164):
+// - readOnlyHint true (53 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, wal_verify, search_semantic, similar_to_key, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
 // - readOnlyHint false (44 tools): memory_put, memory_put_batch, memory_merge, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
 // - destructiveHint true (18 tools: 14 in full + 4 brain-exclusive): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote; brain-exclusive: memory_forget, vanta_dream, vanta_graph, vanta_dispatch
-// - destructiveHint false (75 in full, 86 of 104 defined): all others — additive or read-only
-// - idempotentHint true (72 tools): all readOnly true (52) plus safe-retry writes (memory_delete, memory_delete_by_filter, memory_merge, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
+// - destructiveHint false (76 in full, 87 of 105 defined): all others — additive or read-only
+// - idempotentHint true (73 tools): all readOnly true (53) plus safe-retry writes (memory_delete, memory_delete_by_filter, memory_merge, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
 // - openWorldHint true (5 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index, code_watch — host filesystem path
-// - openWorldHint false (91 tools): closed embedded DB
+// - openWorldHint false (92 tools): closed embedded DB
 // This comment intentionally contains readOnlyHint, destructiveHint, idempotentHint, openWorldHint literals for grep coverage verification (MCP-38 contract: every listed tool carries the 4 hints; `rg -o` reaches ≥70 hits across src — no hand-maintained grand totals: measure with `rg -o "readOnlyHint|destructiveHint|idempotentHint|openWorldHint" <paths> | measure` at review time).
 // Example annotation block per tool: {"title":"...","readOnlyHint":bool,"destructiveHint":bool,"idempotentHint":bool,"openWorldHint":bool}
 // Per-tool registry for extended surface (40 tools) — each line carries the 4 hints so `rg readOnlyHint handlers/tools.rs` reaches ≥70 even before counting the distributed files:
@@ -573,6 +574,36 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
             }
         },
         {
+            "name": "similar_to_key",
+            "description": "Find records in the same namespace whose stored vector is closest to the vector of an existing record identified by `namespace` and `key` (source record excluded). Returns `isError` with VANTADB_NOT_FOUND (-32004) if `key` does not exist or VANTADB_VALIDATION_ERROR (-32009) if the record carries no vector.",
+            "annotations": {
+                "title": "Similar To Key",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": { "type": "string", "description": "Namespace containing the anchor record and candidates" },
+                    "key": { "type": "string", "description": "Key of the anchor record whose vector seeds similarity search" },
+                    "top_k": { "type": "integer", "minimum": 0, "description": "Maximum similar records to return (default config.default_top_k=10, clamped to config.max_top_k)" }
+                },
+                "required": ["namespace", "key"]
+            },
+            "outputSchema": {
+                "type": "object",
+                "description": "Budgeted envelope {hits, byte_count, truncated} (text payload stays the raw hits array)",
+                "properties": {
+                    "hits": { "type": "array" },
+                    "byte_count": { "type": "number" },
+                    "truncated": { "type": "boolean" }
+                }
+            }
+        },
+        {
             "name": "search_with_method",
             "description": "MCP-24: memory search with an explicit dense-index backend override. Same parameters as search_memory plus `method` (hnsw | ivf | flat | diskann | scann); omit `method` to keep automatic engine routing. SCH-07: also reports the selective-abstention signal (`abstained`/`abstention_reason`) in structuredContent.",
             "annotations": {
@@ -862,7 +893,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "collection_stats",
-            "description": "Returns statistics for a namespace/collection including record count, byte size, vector index info, and creation time.",
+            "description": "Returns statistics for a namespace/collection including record count, approximate byte size (`total_bytes` is an ESTIMATE based on payload UTF-8 length plus Debug-formatted metadata value lengths; excludes vectors, sparse vectors, index overhead, and serialization framing — not an on-disk footprint), vector index info, and creation time.",
             "annotations": {
                 "title": "Collection Stats",
                 "readOnlyHint": true,
@@ -1429,7 +1460,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
         return set;
     }
 
-    // Memory profile (≤24 tools): Core memory CRUD + search + list only
+    // Memory profile (≤25 tools): Core memory CRUD + search + list only
     let memory_tools = [
         "memory_put",
         "memory_put_batch",
@@ -1445,6 +1476,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
         "memory_reinforce",
         "memory_quarantine",
         "search_semantic",
+        "similar_to_key",
         "memory_search",
         "memory_recall",
         "search_with_method",
@@ -1520,7 +1552,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             set
         }
         Full => {
-            // Full profile (89 listed tools, measured 2026-12-19 —
+            // Full profile (90 listed tools —
             // `initialize` derives the count from `listed_tool_count`, never
             // from this comment): all listed base + extended families. The 9 absorbed `code_*` projections stay dispatch-only
             // (WIRE-02) — the listed code surface is `code_search`/`code_explore`/`code_index`/`code_watch`.
@@ -1939,12 +1971,9 @@ pub fn handle_tools_call(
                         metadata.insert("modules".into(), vantadb::sdk::Value::ListString(mods));
                     }
                     if final_payload.is_empty() {
-                        let ctx_str = args.get("context").and_then(Value::as_str).unwrap_or("");
-                        let dec_str = args.get("decision").and_then(Value::as_str).unwrap_or("");
-                        let con_str = args
-                            .get("consequences")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
+                        let ctx_str = parse_optional_str(args, "context")?.unwrap_or_default();
+                        let dec_str = parse_optional_str(args, "decision")?.unwrap_or_default();
+                        let con_str = parse_optional_str(args, "consequences")?.unwrap_or_default();
                         final_payload = format!("[ADR:{decision_id}] {dec_str}\n\nContext:\n{ctx_str}\n\nConsequences:\n{con_str}\n\nStatus: {status}");
                     }
                 } else if cat == "bugfix" {
@@ -1953,19 +1982,11 @@ pub fn handle_tools_call(
                         "category".into(),
                         vantadb::sdk::Value::String("bugfix".into()),
                     );
-                    let symptom = args
-                        .get("symptom")
-                        .and_then(Value::as_str)
-                        .unwrap_or(payload);
-                    let root_cause = args.get("root_cause").and_then(Value::as_str).unwrap_or("");
-                    let fix_summary = args
-                        .get("fix_summary")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let regression_test = args
-                        .get("regression_test")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let symptom = parse_optional_str(args, "symptom")?.unwrap_or(payload);
+                    let root_cause = parse_optional_str(args, "root_cause")?.unwrap_or_default();
+                    let fix_summary = parse_optional_str(args, "fix_summary")?.unwrap_or_default();
+                    let regression_test =
+                        parse_optional_str(args, "regression_test")?.unwrap_or_default();
                     let files_touched: Vec<String> = args
                         .get("files_touched")
                         .and_then(Value::as_array)
@@ -2039,7 +2060,7 @@ pub fn handle_tools_call(
             let embedded = vantadb::Embedded::from_engine(storage.clone());
             // VER-10: `attest` swaps in the certified write; the receipt rides
             // in the same flat record envelope under `receipt`.
-            let attest = args["attest"].as_bool().unwrap_or(false);
+            let attest = parse_optional_bool(args, "attest", false)?;
             let written = if attest {
                 embedded
                     .put_certified(input)
@@ -2135,7 +2156,7 @@ pub fn handle_tools_call(
             }
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            let attest = args["attest"].as_bool().unwrap_or(false);
+            let attest = parse_optional_bool(args, "attest", false)?;
             let written = if attest {
                 embedded.put_batch_certified(inputs).map(|pairs| {
                     let (records, receipts): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
@@ -2233,7 +2254,7 @@ pub fn handle_tools_call(
                 .map_err(|e| e.to_json())?;
             validate_identifier(key, "key", config.max_key_length).map_err(|e| e.to_json())?;
 
-            let attest = args["attest"].as_bool().unwrap_or(false);
+            let attest = parse_optional_bool(args, "attest", false)?;
             let embedded = vantadb::Embedded::from_engine(storage.clone());
             if attest {
                 // VER-02: certified delete — the response carries the purge
@@ -2951,6 +2972,37 @@ pub fn handle_tools_call(
                 config.byte_budget,
                 None,
             ))
+        }
+
+        "similar_to_key" => {
+            let namespace = args
+                .get("namespace")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    McpError::invalid_params("Missing or invalid 'namespace'").to_json()
+                })?;
+            let key = args
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::invalid_params("Missing or invalid 'key'").to_json())?;
+            validate_identifier(namespace, "namespace", config.max_namespace_length)
+                .map_err(|e| e.to_json())?;
+            validate_identifier(key, "key", config.max_key_length).map_err(|e| e.to_json())?;
+
+            let top_k = parse_optional_u64(args, "top_k")?
+                .map(|n| usize::try_from(n).unwrap_or(config.max_top_k))
+                .unwrap_or(config.default_top_k)
+                .min(config.max_top_k);
+
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.similar_to_key(namespace, key, top_k) {
+                Ok(hits) => Ok(text_content_hits_with_budget(
+                    &hits,
+                    config.byte_budget,
+                    None,
+                )),
+                Err(e) => Ok(error_content_vanta(e)),
+            }
         }
 
         "get_node_neighbors" => {
@@ -4678,6 +4730,20 @@ fn parse_provenance_fields(obj: &Value) -> Result<ProvenanceFields, Value> {
     })
 }
 
+/// Parse an optional string field at the MCP trust boundary:
+/// absent/`null` ⇒ `Ok(None)`; present non-string value ⇒ `invalid_params` (-32602).
+fn parse_optional_str<'a>(obj: &'a Value, field: &str) -> Result<Option<&'a str>, Value> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(v) => Err(McpError::invalid_params(format!(
+            "'{field}' must be a string, got {}",
+            json_value_type_name(v)
+        ))
+        .to_json()),
+    }
+}
+
 /// Parse an optional boolean flag at the MCP trust boundary (AUD-050 pattern):
 /// absent/`null` ⇒ default; a present non-boolean value is rejected explicitly
 /// instead of being silently coerced.
@@ -5812,38 +5878,38 @@ mod tests {
             );
         }
 
-        // Full profile should still list 89 tools (WIRE-02 invariant + FIND-303)
+        // Full profile should still list 90 tools (WIRE-02 invariant + FIND-303 + FIND-1164 similar_to_key)
         let full_set = profile_allowed_tools(McpProfile::Full);
         assert_eq!(
             full_set.len(),
-            89,
+            90,
             "Full profile count drift: {}",
             full_set.len()
         );
 
-        // Agent profile should still have 41 tools (WIRE-02 invariant)
+        // Agent profile should still have 42 tools (WIRE-02 invariant + FIND-1164 similar_to_key)
         let agent_set = profile_allowed_tools(McpProfile::Agent);
         assert_eq!(
             agent_set.len(),
-            41,
+            42,
             "Agent profile count drift: {}",
             agent_set.len()
         );
 
-        // Dev profile should still have 40 tools
+        // Dev profile should still have 41 tools (+ FIND-1164 similar_to_key)
         let dev_set = profile_allowed_tools(McpProfile::Dev);
         assert_eq!(
             dev_set.len(),
-            40,
+            41,
             "Dev profile count drift: {}",
             dev_set.len()
         );
 
-        // Memory profile should still have 24 tools
+        // Memory profile should still have 25 tools (+ FIND-1164 similar_to_key)
         let mem_set = profile_allowed_tools(McpProfile::Memory);
         assert_eq!(
             mem_set.len(),
-            24,
+            25,
             "Memory profile count drift: {}",
             mem_set.len()
         );

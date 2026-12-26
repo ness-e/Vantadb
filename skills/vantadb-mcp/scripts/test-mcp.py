@@ -20,10 +20,10 @@ BUILD FROM SOURCE (required — a stale installed binary masks drift):
 
 TOOL PROFILES (VANTADB_MCP_PROFILE env var, default "brain"):
   brain  (default): 16 tools exact
-  agent:            41 tools exact
-  full:             89 tools exact
-  dev:              40 tools exact
-  memory:           24 tools exact
+  agent:            42 tools exact
+  full:             90 tools exact
+  dev:              41 tools exact
+  memory:           25 tools exact
   Source of truth: vantadb-mcp/tests/mcp_tests.rs::test_mcp_tool_profiles
   (+ handle_tools_list/profile_allowed_tools in handlers/tools.rs).
 
@@ -53,17 +53,17 @@ if hasattr(sys.stdout, "reconfigure"):
 # Source of truth: vantadb-mcp/tests/mcp_tests.rs::test_mcp_tool_profiles
 # (API-04: counts are exact per profile after canonicalizing the legacy
 # `search_memory`/`collection_list` aliases out of the listing).
-# agent  = 24 memory + 6 thread + 5 scene + 1 context + 5 wiki-read = 41
-# full   = 89 tools listed by the current build (checked against tools/list).
-# dev    = 24 memory + 16 dev-only = 40
-# memory = 24. Profile via VANTADB_MCP_PROFILE (default "brain", see
+# agent  = 25 memory + 6 thread + 5 scene + 1 context + 5 wiki-read = 42
+# full   = 90 tools listed by the current build (checked against tools/list).
+# dev    = 25 memory + 16 dev-only = 41
+# memory = 25. Profile via VANTADB_MCP_PROFILE (default "brain", see
 # vantadb-mcp/src/config.rs — McpProfile::default() is Brain).
 EXPECTED_TOOLS = {
     "brain": (16, 16),
-    "agent": (41, 41),
-    "full": (89, 89),
-    "dev": (40, 40),
-    "memory": (24, 24),
+    "agent": (42, 42),
+    "full": (90, 90),
+    "dev": (41, 41),
+    "memory": (25, 25),
 }
 EXPECTED_RESOURCES = 4  # operational and cognitive resources (handlers/resources.rs)
 EXPECTED_PROMPTS = 4  # recall_search, analyze_namespace, summarize_context,

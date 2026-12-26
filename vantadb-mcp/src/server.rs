@@ -133,11 +133,10 @@ async fn mcp_proxy_handler(
     if let Some(expected) = state.api_key.as_ref().or(state.alt_api_key.as_ref()) {
         let auth = headers
             .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+            .and_then(|v| v.to_str().ok());
         let expected_bearer = format!("Bearer {}", expected);
         let alt_bearer = state.alt_api_key.as_ref().map(|k| format!("Bearer {}", k));
-        let ok = auth == expected_bearer || alt_bearer.as_deref() == Some(auth);
+        let ok = auth.is_some_and(|a| a == expected_bearer || alt_bearer.as_deref() == Some(a));
         if !ok {
             // ERR-MCP-01: -32005 vanta_unauthorized per ERROR_HANDLING.md §6.2
             // (-32001 is vanta_busy; the previous hand-rolled code collided).
@@ -511,6 +510,87 @@ pub async fn run_stdio_server(storage: Arc<StorageEngine>) {
     );
 }
 
+/// Upper bound for a single newline-delimited JSON-RPC frame (16 MiB).
+/// Above the 10 MiB inline transfer payload cap (`MAX_TRANSFER_BYTES`) to leave
+/// headroom for JSON escaping and envelope metadata, while preventing a peer
+/// from OOMing the server with a giant line lacking `\n`.
+const MAX_JSONRPC_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Result of reading one bounded newline-delimited JSON-RPC frame.
+enum BoundedLine {
+    /// Complete line (trailing `\n` and optional `\r` stripped).
+    Line(String),
+    /// Line exceeded `max_bytes`; remaining bytes up to `\n`/EOF were drained.
+    TooLong,
+    /// Clean EOF with no pending bytes.
+    Eof,
+}
+
+/// Read one `\n`-delimited UTF-8 line without buffering more than `max_bytes`.
+///
+/// When a line exceeds `max_bytes`, the buffer is dropped immediately and the
+/// rest of the line is drained up to `\n` (or EOF) so subsequent valid frames
+/// on the same stream remain readable.
+async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    let mut buf = Vec::new();
+    let mut total = 0usize;
+    let mut exceeded = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if total == 0 {
+                Ok(BoundedLine::Eof)
+            } else if exceeded {
+                Ok(BoundedLine::TooLong)
+            } else {
+                if buf.ends_with(b"\r") {
+                    buf.pop();
+                }
+                match String::from_utf8(buf) {
+                    Ok(s) => Ok(BoundedLine::Line(s)),
+                    Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+                }
+            };
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let new_total = total.saturating_add(pos);
+            if !exceeded {
+                if new_total > max_bytes {
+                    exceeded = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(&available[..pos]);
+                }
+            }
+            reader.consume(pos + 1);
+            if exceeded {
+                return Ok(BoundedLine::TooLong);
+            }
+            if buf.ends_with(b"\r") {
+                buf.pop();
+            }
+            return match String::from_utf8(buf) {
+                Ok(s) => Ok(BoundedLine::Line(s)),
+                Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            };
+        }
+        let len = available.len();
+        total = total.saturating_add(len);
+        if !exceeded {
+            if total > max_bytes {
+                exceeded = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(available);
+            }
+        }
+        reader.consume(len);
+    }
+}
+
 /// Read newline-delimited JSON-RPC messages from `reader`, dispatching each
 /// one and writing its response to `writer`.
 ///
@@ -529,7 +609,37 @@ async fn serve_lines<R, W>(
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let mut lines = BufReader::new(reader).lines();
+    serve_lines_with_limit(
+        storage,
+        config,
+        semaphore,
+        metrics,
+        cancellations,
+        running,
+        reader,
+        writer,
+        MAX_JSONRPC_LINE_BYTES,
+    )
+    .await;
+}
+
+/// Like [`serve_lines`] with an explicit per-line byte limit (test seam).
+#[allow(clippy::too_many_arguments)]
+async fn serve_lines_with_limit<R, W>(
+    storage: &Arc<StorageEngine>,
+    config: &McpConfig,
+    semaphore: &Arc<tokio::sync::Semaphore>,
+    metrics: &Arc<McpMetrics>,
+    cancellations: &Arc<CancellationRegistry>,
+    running: &AtomicBool,
+    reader: R,
+    writer: W,
+    max_line_bytes: usize,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let mut reader = BufReader::new(reader);
     // MOD-08: requests are dispatched to background tasks so the reader loop
     // keeps draining stdin while one is in flight (no backpressure on a burst
     // of pipelined requests). Every response write is serialized through this
@@ -539,9 +649,26 @@ async fn serve_lines<R, W>(
     let mut inflight = tokio::task::JoinSet::new();
 
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
+        let line = match read_bounded_line(&mut reader, max_line_bytes).await {
+            Ok(BoundedLine::Line(l)) => l,
+            Ok(BoundedLine::TooLong) => {
+                metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+                metrics.errors_total.fetch_add(1, Ordering::Relaxed);
+                warn!(max_line_bytes, "JSON-RPC request line exceeded size limit");
+                write_json(
+                    &mut *stdout.lock().await,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": McpError::invalid_request(format!(
+                            "Request line exceeds maximum allowed size of {max_line_bytes} bytes"
+                        )).to_json()
+                    }),
+                )
+                .await;
+                continue;
+            }
+            Ok(BoundedLine::Eof) => break,
             Err(e) => {
                 error!(error = %e, "stdin read error");
                 break;
@@ -825,6 +952,8 @@ pub(crate) async fn dispatch_request(
             // regression risk), so this is a documented limitation: N hung
             // operations can saturate the pool. Acceptable for the local
             // stdio single-user server (see SKILL.md § Security).
+            let method_name = req.method.clone();
+            let timeout_ms = config.request_timeout.as_millis();
             tokio::time::timeout(
                 config.request_timeout,
                 tokio::task::spawn_blocking(move || {
@@ -834,7 +963,14 @@ pub(crate) async fn dispatch_request(
                 }),
             )
             .await
-            .map_err(|_| McpError::internal_error("Request timed out").to_json())?
+            .map_err(|_| {
+                warn!(
+                    method = %method_name,
+                    timeout_ms,
+                    "MOD-11 H5: MCP request timed out; in-flight spawn_blocking work cannot be cancelled and retains its permit until completion"
+                );
+                McpError::internal_error("Request timed out").to_json()
+            })?
             .map_err(|e| McpError::internal_error(format!("Task panicked: {}", e)).to_json())?
         }
         "resources/list" => catch_panic(handle_resources_list),
@@ -850,6 +986,8 @@ pub(crate) async fn dispatch_request(
                 .map_err(|_| McpError::internal_error("Semaphore closed").to_json())?;
 
             // Same documented timeout limitation as tools/call above (MOD-11 H5).
+            let method_name = req.method.clone();
+            let timeout_ms = config.request_timeout.as_millis();
             tokio::time::timeout(
                 config.request_timeout,
                 tokio::task::spawn_blocking(move || {
@@ -858,7 +996,14 @@ pub(crate) async fn dispatch_request(
                 }),
             )
             .await
-            .map_err(|_| McpError::internal_error("Request timed out").to_json())?
+            .map_err(|_| {
+                warn!(
+                    method = %method_name,
+                    timeout_ms,
+                    "MOD-11 H5: MCP resource read timed out; in-flight spawn_blocking work cannot be cancelled and retains its permit until completion"
+                );
+                McpError::internal_error("Request timed out").to_json()
+            })?
             .map_err(|e| McpError::internal_error(format!("Task panicked: {}", e)).to_json())?
         }
         "prompts/list" => catch_panic(handle_prompts_list),
@@ -999,13 +1144,33 @@ async fn serve_lines_proxy<R, W>(
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
     let stdout = Arc::new(tokio::sync::Mutex::new(writer));
     let mut inflight = tokio::task::JoinSet::new();
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
+        let line = match read_bounded_line(&mut reader, MAX_JSONRPC_LINE_BYTES).await {
+            Ok(BoundedLine::Line(l)) => l,
+            Ok(BoundedLine::TooLong) => {
+                metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+                metrics.errors_total.fetch_add(1, Ordering::Relaxed);
+                warn!(
+                    max_line_bytes = MAX_JSONRPC_LINE_BYTES,
+                    "JSON-RPC request line exceeded size limit (proxy)"
+                );
+                write_json(
+                    &mut *stdout.lock().await,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": McpError::invalid_request(format!(
+                            "Request line exceeds maximum allowed size of {MAX_JSONRPC_LINE_BYTES} bytes"
+                        )).to_json()
+                    }),
+                )
+                .await;
+                continue;
+            }
+            Ok(BoundedLine::Eof) => break,
             Err(e) => {
                 error!(error = %e, "stdin read error (proxy)");
                 break;
@@ -1562,5 +1727,95 @@ mod tests {
             "must not return method not found or other error: {out}"
         );
         assert!(registry.is_cancelled("task-99"));
+    }
+
+    /// Drive [`serve_lines_with_limit`] with a small frame cap for OOM-guard tests.
+    async fn serve_lines_capture_limited(input: &str, max_line_bytes: usize) -> String {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = Arc::new(
+            StorageEngine::open(dir.path().to_str().expect("utf8 temp path"))
+                .expect("open storage"),
+        );
+        let config = McpConfig::from_storage(&storage);
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(config.max_concurrency));
+        let metrics = Arc::new(McpMetrics::default());
+        let cancellations = Arc::new(CancellationRegistry::new());
+        let running = AtomicBool::new(true);
+
+        let (mut client_write, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, mut client_read) = tokio::io::duplex(64 * 1024);
+
+        client_write
+            .write_all(input.as_bytes())
+            .await
+            .expect("write input");
+        client_write.shutdown().await.expect("shutdown input");
+        drop(client_write);
+
+        serve_lines_with_limit(
+            &storage,
+            &config,
+            &semaphore,
+            &metrics,
+            &cancellations,
+            &running,
+            server_in,
+            server_out,
+            max_line_bytes,
+        )
+        .await;
+
+        use tokio::io::AsyncReadExt;
+        let mut out = Vec::new();
+        client_read
+            .read_to_end(&mut out)
+            .await
+            .expect("read server output");
+        String::from_utf8(out).expect("utf8 server output")
+    }
+
+    /// FIND-1164 (b): an oversized line emits -32600 invalid_request and drains
+    /// cleanly so subsequent valid requests on the same stream still succeed.
+    #[tokio::test]
+    async fn oversized_line_returns_invalid_request_and_recovers() {
+        let oversized = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"pad\":\"{}\"}}\n",
+            "x".repeat(256)
+        );
+        let valid = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}\n";
+        let out = serve_lines_capture_limited(&format!("{oversized}{valid}"), 128).await;
+        let lines: Vec<Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid JSON response"))
+            .collect();
+        assert_eq!(lines.len(), 2, "expected error + valid reply, got: {out}");
+        assert!(lines[0]["id"].is_null());
+        assert_eq!(lines[0]["error"]["code"], -32600, "got: {out}");
+        assert_eq!(
+            lines[0]["error"]["data"]["code"], "VANTADB_INVALID_ARGUMENT",
+            "got: {out}"
+        );
+        assert_eq!(lines[1]["id"], 2, "stream must recover after oversize");
+        assert!(lines[1]["result"]["resources"].is_array());
+    }
+
+    /// FIND-1164 (b): an oversized frame without trailing newline still returns -32600.
+    #[tokio::test]
+    async fn oversized_line_without_newline_returns_invalid_request() {
+        let oversized = "a".repeat(200);
+        let out = serve_lines_capture_limited(&oversized, 128).await;
+        let v: Value = serde_json::from_str(out.trim()).expect("valid JSON response");
+        assert!(v["id"].is_null());
+        assert_eq!(v["error"]["code"], -32600, "got: {out}");
+    }
+
+    /// FIND-1164 (b): a frame whose payload equals `max_line_bytes` is accepted.
+    #[tokio::test]
+    async fn line_at_exact_limit_succeeds() {
+        let frame = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/list\"}";
+        let out = serve_lines_capture_limited(&format!("{frame}\n"), frame.len()).await;
+        let v: Value = serde_json::from_str(out.trim()).expect("valid JSON response");
+        assert_eq!(v["id"], 3, "got: {out}");
+        assert!(v["result"]["resources"].is_array());
     }
 }

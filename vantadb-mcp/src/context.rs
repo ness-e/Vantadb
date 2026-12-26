@@ -85,7 +85,13 @@ fn context_assemble(
     if budget == 0 {
         return Ok(error_content("'token_budget' must be greater than zero"));
     }
-    let query = args["query"].as_str().unwrap_or("");
+    let query = match args.get("query") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => {
+            return Err(McpError::invalid_params("'query' must be a string").to_json());
+        }
+    };
     let messages = parse_messages(args, config)?;
 
     let db = vantadb::Embedded::from_engine(storage.clone());

@@ -5558,8 +5558,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        89,
-        "expected 89 listed tools (96 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
+        90,
+        "expected 90 listed tools (97 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5825,8 +5825,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 89 listed tools (53 base + 43 extend − 7 WIRE-02 absorbed
-    // code_* projections; 96 in handle_tools_list()).
+    // Full profile — 90 listed tools (54 base + 43 extend − 7 WIRE-02 absorbed
+    // code_* projections; 97 in handle_tools_list()).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5835,8 +5835,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        89,
-        "Full profile should list 89 tools (96 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
+        90,
+        "Full profile should list 90 tools (97 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
@@ -5858,8 +5858,8 @@ fn test_mcp_tool_profiles() {
         "Brain profile must include query_iql"
     );
 
-    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 41 tools
-    // (24 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
+    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 42 tools
+    // (25 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
     let agent_config = McpConfig {
         profile: McpProfile::Agent,
         ..McpConfig::default()
@@ -5868,13 +5868,13 @@ fn test_mcp_tool_profiles() {
     let agent_tools = agent_res["tools"].as_array().unwrap();
     assert_eq!(
         agent_tools.len(),
-        41,
-        "Agent profile should have 41 tools (24 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
+        42,
+        "Agent profile should have 42 tools (25 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
         agent_tools.len()
     );
 
-    // Dev profile — exact count after API-04 canonicalization: memory set (24)
-    // + dev-only tools (16) = 40. The original 35 cap was a Cursor budget
+    // Dev profile — exact count after API-04 canonicalization: memory set (25)
+    // + dev-only tools (16) = 41. The original 35 cap was a Cursor budget
     // heuristic, not a contract.
     let dev_config = McpConfig {
         profile: McpProfile::Dev,
@@ -5884,14 +5884,14 @@ fn test_mcp_tool_profiles() {
     let dev_tools = dev_res["tools"].as_array().unwrap();
     assert_eq!(
         dev_tools.len(),
-        40,
-        "Dev profile should have 40 tools (24 memory + 16 dev-only), got {}",
+        41,
+        "Dev profile should have 41 tools (25 memory + 16 dev-only), got {}",
         dev_tools.len()
     );
 
-    // Memory profile — exact count: 24 tools (core memory CRUD + search +
-    // list + recall + reinforce + quarantine + embed_texts + verify_certificate
-    // + wal_verify; API-04 removed 2 duplicate listings).
+    // Memory profile — exact count: 25 tools (core memory CRUD + search +
+    // similar_to_key + list + recall + reinforce + quarantine + embed_texts +
+    // verify_certificate + wal_verify; API-04 removed 2 duplicate listings).
     let memory_config = McpConfig {
         profile: McpProfile::Memory,
         ..McpConfig::default()
@@ -5900,8 +5900,8 @@ fn test_mcp_tool_profiles() {
     let memory_tools = memory_res["tools"].as_array().unwrap();
     assert_eq!(
         memory_tools.len(),
-        24,
-        "Memory profile should have 24 tools, got {}",
+        25,
+        "Memory profile should have 25 tools, got {}",
         memory_tools.len()
     );
 
@@ -6169,7 +6169,7 @@ fn test_mcp_agent_default_surface() {
         "agent smoke: tools/list must stay ≤45, got {}",
         tools.len()
     );
-    assert_eq!(tools.len(), 41, "agent surface drift: {}", tools.len());
+    assert_eq!(tools.len(), 42, "agent surface drift: {}", tools.len());
 
     let names: std::collections::HashSet<&str> =
         tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -6735,8 +6735,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        89,
-        "expected 89 listed tools after WIRE-02 absorption, got {}",
+        90,
+        "expected 90 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }
@@ -6764,6 +6764,7 @@ fn test_api04_base_tool_schemas_strict() {
         "memory_recall",
         "memory_search",
         "search_semantic",
+        "similar_to_key",
         "search_with_method",
         "search_multi",
         "get_node_neighbors",
@@ -7714,5 +7715,330 @@ fn test_mcp_quarantine_lifecycle_ops_and_import_flag() {
             .iter()
             .any(|t| t["name"] == "memory_quarantine"),
         "memory_quarantine must be in the Memory profile"
+    );
+}
+
+// ── FIND-1164: similar_to_key + hardening (attest / strict optional strings / caveat) ──
+
+#[test]
+fn test_find1164_similar_to_key_end_to_end() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = McpConfig {
+        profile: McpProfile::Memory,
+        ..McpConfig::default()
+    };
+
+    // Seed anchor + near neighbor + far neighbor in same namespace, plus near record in another namespace.
+    for (ns, key, vec) in [
+        ("sim_ns", "anchor", json!([1.0, 0.0, 0.0])),
+        ("sim_ns", "near", json!([0.99, 0.1, 0.0])),
+        ("sim_ns", "far", json!([0.0, 1.0, 0.0])),
+        ("other_ns", "foreign_near", json!([1.0, 0.0, 0.0])),
+    ] {
+        let out = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put",
+                "arguments": {
+                    "namespace": ns,
+                    "key": key,
+                    "payload": format!("doc {key}"),
+                    "vector": vec,
+                    "dedup_policy": "off"
+                }
+            })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect("memory_put should succeed");
+        assert!(out["isError"].is_null(), "put failed: {out}");
+    }
+
+    // Also seed a vectorless record.
+    let out = handle_tools_call(
+        &Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "sim_ns",
+                "key": "no_vec",
+                "payload": "plain text without vector",
+                "dedup_policy": "off"
+            }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("vectorless memory_put should succeed");
+    assert!(out["isError"].is_null(), "vectorless put failed: {out}");
+
+    // Happy path: excludes anchor and other namespaces, returns near first.
+    let res = handle_tools_call(
+        &Some(json!({
+            "name": "similar_to_key",
+            "arguments": { "namespace": "sim_ns", "key": "anchor", "top_k": 2 }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("similar_to_key should succeed");
+    assert!(res["isError"].is_null(), "unexpected error: {res}");
+    let hits: Vec<Value> =
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).expect("hits JSON array");
+    assert!(!hits.is_empty(), "expected at least one similar record");
+    assert!(
+        hits.len() <= 2,
+        "expected <= top_k (2) hits, got {}",
+        hits.len()
+    );
+    assert!(
+        hits.iter().all(|h| h["record"]["namespace"] == "sim_ns"),
+        "must preserve namespace isolation: {hits:?}"
+    );
+    assert!(
+        hits.iter().all(|h| h["record"]["key"] != "anchor"),
+        "anchor key must be excluded: {hits:?}"
+    );
+    assert_eq!(
+        hits[0]["record"]["key"], "near",
+        "closest record in namespace should rank first: {hits:?}"
+    );
+    assert!(res["structuredContent"]["hits"].is_array());
+    assert!(res["structuredContent"]["truncated"].is_boolean());
+    assert!(res["structuredContent"]["byte_count"].is_number());
+
+    // Missing key → isError with VANTADB_NOT_FOUND (-32004).
+    let missing = handle_tools_call(
+        &Some(json!({
+            "name": "similar_to_key",
+            "arguments": { "namespace": "sim_ns", "key": "does_not_exist" }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("missing key returns isError envelope");
+    assert_eq!(missing["isError"], true, "got: {missing}");
+    let err_env: Value = serde_json::from_str(missing["content"][0]["text"].as_str().unwrap())
+        .expect("typed error JSON");
+    assert_eq!(err_env["code"], -32004, "got: {err_env}");
+    assert_eq!(err_env["data"]["code"], "VANTADB_NOT_FOUND");
+
+    // Vectorless key → isError with VANTADB_VALIDATION_ERROR (-32009).
+    let novec = handle_tools_call(
+        &Some(json!({
+            "name": "similar_to_key",
+            "arguments": { "namespace": "sim_ns", "key": "no_vec" }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("vectorless key returns isError envelope");
+    assert_eq!(novec["isError"], true, "got: {novec}");
+    let err_env: Value = serde_json::from_str(novec["content"][0]["text"].as_str().unwrap())
+        .expect("typed error JSON");
+    assert_eq!(err_env["code"], -32009, "got: {err_env}");
+    assert_eq!(err_env["data"]["code"], "VANTADB_VALIDATION_ERROR");
+
+    // Malformed params → JSON-RPC invalid_params (-32602).
+    for bad_args in [
+        json!({ "key": "anchor" }),
+        json!({ "namespace": "sim_ns" }),
+        json!({ "namespace": 123, "key": "anchor" }),
+        json!({ "namespace": "sim_ns", "key": true }),
+        json!({ "namespace": "sim_ns", "key": "anchor", "top_k": "5" }),
+        json!({ "namespace": "sim_ns", "key": "anchor", "top_k": -1 }),
+    ] {
+        let err = handle_tools_call(
+            &Some(json!({ "name": "similar_to_key", "arguments": bad_args })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect_err("malformed similar_to_key args must return -32602");
+        assert_eq!(err["code"], -32602, "bad args {bad_args} got: {err}");
+    }
+
+    // Profile visibility: listed in memory/agent/dev/full, unlisted in brain but callable.
+    for profile in [
+        McpProfile::Memory,
+        McpProfile::Agent,
+        McpProfile::Dev,
+        McpProfile::Full,
+    ] {
+        let p_cfg = McpConfig {
+            profile,
+            ..McpConfig::default()
+        };
+        let listed = handle_tools_list(&p_cfg).expect("tools/list");
+        let tool = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "similar_to_key")
+            .unwrap_or_else(|| panic!("similar_to_key missing from profile {}", profile.as_str()));
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["destructiveHint"], false);
+        assert_eq!(tool["annotations"]["idempotentHint"], true);
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+    }
+    let brain_cfg = McpConfig {
+        profile: McpProfile::Brain,
+        ..McpConfig::default()
+    };
+    let brain_listed = handle_tools_list(&brain_cfg).expect("brain tools/list");
+    assert!(
+        !brain_listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "similar_to_key"),
+        "brain profile stays compact without listing similar_to_key"
+    );
+    let dispatched = handle_tools_call(
+        &Some(json!({
+            "name": "vanta_dispatch",
+            "arguments": {
+                "tool": "similar_to_key",
+                "arguments": { "namespace": "sim_ns", "key": "anchor" }
+            }
+        })),
+        &executor,
+        &storage,
+        &brain_cfg,
+    )
+    .expect("brain vanta_dispatch must reach similar_to_key");
+    assert!(dispatched["isError"].is_null(), "got: {dispatched}");
+}
+
+#[test]
+fn test_find1164_attest_and_optional_strings_reject_malformed_types() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    // Critical write/delete paths: non-boolean `attest` must be rejected with -32602.
+    for (tool, args) in [
+        (
+            "memory_put",
+            json!({ "namespace": "ns", "key": "k1", "payload": "p", "attest": "yes" }),
+        ),
+        (
+            "memory_put_batch",
+            json!({
+                "inputs": [{ "namespace": "ns", "key": "k2", "payload": "p" }],
+                "attest": 1
+            }),
+        ),
+        (
+            "memory_delete",
+            json!({ "namespace": "ns", "key": "k1", "attest": "true" }),
+        ),
+    ] {
+        let Err(err) = handle_tools_call(
+            &Some(json!({ "name": tool, "arguments": args })),
+            &executor,
+            &storage,
+            &cfg,
+        ) else {
+            panic!("non-bool attest on {tool} must return -32602");
+        };
+        assert_eq!(err["code"], -32602, "{tool} non-bool attest got: {err}");
+    }
+
+    // ADR/bugfix optional string fields on memory_put must reject non-strings with -32602.
+    for args in [
+        json!({
+            "namespace": "ns", "key": "adr1", "payload": "",
+            "category": "adr", "context": 123
+        }),
+        json!({
+            "namespace": "ns", "key": "adr2", "payload": "",
+            "category": "adr", "decision": ["bad"]
+        }),
+        json!({
+            "namespace": "ns", "key": "adr3", "payload": "",
+            "category": "adr", "consequences": true
+        }),
+        json!({
+            "namespace": "ns", "key": "bf1", "payload": "s",
+            "category": "bugfix", "root_cause": 42
+        }),
+        json!({
+            "namespace": "ns", "key": "bf2", "payload": "s",
+            "category": "bugfix", "fix_summary": {}
+        }),
+        json!({
+            "namespace": "ns", "key": "bf3", "payload": "s",
+            "category": "bugfix", "regression_test": false
+        }),
+    ] {
+        let err = handle_tools_call(
+            &Some(json!({ "name": "memory_put", "arguments": args })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect_err("non-string ADR/bugfix field must return -32602");
+        assert_eq!(err["code"], -32602, "got: {err}");
+    }
+
+    // context_assemble, bugfix_query, and prompts/get reject non-string optional params.
+    let ctx_err = handle_tools_call(
+        &Some(json!({
+            "name": "context_assemble",
+            "arguments": { "session_key": "s1", "token_budget": 100, "query": 123 }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect_err("context_assemble non-string query must return -32602");
+    assert_eq!(ctx_err["code"], -32602, "got: {ctx_err}");
+
+    for bad in [
+        json!({ "file": 123 }),
+        json!({ "query": true }),
+        json!({ "symptom": ["x"] }),
+    ] {
+        let err = handle_tools_call(
+            &Some(json!({ "name": "bugfix_query", "arguments": bad })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect_err("bugfix_query non-string arg must return -32602");
+        assert_eq!(err["code"], -32602, "got: {err}");
+    }
+
+    let prompt_err = handle_prompts_get(Some(&json!({
+        "name": "recall_search",
+        "arguments": { "namespace": "default", "query": 99 }
+    })))
+    .expect_err("recall_search non-string query must return -32602");
+    assert_eq!(prompt_err["code"], -32602, "got: {prompt_err}");
+
+    let qb_err = handle_prompts_get(Some(&json!({
+        "name": "query_builder",
+        "arguments": { "conditions": ["a=1"] }
+    })))
+    .expect_err("query_builder non-string conditions must return -32602");
+    assert_eq!(qb_err["code"], -32602, "got: {qb_err}");
+
+    // collection_stats description explicitly documents the Debug-estimate caveat (MOD-11 H6).
+    let listed = handle_tools_list(&cfg).expect("tools/list");
+    let stats_tool = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "collection_stats")
+        .expect("collection_stats must be listed");
+    let desc = stats_tool["description"].as_str().unwrap_or_default();
+    assert!(
+        desc.contains("ESTIMATE") && desc.contains("Debug"),
+        "collection_stats description must disclose Debug-based estimate caveat: {desc}"
     );
 }

@@ -446,12 +446,7 @@ pub(crate) fn handle_code_tool(
                 rank_b
                     .partial_cmp(&rank_a)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| {
-                        a["path"]
-                            .as_str()
-                            .unwrap_or("")
-                            .cmp(b["path"].as_str().unwrap_or(""))
-                    })
+                    .then_with(|| a["path"].as_str().cmp(&b["path"].as_str()))
             });
             let total = files.len();
             let page: Vec<Value> = files.into_iter().skip(offset).take(limit).collect();

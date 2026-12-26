@@ -5,7 +5,7 @@ description: VantaDB Model Context Protocol (MCP) server integration for persist
 
 # VantaDB MCP Integration
 
-VantaDB provides a complete MCP (Model Context Protocol) server implementation for persistent memory storage with hybrid vector and text search capabilities. The MCP server exposes **89 listed tools** in the `full` profile (**104 defined** across profiles; the group table under §Available MCP Tools has the per-family split). It also lists 4 resources via `resources/list` (metrics, schema, the brain operating manual, and the tool catalog), supports the `memory://` and `namespace://` dynamic URI schemes via `resources/read`, and serves 4 prompt templates over stdio JSON-RPC 2.0.
+VantaDB provides a complete MCP (Model Context Protocol) server implementation for persistent memory storage with hybrid vector and text search capabilities. The MCP server exposes **90 listed tools** in the `full` profile (**105 defined** across profiles; the group table under §Available MCP Tools has the per-family split). It also lists 4 resources via `resources/list` (metrics, schema, the brain operating manual, and the tool catalog), supports the `memory://` and `namespace://` dynamic URI schemes via `resources/read`, and serves 4 prompt templates over stdio JSON-RPC 2.0.
 
 ## Quick Start
 
@@ -121,14 +121,14 @@ name — the legacy `collection_list` alias stays dispatchable but is not listed
 }
 ```
 
-## Available MCP Tools (89 listed / 104 defined)
+## Available MCP Tools (90 listed / 105 defined)
 
 The long-form reference for the tools lives in
 [references/api-reference.md](references/api-reference.md) § "MCP Tools" (it trails the code; the live `tools/list` surface is authoritative). The sections below document the core tools in detail; the other families are summarized in the group table.
 
 | Group | Count | Tools | Precondition |
 |-------|-------|-------|--------------|
-| Core (Memory/Search/Collections/Graph/IQL/GDS/Recovery) | 53 | documented below | none beyond an open DB |
+| Core (Memory/Search/Collections/Graph/IQL/GDS/Recovery) | 54 | documented below | none beyond an open DB |
 | Review-agent Skills & Bugfix Patterns (`skill_*` / `bugfix_*`) | 9 | `skill_list`, `skill_view`, `skill_create`, `skill_update`, `skill_patch`, `skill_files_write`, `skill_extract`, `bugfix_record`, `bugfix_query` | `skill_*` takes `owner_agent` caller identity; writes need `expected_version`. `bugfix_*` records/queries bugfix patterns. |
 | Code Intelligence (`code_*`) | 4 listed (13 defined) | `code_search`, `code_explore`, `code_index`, `code_watch` | graph nodes/edges ingested first; query-only except the `code_index`/`code_watch` writers. |
 | Wiki Knowledge (`wiki_*`) | 6 | `wiki_search`, `wiki_read`, `wiki_list`, `wiki_graph`, `wiki_ingest`, `wiki_ingest_status` | wiki lifecycle in `ready` state |
@@ -216,6 +216,10 @@ The long-form reference for the tools lives in
 **search_semantic** - Raw HNSW vector search
 - Parameters: `vector` (F32 query vector, required), `k` (required in the input schema; optional at runtime — when omitted it defaults to 5; **clamped to `config.max_top_k`**, the same cap `memory_search` uses)
 - Returns: Nearest neighbors with distances. `distance` is a **real distance, not a similarity**: lower is more similar, and hits are returned in ascending distance order. Under the cosine metric `distance = 1 − cosine_similarity` — an identical vector reports `0.0`, an orthogonal vector reports `1.0`.
+
+**similar_to_key** - Find records in the same namespace similar to an existing record's vector
+- Parameters: `namespace` (required), `key` (required), `top_k` (optional integer, default 10, clamped to `config.max_top_k`). Strict schema (`additionalProperties: false`).
+- Returns: Budgeted flat array of `MemorySearchHit` objects in the same namespace with the anchor key excluded. Missing key returns `isError` with `VANTADB_NOT_FOUND` (-32004); vectorless key returns `isError` with `VANTADB_VALIDATION_ERROR` (-32009). Read-only; idempotent.
 
 **search_with_method** (MCP-24) - Hybrid memory search with an explicit dense-index backend override
 - Parameters: same as `memory_search` plus `method` (optional string enum: `hnsw` | `ivf` | `flat` | `diskann` | `scann`). Omit `method` to keep automatic engine routing.

@@ -650,7 +650,10 @@ fn resolve_link<'a>(by_title: &HashMap<String, &'a str>, link: &str) -> Option<&
     if let Some(path) = by_title.get(&key) {
         return Some(path);
     }
-    let stem = key.rsplit('/').next().unwrap_or("").trim_end_matches(".md");
+    let stem = key
+        .rsplit_once('/')
+        .map_or(key.as_str(), |(_, tail)| tail)
+        .trim_end_matches(".md");
     let candidate = match stem.rfind('.') {
         Some(dot) => &stem[..dot],
         None => stem,
