@@ -297,3 +297,9 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** corregir los 11 sub-hallazgos de drift en `docs/api/` y `docs/user/` (versiones WAL/VantaFile, AAD, `rate_limit_rpm`, `VantaConfig`, `COMPATIBILITY.md`, bloque OpenCode `mcp`, `UPGRADE.md`, claims no certificados) y crear el gate doc↔constantes.
 - **Resultado:** ✅ `STORAGE_FORMATS.md` actualizado a WAL v5 / VantaFile v4 + orden AAD, `CONFIGURATION.md:83,267` (`WAL v5`/`VantaFile v4`, `rate_limit_rpm: 600`), 4 hits activos de `VantaConfig` limpiados, `COMPATIBILITY.md:29-33`, bloque OpenCode `mcp`, `UPGRADE.md:96` (`ADR-0046:105,114`), claims `5x`/`~50x`/`4x` retirados, nuevo `scripts/docs/check-storage-versions.mjs` (`--self-test` **10/10**, 8 constantes OK). `check-links` 0, `gen-index --check` 0, `check-packaging-versions` OK. Handoff wiring `docs-gates.yml` para `FIND-1169`. Review P2-01 adversarial R2 (waiver A1): **`APPROVE`**.
 - **Commit:** `9c9a597ee` (local, sin push)
+
+### FIND-1158: rutas documentales stale corregidas en 7 docs vigentes
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir `docs/CHANGELOG.md` (`PUBLISH.md:463`), `src/node.rs` y rutas stale en docs vigentes sin reescribir historia (`ADR-0011` superseded) ni mezclar `.opencode/` en el repo principal.
+- **Resultado:** ✅ 7 docs vigentes corregidos (`PUBLISH.md:463`, `FASE-A.md:80`, `ARCHITECTURE.md:317,318,362,413`, `FEATURES.md:36`, `STORAGE_VERSIONING.md:279`, `PQ_FEASIBILITY.md:101`, `PERFORMANCE_TUNING.md:170,291`), `Test-Path` **8/8 `True`** y **5/5** stale `False`; `check-links` 0, `check-docs` `GATING: all clear`, `gen-index --check` 0. `ADR-0011` y árboles históricos intactos; deudas `.opencode/skills/progreso/SKILL.md` y `.opencode/rules/release-ci.md` documentadas en `FIND-1158.md`. Review P2-01 (`fresh`): **`APPROVE`**.
+- **Commit:** `77bec09fb` (local, sin push)
