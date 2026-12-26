@@ -8,7 +8,7 @@ tags: [vantadb, api, iql]
 
 # VantaDB IQL Reference
 
-> IQL (Interactive Query Language) is VantaDB's query language for CRUD operations, graph traversal, vector search, and hybrid queries. It is parsed by the Nom-based parser at `src/parser/mod.rs`.
+> IQL (Interactive Query Language) is VantaDB's query language for CRUD operations, graph traversal, vector search, and hybrid queries. It is parsed by the Nom-based parser in `src/parser/` (grammar in `src/parser/grammar.rs`, lexer in `src/parser/lexer.rs`, re-exported with `IQL_VERSION` and unit tests in `src/parser/mod.rs`).
 
 ## Language Version
 
@@ -121,7 +121,7 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
 | `WHERE <cond> AND <cond>...` | Filter conditions (see [Conditions](#conditions)). |
 | `FETCH <field1>, <field2>` | Projection: return these fields. The **system metadata** the engine filters on (`__vanta_valid_at_ms`, `__vanta_invalid_at_ms`, `__vanta_created_at_ms`, `__vanta_namespace`, `__vanta_quarantined_at_ms`, `__vanta_superseded_by`, `type`, `_owner_role`) is kept: it is what `AS OF`, the memory-record view filters, the confidence filter and `ROLE` read, so dropping it would silently disable those filters. |
 | `RANK BY <field> [DESC]` | Sort results by a field (applied before `LIMIT`/`OFFSET`). |
-| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8`, and `Traverse` has no physical operator — the clause is parsed and kept on the plan for forward compatibility, and the engine logs a debug diagnostic when it could not apply it (FIND-569). |
+| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8` (`src/governor.rs`), and `Traverse` has no physical operator (`src/planner.rs`). Even with `SIGUE`, the compiled plan does not consume the cap — the clause is parsed and kept on the plan for forward compatibility, and for any `temperature > 0.0` the engine logs a debug diagnostic (`op = "iql_temperature"`, `src/executor.rs`, FIND-569). |
 | `ROLE "<role>"` | RBAC owner role filter. The record must carry an `_owner_role` field equal to the role. A record **without** that field is **pruned**: the filter is **fail-closed**, so it never widens the visible set. A database whose records were never tagged with a role therefore returns **no rows** for any `ROLE` clause except `"admin"` — this is the intended behaviour, not an error. When the clause prunes **every** scanned record, the engine emits a diagnostic naming the missing `_owner_role` field; tag the records (it is part of the record's `metadata`) or drop the clause. The field survives `FETCH` projection. |
 | `PROFILE keyword\|vector\|hybrid [rrf_k <n>] [candidate_k <n>]` | Search profile (MEM-01). `rrf_k` feeds RRF fusion when both arms run (default `RRF_K` = 60). `candidate_k` is the ANN candidate window of the vector arm (FIND-527): it is what the index is asked for, so a larger value trades latency for recall. When omitted the window is derived from `LIMIT` (×4, clamped to `[16, 4096]`) and defaults to 64 without `LIMIT`. An explicit `candidate_k` is raised to `LIMIT` (a window smaller than the page would starve it) and capped at 4096. It has **no effect** when a relational `WHERE` filter forces the exhaustive scan path (the ANN is not used there). |
 | `VALID FROM <a> TO <b>` · `MIN CONFIDENCE <c>` · `KEEP\|HIDE QUARANTINED` · `KEEP\|HIDE SUPERSEDED` | Memory-record view filters (minimum `IQL_VERSION_MIN_MEMORY_FILTERS` = 5, FIND-1133): the IQL spelling of the SDK `valid_window` / `min_confidence` / `include_quarantined` / `exclude_superseded` request fields, with the same predicates. See [Memory-Record View Filters](#memory-record-view-filters-sdk-parity). |
@@ -165,7 +165,7 @@ SELECT <field>, ... | <aggregate>, ... | * FROM <entity> [<alias>] [AS OF <unix-
 | `VALID FROM/TO`, `MIN CONFIDENCE`, `KEEP\|HIDE QUARANTINED\|SUPERSEDED` | Memory-record view filters (FIND-1133): same semantics as in `FROM`/`MATCH`; rejected with aggregation and inside subqueries. |
 | `JOIN <entity> <alias> ON <left> = <right>` | Chained joins; `ON` fields are alias-qualified (`p.addr_id = a.id`). Field merge on a name collision: the **left** field wins under the bare name, and the losing right-side field stays reachable under the qualified key `<alias>.<field>` (`a.name` — the qualifier is the prefix of the `ON` right field; FIND-657). A genuinely stored dotted key still wins over the synthesized alias. |
 | `WHERE` | Mixes regular conditions and scalar subqueries: `<field> <op> (SELECT ...)`. |
-| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8`, and `Traverse` has no physical operator — the clause is parsed and kept on the plan for forward compatibility, and the engine logs a debug diagnostic when it could not apply it (FIND-569). |
+| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8` (`src/governor.rs`), and `Traverse` has no physical operator (`src/planner.rs`). Even with `SIGUE`, the compiled plan does not consume the cap — the clause is parsed and kept on the plan for forward compatibility, and for any `temperature > 0.0` the engine logs a debug diagnostic (`op = "iql_temperature"`, `src/executor.rs`, FIND-569). |
 | `LIMIT <n> [OFFSET <m>]` | Pagination: same semantics as in `FROM`/`MATCH` (see [Pagination](#pagination-limit--offset)). |
 
 Example:
@@ -260,6 +260,7 @@ Restrictions (loud parse errors, never silent drops):
 - Memory-record view filters with aggregation (`... HIDE QUARANTINED`): same
   reason, they run post-plan over synthetic rows (FIND-1133).
 - `GROUP BY` on the `FROM`/`MATCH` surface — aggregation is a `SELECT` surface.
+- **No expressions or `DISTINCT` inside aggregate arguments:** every aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`) accepts only a single field identifier — plus `*` for `COUNT` — in `src/parser/grammar.rs`. Expressions such as `SUM(price * qty)` or `AVG(a + b)` and forms like `COUNT(DISTINCT field)` are parse errors.
 - Any clause placed after the aggregation surface (`... GROUP BY c WHERE ...`,
   `... GROUP BY c ORDER BY ...`) — a non-empty remainder is a parse error, the
   same strictness as pagination (WIRE-12); a trailing statement terminator
@@ -390,7 +391,9 @@ semantics; that path uses no ANN candidate window, FIND-521/FIND-527.) A
 **failed** embedding is a query error, not 0
 hits (FIND-413); only a build compiled without any embedding feature passes
 `~` rows through unfiltered, with a loud one-shot notice. `PROFILE keyword`
-drops the vector arm entirely; `PROFILE vector` drops the lexical arm.
+drops the vector arm entirely and `PROFILE vector` drops the lexical arm; when
+either profile actually discards one or more `WHERE` clauses from the dropped
+arm, the planner emits a runtime `WARN` diagnostic (`op = "iql_profile"`).
 
 ---
 
@@ -828,6 +831,8 @@ synthetic id — FIND-570); without `GROUP BY`, exactly one row.
 ## Related
 
 - [`HTTP_API.md`](HTTP_API.md) — REST API endpoints that accept IQL queries
-- [`src/parser/mod.rs`](../../src/parser/mod.rs) — IQL parser implementation (Nom-based)
+- [`src/parser/grammar.rs`](../../src/parser/grammar.rs) — IQL parser grammar (Nom-based)
+- [`src/parser/lexer.rs`](../../src/parser/lexer.rs) — IQL lexer, keywords, and literals
+- [`src/parser/mod.rs`](../../src/parser/mod.rs) — Parser re-exports, `IQL_VERSION` constants, and unit tests
 - [`src/query.rs`](../../src/query.rs) — Query AST and logical plan types
 - [`src/executor.rs`](../../src/executor.rs) — Hybrid IQL execution engine

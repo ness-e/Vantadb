@@ -459,8 +459,28 @@ fn optimize_and_compile_with<'a>(
     // IQL vía `candidate_window` (antes se parseaba y se ignoraba aquí).
     if let Some(profile) = plan.search_profile {
         match profile.mode {
-            SearchProfileMode::Keyword => vector_searches.clear(),
-            SearchProfileMode::Vector => text_matches.clear(),
+            SearchProfileMode::Keyword => {
+                if !vector_searches.is_empty() {
+                    tracing::warn!(
+                        op = "iql_profile",
+                        mode = "keyword",
+                        dropped_vector_clauses = vector_searches.len(),
+                        "PROFILE keyword discarded vector (~, min = ...) WHERE clause(s)"
+                    );
+                    vector_searches.clear();
+                }
+            }
+            SearchProfileMode::Vector => {
+                if !text_matches.is_empty() {
+                    tracing::warn!(
+                        op = "iql_profile",
+                        mode = "vector",
+                        dropped_text_clauses = text_matches.len(),
+                        "PROFILE vector discarded lexical (~) WHERE clause(s)"
+                    );
+                    text_matches.clear();
+                }
+            }
             SearchProfileMode::Hybrid => {}
         }
     }
@@ -2294,6 +2314,216 @@ mod wire08_rrf_tests {
         assert!(
             matches!(err, crate::error::Error::Iql(_)),
             "expected Error::Iql, got {err:?}"
+        );
+    }
+
+    fn capture_planner_warnings<F: FnOnce()>(f: F) -> String {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("capture buffer")
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let sink = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(sink.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = sink.0.lock().expect("capture buffer").clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn profile_keyword_warns_when_discarding_vector_clauses() {
+        use crate::config::Config;
+        use crate::node::{FieldValue, UnifiedNode};
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let mut alpha = UnifiedNode::new(1);
+        alpha
+            .relational
+            .insert("content".into(), FieldValue::String("alpha beta".into()));
+        storage.insert(&alpha).unwrap();
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::VectorSearch {
+                    field: "content".into(),
+                    query_vec: "alpha".into(),
+                    min_score: 0.5,
+                },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "alpha".into(),
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Keyword,
+                rrf_k: None,
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        let mut rows = Vec::new();
+        let warnings = capture_planner_warnings(|| {
+            let mut op = optimize_and_compile(&plan, &storage).unwrap();
+            op.open().unwrap();
+            rows = drain(op.as_mut());
+            op.close().unwrap();
+        });
+
+        assert_eq!(rows, vec![1], "keyword mode keeps the lexical arm");
+        assert!(
+            warnings.contains("PROFILE keyword discarded vector"),
+            "expected warn log for dropped vector clause, got: {warnings:?}"
+        );
+        assert!(
+            warnings.contains("dropped_vector_clauses=1"),
+            "expected dropped clause count in warn log, got: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn profile_vector_warns_when_discarding_text_clauses() {
+        use crate::config::Config;
+        use crate::node::{FieldValue, UnifiedNode};
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let mut node = UnifiedNode::new(1);
+        node.relational.insert(
+            "content".into(),
+            FieldValue::String("unrelated text".into()),
+        );
+        storage.insert(&node).unwrap();
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::VectorSearch {
+                    field: "content".into(),
+                    query_vec: "alpha".into(),
+                    min_score: 0.0,
+                },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "must-not-match".into(),
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Vector,
+                rrf_k: None,
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        let warnings = capture_planner_warnings(|| {
+            let mut op = optimize_and_compile(&plan, &storage).unwrap();
+            op.open().unwrap();
+            let _ = drain(op.as_mut());
+            op.close().unwrap();
+        });
+
+        assert!(
+            warnings.contains("PROFILE vector discarded lexical"),
+            "expected warn log for dropped text clause, got: {warnings:?}"
+        );
+        assert!(
+            warnings.contains("dropped_text_clauses=1"),
+            "expected dropped clause count in warn log, got: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn profile_keyword_does_not_warn_without_vector_clauses() {
+        use crate::config::Config;
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "alpha".into(),
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Keyword,
+                rrf_k: None,
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        let warnings = capture_planner_warnings(|| {
+            let mut op = optimize_and_compile(&plan, &storage).unwrap();
+            op.open().unwrap();
+            let _ = drain(op.as_mut());
+            op.close().unwrap();
+        });
+
+        assert!(
+            !warnings.contains("PROFILE keyword discarded"),
+            "must not warn when no vector clauses are dropped, got: {warnings:?}"
         );
     }
 }
