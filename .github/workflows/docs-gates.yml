@@ -495,6 +495,12 @@ jobs:
       # diciendo que no lo esta (claim falsa inversa).
       - name: encryption claim matches the wired state
         run: node scripts/docs/check-encryption-claim.mjs
+      # FIND-1157 / FIND-1169: gate doc <-> constantes de formato on-disk
+      # (WAL / VantaFile / HNSW, plaintext + encrypted + legacy).
+      - name: Self-test — storage format version constants
+        run: node scripts/docs/check-storage-versions.mjs --self-test
+      - name: Gate — storage format versions match Rust constants
+        run: node scripts/docs/check-storage-versions.mjs
   docs-structure:
     name: No section has lost its body
     if: github.actor != 'dependabot[bot]'

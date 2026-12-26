@@ -7,8 +7,10 @@ name: 'RELEASE: Verify — Artifacts live check'
 #   gh workflow run release-verify.yml -f tag=vX.Y.Z
 # Remediation: docs/dev/workflow/PUBLISH.md, Post-release verification.
 on:
-  # PRE-PUB dispatch-only: el schedule semanal daba FAIL cronico (verifica
-  # registros tras approvals pendientes). Al lanzar, reactivar el cron.
+  # PRE-PUB dispatch-only (FIND-1117 / FIND-1169): el cron semanal permanece
+  # desactivado hasta que aterrice el publish de 0.10.0, porque antes daba FAIL
+  # crónico al verificar registros con approvals pendientes. Reactivar el cron
+  # únicamente tras publicar v0.10.0.
   workflow_dispatch:
     inputs:
       tag:

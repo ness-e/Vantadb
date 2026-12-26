@@ -184,6 +184,7 @@ jobs:
       - name: Sync workspace version across monorepo manifests on Release PR branch
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || github.token }}
+          PRS_CREATED: ${{ steps.release-plz.outputs.prs_created }}
         run: |
           set -euo pipefail
           git fetch origin
@@ -195,10 +196,10 @@ jobs:
           # Ademas la seleccion es determinista: se ordena por createdAt
           # descendente y se toma el PR abierto mas reciente (no el [0]
           # arbitrario que devuelva la API).
-          # FIND-449/AUD-13: release-plz puede legítimamente no abrir PR (nada que
-          # releasear), así que esto NO falla el run. Pero tampoco es un skip mudo:
-          # 3 intentos con 10 s entre ellos (propagación del PR) y, si sigue vacío,
-          # un warning visible.
+          # FIND-449/AUD-13 / FIND-1169: release-plz puede legítimamente no abrir PR
+          # (`prs_created != 'true'`), en cuyo caso el skip es normal y emite `::notice::`.
+          # Si `prs_created == 'true'` pero tras 3 intentos el selector sigue vacío,
+          # es un fallo real de sincronización y corta con `exit 1`.
           PR_BRANCH=""
           for attempt in 1 2 3; do
             PR_BRANCH=$(gh pr list --state open --base main --json headRefName,createdAt --jq '[.[] | select(.headRefName | test("^release-plz-[0-9]{4}-"))] | sort_by(.createdAt) | reverse | .[0].headRefName // empty')
@@ -211,7 +212,11 @@ jobs:
             fi
           done
           if [ -z "$PR_BRANCH" ]; then
-            echo "::warning::No open release-plz PR found after 3 attempts; skipping manifest sync. If a Release PR was expected, check the release-plz-pr job output."
+            if [ "${PRS_CREATED:-}" = "true" ]; then
+              echo "::error::release-plz reported prs_created=true, but no open release-plz PR matched ^release-plz-[0-9]{4}- after 3 attempts; failing instead of skipping manifest sync."
+              exit 1
+            fi
+            echo "::notice::No open release-plz PR found (prs_created=${PRS_CREATED:-unset}); skipping manifest sync (nothing to release)."
             exit 0
           fi
           echo "Checking out Release PR branch: $PR_BRANCH"

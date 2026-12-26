@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.9.x   | ✅ Supported |
-| < 0.9   | ❌ Not maintained |
+| 0.10.x  | ✅ Supported |
+| < 0.10  | ❌ Not maintained |
 
 ## Reporting a Vulnerability
 

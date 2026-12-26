@@ -288,7 +288,9 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-1169: pinned to match public-api-snapshot/golden (FIND-953);
+          # dev-tools/fmt-range.ps1 reads this value directly (FIND-762).
+          toolchain: nightly-2026-10-01
           components: rustfmt
           swap-mb: 0
           install-system-deps: false
@@ -440,7 +442,8 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-1169: pinned to match public-api-snapshot/golden (FIND-953).
+          toolchain: nightly-2026-10-01
           install-nextest: false
           install-llvm-cov: false
           install-system-deps: true
@@ -1651,6 +1654,13 @@ jobs:
       - name: cargo check (MSRV, core)
         run: cargo check --locked
 
+      # FIND-1162 / FIND-1169: vantadb/native/Cargo.lock synced in FIND-1162
+      # (verified exit 0, 0.33s). threads-kernel needs wasm32-unknown-unknown
+      # (not installed in this job) and providers/* require verifying Python
+      # headers on ubuntu-latest before joining this gate.
+      - name: cargo check (MSRV, vantadb/native)
+        run: cargo check --locked --manifest-path vantadb/native/Cargo.toml
+
   minimal-versions:
     name: Minimal Versions Check (-Zminimal-versions)
     if: github.actor != 'dependabot[bot]'
@@ -1665,7 +1675,8 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-1169: pinned to match public-api-snapshot/golden (FIND-953).
+          toolchain: nightly-2026-10-01
           install-nextest: false
           install-llvm-cov: false
 
@@ -1676,8 +1687,9 @@ jobs:
       # -Zminimal-versions is nightly-only and unstable (CI_POLICY.md:72), not because
       # it currently fails. What would make it required: the flag stabilising AND N
       # consecutive green runs - until then a red here is a signal, not a regression.
+      # `cargo`, never `cargo +nightly`: rust-setup exports RUSTUP_TOOLCHAIN (FIND-701).
       - name: cargo check (minimal-versions, core)
-        run: cargo +nightly check -Zminimal-versions
+        run: cargo check -Zminimal-versions
 
   coverage:
     name: Code Coverage (cargo-llvm-cov)
@@ -1851,9 +1863,8 @@ jobs:
     needs: [wasm-scope]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # CATEGORY: BEST-EFFORT — WASM is Tier 3 Experimental.
-    # Browser tests require wasm-pack + Chrome. Failures are non-blocking.
-    continue-on-error: true # CATEGORY: EXPERIMENTAL - target wasm (browser) experimental: el gate de WASM no bloquea el PR; el contrato de la API lo fija el gate de docs
+    # FIND-1163 / FIND-1169: Node WASM tests and OPFS bridge JS tests run
+    # blocking below; only the Chrome headless step stays experimental/non-blocking.
     # `!cancelled()` on purpose (not `always()`): with no status function GitHub
     # applies an implicit `success()` over `needs`, so a failed/timed-out scope job
     # would skip the tests — the silent-coverage hole this task closes, reopened
@@ -1864,6 +1875,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
       - name: Install wasm-pack (prebuilt binary, no cargo compile)
         uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
@@ -1872,7 +1887,16 @@ jobs:
       - name: Install wasm target
         run: rustup target add wasm32-unknown-unknown
 
+      - name: Run Node tests (wasm-pack --node)
+        working-directory: vantadb/wasm
+        run: wasm-pack test --node
+
+      - name: Run OPFS bridge JS tests (node --test)
+        run: node --test vantadb/wasm/tests/opfs_bridge.test.mjs
+
       - name: Run browser tests (Chrome)
+        # CATEGORY: BEST-EFFORT — browser tests require wasm-pack + Chrome.
+        continue-on-error: true # CATEGORY: EXPERIMENTAL - target wasm (browser) experimental: los tests Chrome no bloquean el PR; los tests Node de arriba si bloquean
         working-directory: vantadb/wasm
         run: wasm-pack test --chrome --headless
 
@@ -2044,6 +2068,8 @@ jobs:
       # sobre 2 criticals + 17 high. Mismo binario ya instalado (cero descargas
       # extra), ~2 s medidos sobre los 5 lockfiles. Triage de advisories npm en
       # osv-scanner.toml, mismo contrato owner+expiry que deny.toml.
+      # FIND-1171 / FIND-1169: incluye tambien los 3 Cargo.lock standalone de
+      # providers/* (openai, ollama, litellm).
       - name: OSV scan (npm + standalone Cargo lockfiles)
         run: |
           osv-scanner scan source \
@@ -2052,6 +2078,9 @@ jobs:
             --lockfile ./vantadb/ts/package-lock.json \
             --lockfile ./benchmarks/package-lock.json \
             --lockfile ./examples/typescript/package-lock.json \
+            --lockfile ./providers/openai/Cargo.lock \
+            --lockfile ./providers/ollama/Cargo.lock \
+            --lockfile ./providers/litellm/Cargo.lock \
             --config ./osv-scanner.toml
 
   machete:
@@ -2109,7 +2138,8 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-1169: pinned to match public-api-snapshot/golden (FIND-953).
+          toolchain: nightly-2026-10-01
           components: miri
           install-system-deps: true
           shared-key: miri-nightly
@@ -2119,7 +2149,8 @@ jobs:
         # lockfile via rustc-build-sysroot — extra cargo flags are not forwarded
         # to it, so --locked would be a silent no-op here (it is applied to the
         # workspace `cargo test` that `miri test` invokes below).
-        run: cargo +nightly miri setup --manifest-path Cargo.toml -p vantadb
+        # `cargo`, never `cargo +nightly`: rust-setup exports RUSTUP_TOOLCHAIN (FIND-701).
+        run: cargo miri setup --manifest-path Cargo.toml -p vantadb
         env:
           MIRI_NO_HOST_FALLBACK: 1
 
@@ -2133,7 +2164,7 @@ jobs:
         # (`cpufeatures-0.3.0/src/miri.rs`), so `aes`/`polyval` fall back to
         # their software backend — no extra `--cfg` needed.
         run:
-          cargo +nightly miri test --manifest-path Cargo.toml -p vantadb --no-default-features
+          cargo miri test --manifest-path Cargo.toml -p vantadb --no-default-features
           --locked --features "cli,fjall,memmap2,fs2,encryption" -- miri
         env:
           MIRI_NO_HOST_FALLBACK: 1
@@ -2160,7 +2191,7 @@ jobs:
       # Do not silence it with a tolerance.
       - name: Miri Test (vanta-memory — cascade compaction)
         run:
-          cargo +nightly miri test --manifest-path Cargo.toml -p vanta-memory --test
+          cargo miri test --manifest-path Cargo.toml -p vanta-memory --test
           cascade_compaction_count --locked
         env:
           MIRI_NO_HOST_FALLBACK: 1
@@ -2175,7 +2206,7 @@ jobs:
         continue-on-error: true # CATEGORY: BEST-EFFORT - Miri es best-effort por diseno (tree borrows): el gate real de UB es el job `miri`, que es required
         # FIND-591: same `encryption` coverage as the step above.
         run:
-          cargo +nightly miri test --manifest-path Cargo.toml -p vantadb --no-default-features
+          cargo miri test --manifest-path Cargo.toml -p vantadb --no-default-features
           --locked --features "cli,fjall,memmap2,fs2,encryption" -- miri
         env:
           MIRI_NO_HOST_FALLBACK: 1
@@ -2254,7 +2285,8 @@ jobs:
         uses: ./.github/actions/rust-setup
         with:
           use-sccache: "false" # 2026-11-28: measured 0 compile hits (Windows: 0 requests; Linux: 0/218) and 993 cache entries/day of churn
-          toolchain: nightly
+          # FIND-1169: pinned to match public-api-snapshot/golden (FIND-953).
+          toolchain: nightly-2026-10-01
           components: rust-src
           install-system-deps: true
           shared-key: asan-nightly
@@ -2303,8 +2335,9 @@ jobs:
       # skipped as timing-bound, not correctness.
       # FIND-329: --lib --tests --bins on purpose (doctests excluded) — doctests cannot link under ASan; The Doc-tests job (docs-gates.yml ::doctests) covers them.
       - name: Test with AddressSanitizer
+        # `cargo`, never `cargo +nightly`: rust-setup exports RUSTUP_TOOLCHAIN (FIND-701).
         run: |
-          cargo +nightly test \
+          cargo test \
             --lib --tests --bins \
             --target x86_64-unknown-linux-gnu \
             --package vantadb \

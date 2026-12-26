@@ -352,6 +352,30 @@ jobs:
         # (release-npm-61.yml) and is intentionally out of scope here.
         run: cargo publish -p vantadb --dry-run
 
+  # FIND-1167 / FIND-1169: functional smoke (Criterion --test mode, no timing
+  # gate) for synthetic benches that need no external datasets or .gitignore
+  # changes. Kept out of notify-failure until the first scheduled run measures
+  # wall time. Other benches without workflows (backend_compare,
+  # batch_txn_overhead, crash_recovery, encrypted_p99, hnsw_delete,
+  # hnsw_recall_ef, sparse_hot_path, vfile_search) remain manual/deferred.
+  bench-smoke:
+    name: "Nightly: synthetic bench smoke (purge_expired, code_index, memory_governance)"
+    if: github.event_name != 'pull_request'
+    needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-setup
+      - name: Run synthetic benches in test mode (no timing noise)
+        run: |
+          cargo test -p vantadb --bench purge_expired --locked
+          cargo test -p vantadb --bench code_index --locked
+          cargo test -p vantadb --bench memory_governance --locked
+
   # ---- Informational jobs (CI-08 Step 3: absorbed workflows, PR/dispatch only) ----
 
   # Origin: arch-metrics-informational.yml. Architecture metrics -
