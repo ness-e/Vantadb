@@ -2,9 +2,9 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList, PyModuleMethods};
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fmt;
 use vantadb::config::Config;
-use vantadb::sdk::{Embedded, MemoryInput, MemoryListOptions};
+use vantadb::sdk::{Embedded, MemoryInput};
 
 #[path = "../../shared_py.rs"]
 mod common;
@@ -28,9 +28,19 @@ pub struct VantaDBOpenAI {
     client: Py<PyAny>,
     model: String,
     namespace: String,
-    #[allow(dead_code)]
-    // ponytail: timeout passed to OpenAI client constructor, verified at client level
+    // Forwarded to `openai.OpenAI(timeout=...)` in `new()` and surfaced in `Debug`.
     timeout: Option<f64>,
+}
+
+impl fmt::Debug for VantaDBOpenAI {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VantaDBOpenAI")
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("namespace", &self.namespace)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// Single embedding request for one chunk — shared by `embed`/`embed_batch`
@@ -50,6 +60,9 @@ fn openai_embed_chunk(
         .and_then(|e| e.getattr("create"))
         .and_then(|func| func.call((), Some(&kwargs)))
         .map_err(|e| {
+            // Intentional trade-off: VantaDBOpenAI does not retain `api_key` in Rust
+            // after `new()`, minimizing secret residency in memory; runtime SDK errors
+            // therefore cannot be scrubbed via `common::redact_secret`.
             PyRuntimeError::new_err(format!(
                 "OpenAI embed API error: model={}, detail={}",
                 store.model, e
@@ -75,9 +88,12 @@ impl VantaDBOpenAI {
     ///
     /// Args:
     ///     db_path: Path to VantaDB storage directory.
-    ///     api_key: OpenAI API key.
+    ///     api_key: OpenAI API key (required; empty, whitespace-only, or control-char values raise ValueError).
+    ///         This wrapper does not read environment variables directly (`VANTADB_OPENAI_API_KEY` belongs to the core server/CLI).
     ///     model: OpenAI embedding model name (default: "text-embedding-3-small").
     ///     namespace: Default namespace for all operations (default: "openai_store").
+    ///     timeout: Optional request timeout in seconds, forwarded to `openai.OpenAI(timeout=...)`.
+    ///         Automatic retries are not implemented by this wrapper.
     ///
     /// Returns:
     ///     A new VantaDBOpenAI instance.
@@ -91,6 +107,7 @@ impl VantaDBOpenAI {
         namespace: &str,
         timeout: Option<f64>,
     ) -> PyResult<Self> {
+        common::validate_api_key(api_key).map_err(pyo3::exceptions::PyValueError::new_err)?;
         let config = Config {
             storage_path: db_path.to_string(),
             ..Default::default()
@@ -106,7 +123,12 @@ impl VantaDBOpenAI {
         let client = openai_mod
             .getattr("OpenAI")
             .and_then(|cls| cls.call((), Some(&client_kwargs)))
-            .map_err(|e| PyRuntimeError::new_err(format!("OpenAI client error: {}", e)))?;
+            .map_err(|e| {
+                PyRuntimeError::new_err(format!(
+                    "OpenAI client error: {}",
+                    common::redact_secret(&e.to_string(), api_key)
+                ))
+            })?;
         Ok(Self {
             engine,
             client: client.unbind(),
@@ -195,15 +217,7 @@ impl VantaDBOpenAI {
         let engine = self.engine.clone();
         // GIL RELEASED — pure Rust search
         let hits = py.detach(move || engine.search(request).map_err(common::err_to_py))?;
-
-        let mut results = Vec::with_capacity(hits.len());
-        for hit in hits {
-            let d = common::record_to_pydict(py, hit.record)?;
-            let bound: &Bound<'_, PyDict> = d.bind(py).cast()?;
-            bound.set_item("score", hit.score)?;
-            results.push(d);
-        }
-        Ok(results)
+        common::search_hits_to_py(py, hits)
     }
 
     /// Store a text record with its embedding vector in VantaDB.
@@ -214,7 +228,7 @@ impl VantaDBOpenAI {
     ///     metadata: Optional metadata dict (string keys, string/bool/int/float values).
     ///     key: Optional custom record key. If provided, the record is upserted at
     ///         that key (deterministic across runs — same key → same record).
-    ///         If omitted, a nanosecond-based key is generated automatically.
+    ///         If omitted, a collision-free nanosecond + monotonic-sequence key is generated.
     ///
     /// Returns:
     ///     The record ID as ``namespace:key``.
@@ -228,13 +242,7 @@ impl VantaDBOpenAI {
         key: Option<String>, // store() upsert deterministic key (chroma add(ids=) compat)
     ) -> PyResult<String> {
         let namespace = self.namespace.clone();
-        let key = key.unwrap_or_else(|| {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            format!("openai_{ts}")
-        });
+        let key = key.unwrap_or_else(|| common::generate_record_key("openai"));
         let mut input = MemoryInput::new(&namespace, &key, text);
         input.vector = Some(embedding);
 
@@ -242,13 +250,7 @@ impl VantaDBOpenAI {
         for (k, v) in parsed_meta {
             input.metadata.insert(k, v);
         }
-        if !dropped_keys.is_empty() {
-            py.import("warnings")?
-                .call_method1("warn", (format!(
-                    "dropping metadata keys with unsupported value types (expected str/bool/int/float): {}",
-                    dropped_keys.join(", ")
-                ),))?;
-        }
+        common::warn_dropped_metadata(py, &dropped_keys)?;
 
         let engine = self.engine.clone();
         // GIL RELEASED — pure Rust insert
@@ -296,33 +298,10 @@ impl VantaDBOpenAI {
         let engine = self.engine.clone();
         let page = py.detach(move || {
             engine
-                .list(
-                    &namespace,
-                    MemoryListOptions {
-                        #[allow(deprecated)]
-                        filters: vantadb::sdk::MemoryMetadata::new(),
-                        filter_ops: None,
-                        limit,
-                        cursor,
-                        exclude_superseded: false,
-                        as_of_ms: None,
-                        valid_window: None,
-                        include_quarantined: false,
-                        min_confidence: None,
-                    },
-                )
+                .list(&namespace, common::default_list_options(limit, cursor))
                 .map_err(common::err_to_py)
         })?;
-
-        let records: Vec<Py<PyAny>> = page
-            .records
-            .into_iter()
-            .map(|r| common::record_to_pydict(py, r))
-            .collect::<PyResult<_>>()?;
-        let result = PyDict::new(py);
-        result.set_item("records", records)?;
-        result.set_item("next_cursor", page.next_cursor)?;
-        Ok(result.unbind().into())
+        common::list_page_to_pydict(py, page)
     }
 
     /// List all namespaces that contain at least one memory record.
@@ -388,17 +367,35 @@ mod tests {
     #[test]
     fn store_signature_exposes_optional_key() {
         let src = include_str!("python.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or("");
         assert!(
-            src.contains("#[pyo3(signature = (text, embedding, metadata = None, key = None))]"),
+            prod.contains("#[pyo3(signature = (text, embedding, metadata = None, key = None))]"),
             "store() signature must declare `key = None` for backward compat"
         );
         assert!(
-            src.contains("key: Option<String>"),
+            prod.contains("key: Option<String>"),
             "store() body must accept key: Option<String>"
         );
         assert!(
-            src.contains("format!(\"openai_{ts}\")"),
-            "autogen branch must still produce openai_{{ts}} key when key=None"
+            prod.contains("common::generate_record_key(\"openai\")"),
+            "autogen branch must use common::generate_record_key(\"openai\") when key=None"
+        );
+    }
+
+    /// FIND-1171: api_key validation, error redaction and manual Debug must be present.
+    #[test]
+    fn validates_and_redacts_api_key_without_derive_debug() {
+        let src = include_str!("python.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or("");
+        assert!(prod.contains("common::validate_api_key(api_key)"));
+        assert!(prod.contains("common::redact_secret(&e.to_string(), api_key)"));
+        assert!(prod.contains("impl fmt::Debug for VantaDBOpenAI"));
+        assert!(prod.contains("[REDACTED]"));
+        assert!(
+            !prod
+                .lines()
+                .any(|l| l.contains("#[derive(") && l.contains("Debug")),
+            "VantaDBOpenAI must not derive Debug"
         );
     }
 }

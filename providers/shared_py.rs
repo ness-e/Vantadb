@@ -20,8 +20,14 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList, PyListMethods};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use vantadb::error::Error as CoreError;
-use vantadb::sdk::{MemoryRecord, MemorySearchRequest, Value};
+use vantadb::sdk::{
+    MemoryListOptions, MemoryListPage, MemoryRecord, MemorySearchHit, MemorySearchRequest, Value,
+};
+
+static NEXT_KEY_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // ─── Typed Python exception hierarchy (MOD-20 parity, ERR-PY-01) ────────────
 //
@@ -304,6 +310,119 @@ pub(super) fn batch_slices<T: Clone>(items: &[T], batch_size: usize) -> Vec<Vec<
     items.chunks(batch_size).map(<[T]>::to_vec).collect()
 }
 
+/// Validate an API key at the provider boundary (FIND-1171).
+///
+/// Rejects empty, whitespace-only, or control-character-containing keys
+/// without ever echoing the key value in the error message.
+// Shared helper: invoked by providers that accept an API key (openai, litellm);
+// ollama has no API key.
+#[allow(dead_code)]
+pub(super) fn validate_api_key(api_key: &str) -> Result<(), String> {
+    if api_key.trim().is_empty() {
+        return Err("invalid api_key: must not be empty or whitespace-only".to_string());
+    }
+    if api_key.chars().any(char::is_control) {
+        return Err("invalid api_key: must not contain control characters".to_string());
+    }
+    Ok(())
+}
+
+/// Return a redacted placeholder for `Debug` formatting (FIND-1171).
+// Shared helper: invoked by providers that retain api_key (litellm) and unit
+// tests; openai/ollama do not retain api_key in Rust.
+#[allow(dead_code)]
+pub(super) fn redact_api_key(api_key: &str) -> &'static str {
+    if api_key.is_empty() {
+        "[UNSET]"
+    } else {
+        "[REDACTED]"
+    }
+}
+
+/// Scrub exact occurrences of `secret` from an error message (FIND-1171).
+// Shared helper: invoked by providers that accept an API key (openai, litellm);
+// ollama has no API key.
+#[allow(dead_code)]
+pub(super) fn redact_secret(message: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return message.to_string();
+    }
+    message.replace(secret, "[REDACTED]")
+}
+
+/// Generate a collision-free record key for auto-keyed `store()` calls (FIND-1171).
+///
+/// Combines the current Unix epoch timestamp in nanoseconds with a process-wide
+/// monotonic `AtomicU64` sequence counter (`"{prefix}-{nanos}-{seq}"`), avoiding
+/// silent upsert collisions when multiple `store()` calls run in the same tick.
+pub(super) fn generate_record_key(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = NEXT_KEY_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos}-{seq}")
+}
+
+/// Emit a Python `UserWarning` when metadata keys had unsupported value types.
+pub(super) fn warn_dropped_metadata(py: Python<'_>, dropped_keys: &[String]) -> PyResult<()> {
+    if !dropped_keys.is_empty() {
+        py.import("warnings")?.call_method1(
+            "warn",
+            (format!(
+                "dropping metadata keys with unsupported value types (expected str/bool/int/float): {}",
+                dropped_keys.join(", ")
+            ),),
+        )?;
+    }
+    Ok(())
+}
+
+/// Build default `MemoryListOptions` shared across provider `list()` methods.
+pub(super) fn default_list_options(limit: usize, cursor: Option<usize>) -> MemoryListOptions {
+    MemoryListOptions {
+        #[allow(deprecated)]
+        filters: vantadb::sdk::MemoryMetadata::new(),
+        filter_ops: None,
+        limit,
+        cursor,
+        exclude_superseded: false,
+        as_of_ms: None,
+        valid_window: None,
+        include_quarantined: false,
+        min_confidence: None,
+    }
+}
+
+/// Convert a `MemoryListPage` into the canonical provider dict surface
+/// (`{"records": [...], "next_cursor": int | None}`).
+pub(super) fn list_page_to_pydict(py: Python<'_>, page: MemoryListPage) -> PyResult<Py<PyAny>> {
+    let records: Vec<Py<PyAny>> = page
+        .records
+        .into_iter()
+        .map(|r| record_to_pydict(py, r))
+        .collect::<PyResult<_>>()?;
+    let result = PyDict::new(py);
+    result.set_item("records", records)?;
+    result.set_item("next_cursor", page.next_cursor)?;
+    Ok(result.unbind().into())
+}
+
+/// Convert vector search hits into canonical provider record dicts plus `"score"`.
+pub(super) fn search_hits_to_py(
+    py: Python<'_>,
+    hits: Vec<MemorySearchHit>,
+) -> PyResult<Vec<Py<PyAny>>> {
+    let mut results = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let d = record_to_pydict(py, hit.record)?;
+        let bound: &Bound<'_, PyDict> = d.bind(py).cast()?;
+        bound.set_item("score", hit.score)?;
+        results.push(d);
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod prov11_batch_tests {
     /// PROV-11 RED: chunking helper must split preserving order.
@@ -366,5 +485,77 @@ mod err_py01_contract_tests {
             !src.contains("format!(\"{:?}\""),
             "Debug formatting must never leak into Python-boundary messages"
         );
+    }
+}
+
+#[cfg(test)]
+mod find1171_security_and_key_tests {
+    use std::collections::HashSet;
+
+    #[test]
+    fn validate_api_key_rejects_empty_whitespace_and_control_chars() {
+        let invalid = [
+            "",
+            "   ",
+            "\t\n",
+            "sk-secret-value\r",
+            "sk-secret-value\n",
+            "sk-secret-value\0",
+            "sk-secret\x1bvalue",
+            "sk-secret\x7fvalue",
+        ];
+        for sample in invalid {
+            let err = match super::validate_api_key(sample) {
+                Ok(()) => panic!("expected invalid api_key to be rejected"),
+                Err(msg) => msg,
+            };
+            assert!(
+                !err.contains("sk-secret"),
+                "validation error must never echo the API key value"
+            );
+        }
+        assert!(super::validate_api_key("sk-valid-key-123").is_ok());
+    }
+
+    #[test]
+    fn redact_helpers_never_expose_secret_value() {
+        assert_eq!(super::redact_api_key(""), "[UNSET]");
+        assert_eq!(super::redact_api_key("sk-super-secret"), "[REDACTED]");
+
+        let secret = "sk-super-secret-value";
+        let raw = format!("auth failed for {secret} (retry with {secret})");
+        let redacted = super::redact_secret(&raw, secret);
+        assert!(!redacted.contains(secret));
+        assert_eq!(
+            redacted,
+            "auth failed for [REDACTED] (retry with [REDACTED])"
+        );
+        assert_eq!(super::redact_secret("plain error", ""), "plain error");
+    }
+
+    #[test]
+    fn generate_record_key_is_unique_across_burst() {
+        let mut seen = HashSet::with_capacity(1000);
+        for _ in 0..1000 {
+            let key = super::generate_record_key("openai");
+            let parts: Vec<&str> = key.split('-').collect();
+            assert_eq!(
+                parts.len(),
+                3,
+                "key must follow {{prefix}}-{{nanos}}-{{seq}}"
+            );
+            assert_eq!(parts[0], "openai");
+            assert!(parts[1].parse::<u128>().is_ok());
+            assert!(parts[2].parse::<u64>().is_ok());
+            assert!(seen.insert(key), "generated record key collided");
+        }
+        assert_eq!(seen.len(), 1000);
+    }
+
+    #[test]
+    fn default_list_options_sets_limit_and_cursor() {
+        let opts = super::default_list_options(25, Some(5));
+        assert_eq!(opts.limit, 25);
+        assert_eq!(opts.cursor, Some(5));
     }
 }
