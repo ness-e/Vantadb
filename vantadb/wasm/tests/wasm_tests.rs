@@ -6,7 +6,10 @@
 //! not run in a standard Rust test runner. Use `wasm-pack test --chrome` (or
 //! `--firefox` / `--safari`) to execute them.
 
-use vantadb_wasm::{Client, IdbStorage, OpfsFile, OpfsStorage};
+use vantadb_wasm::{
+    is_storage_persisted, request_storage_persist, Client, IdbStorage, OpfsFile, OpfsStorage,
+    QuotaInfo, StoragePersistStatus,
+};
 
 #[cfg(feature = "opfs")]
 use vantadb_wasm::worker::{OpfsWorker, WorkerRequest, WorkerResponse};
@@ -2155,5 +2158,159 @@ fn test_wasm_invalid_inputs_return_err_not_trap() {
     assert!(
         db.get(JsValue::NULL, "k".into()).is_err(),
         "non-string namespace arg must return Err, not trap"
+    );
+}
+
+// ── FIND-1163: OPFS quota, storage persistence & auto-save ──────────────────
+
+struct StorageMockGuard {
+    nav: JsValue,
+    had_own: bool,
+    prev: JsValue,
+}
+
+impl StorageMockGuard {
+    fn set(value: JsValue) -> Self {
+        let nav = js_sys::Reflect::get(&js_sys::global(), &"navigator".into()).unwrap();
+        let had_own = js_sys::Function::new_with_args(
+            "nav",
+            "return Object.prototype.hasOwnProperty.call(nav, 'storage');",
+        )
+        .call1(&JsValue::undefined(), &nav)
+        .unwrap()
+        .as_bool()
+        .unwrap();
+        let prev = js_sys::Reflect::get(&nav, &"storage".into()).unwrap();
+        js_sys::Function::new_with_args(
+            "nav, val",
+            "Object.defineProperty(nav, 'storage', { value: val, configurable: true, writable: true });",
+        )
+        .call2(&JsValue::undefined(), &nav, &value)
+        .unwrap();
+        Self { nav, had_own, prev }
+    }
+}
+
+impl Drop for StorageMockGuard {
+    fn drop(&mut self) {
+        if self.had_own {
+            js_sys::Function::new_with_args(
+                "nav, val",
+                "Object.defineProperty(nav, 'storage', { value: val, configurable: true, writable: true });",
+            )
+            .call2(&JsValue::undefined(), &self.nav, &self.prev)
+            .ok();
+        } else {
+            js_sys::Function::new_with_args("nav", "delete nav.storage;")
+                .call1(&JsValue::undefined(), &self.nav)
+                .ok();
+        }
+    }
+}
+
+#[wasm_bindgen_test]
+async fn test_opfs_quota_estimate_and_check() {
+    let mock = js_sys::Function::new_no_args(
+        "return { estimate: () => Promise.resolve({ usage: 920, quota: 1000 }) };",
+    )
+    .call0(&JsValue::undefined())
+    .unwrap();
+    let _guard = StorageMockGuard::set(mock);
+
+    let info: QuotaInfo = OpfsStorage::estimate_storage_quota().await.unwrap();
+    assert_eq!(info.usage, 920);
+    assert_eq!(info.quota, Some(1000));
+    assert!(info.is_near_limit());
+    assert!(info.describe().contains("92.0%"));
+
+    // Fits within quota (920 + 80 <= 1000)
+    OpfsStorage::check_storage_quota(80).await.unwrap();
+
+    // Exceeds quota (920 + 81 > 1000) → enriched QuotaExceededError
+    let err = OpfsStorage::check_storage_quota(81)
+        .await
+        .expect_err("expected QuotaExceededError when projected write exceeds quota");
+    assert_eq!(
+        js_sys::Reflect::get(&err, &"name".into())
+            .unwrap()
+            .as_string()
+            .as_deref(),
+        Some("QuotaExceededError")
+    );
+    let qi = js_sys::Reflect::get(&err, &"quotaInfo".into()).unwrap();
+    assert_eq!(
+        js_sys::Reflect::get(&qi, &"quota".into()).unwrap().as_f64(),
+        Some(1000.0)
+    );
+}
+
+#[wasm_bindgen_test]
+async fn test_storage_persist_and_persisted_api() {
+    {
+        let _guard = StorageMockGuard::set(JsValue::UNDEFINED);
+        assert_eq!(
+            OpfsStorage::request_persist().await.unwrap(),
+            StoragePersistStatus::Unsupported
+        );
+        assert_eq!(
+            OpfsStorage::is_persisted().await.unwrap(),
+            StoragePersistStatus::Unsupported
+        );
+        assert_eq!(request_storage_persist().await.unwrap(), "unsupported");
+        assert_eq!(is_storage_persisted().await.unwrap(), "unsupported");
+    }
+    {
+        let granted = js_sys::Function::new_no_args(
+            "return { persist: () => Promise.resolve(true), persisted: () => Promise.resolve(true) };",
+        )
+        .call0(&JsValue::undefined())
+        .unwrap();
+        let _guard = StorageMockGuard::set(granted);
+        assert_eq!(
+            OpfsStorage::request_persist().await.unwrap(),
+            StoragePersistStatus::Granted
+        );
+        assert_eq!(request_storage_persist().await.unwrap(), "granted");
+        assert_eq!(is_storage_persisted().await.unwrap(), "granted");
+    }
+    {
+        let denied = js_sys::Function::new_no_args(
+            "return { persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) };",
+        )
+        .call0(&JsValue::undefined())
+        .unwrap();
+        let _guard = StorageMockGuard::set(denied);
+        assert_eq!(
+            OpfsStorage::request_persist().await.unwrap(),
+            StoragePersistStatus::Denied
+        );
+        assert_eq!(request_storage_persist().await.unwrap(), "denied");
+        assert_eq!(is_storage_persisted().await.unwrap(), "denied");
+    }
+}
+
+#[wasm_bindgen_test]
+fn test_search_rejects_unknown_distance_metric() {
+    let db = create_db();
+    let bad = json_to_js(&serde_json::json!({
+        "namespace": "metric_test",
+        "query_vector": [1.0, 0.0],
+        "distance_metric": "manhattan",
+        "top_k": 3
+    }));
+    assert!(
+        db.search(bad).is_err(),
+        "unknown distance_metric must be rejected explicitly"
+    );
+
+    let lower = json_to_js(&serde_json::json!({
+        "namespace": "metric_test",
+        "query_vector": [1.0, 0.0],
+        "distance_metric": "euclidean",
+        "top_k": 3
+    }));
+    assert!(
+        db.search(lower).is_ok(),
+        "lowercase euclidean must be accepted"
     );
 }

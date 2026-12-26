@@ -14,7 +14,7 @@ export async function openFile(dirHandle, path, create) {
   try {
     return await dirHandle.getFileHandle(path, { create });
   } catch (e) {
-    if (!create && e.name === "NotFoundError") {
+    if (!create && e?.name === "NotFoundError") {
       return null;
     }
     throw e;
@@ -51,8 +51,11 @@ export async function writeFile(handle, data) {
  * @returns {Promise<void>}
  */
 export async function appendFile(handle, data) {
+  // Compute current size before opening the writable stream: keepExistingData
+  // alone still starts at offset 0 and would overwrite the head of the file.
+  const { size } = await handle.getFile();
   const writable = await handle.createWritable({ keepExistingData: true });
-  await writable.write({ type: "write", data, position: (await handle.getFile()).size });
+  await writable.write({ type: "write", data, position: size });
   await writable.close();
 }
 
@@ -91,9 +94,14 @@ export function spawnOpfsWorker() {
  * events that call `db.try_auto_save()` when the document becomes hidden or
  * is about to unload.
  *
+ * `beforeunload` is intentionally NOT used: it cannot await asynchronous
+ * OPFS/IndexedDB writes, disables the browser back-forward cache (bfcache),
+ * and does not fire reliably on mobile browsers.
+ *
  * @param {Object} db - VantaDB instance (returned from connect_persistent/connect_idb/connect_worker)
  * @param {Object} [options] - Configuration options
  * @param {number} [options.debounceMs=2000] - Debounce time for visibilitychange in milliseconds
+ * @param {number} [options.pageHideTimeoutMs=100] - Max wait for async save on pagehide in milliseconds
  * @returns {Function} Unregister function to clean up event listeners
  *
  * @example
@@ -106,8 +114,16 @@ export function spawnOpfsWorker() {
  */
 export function registerAutoSave(db, options = {}) {
   const debounceMs = options.debounceMs ?? 2000;
+  const pageHideTimeoutMs = options.pageHideTimeoutMs ?? 100;
   let debounceTimer = null;
   let isSaving = false;
+
+  const clearDebounce = () => {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  };
 
   const attemptSave = async () => {
     if (isSaving) return;
@@ -125,31 +141,39 @@ export function registerAutoSave(db, options = {}) {
   const handleVisibilityChange = () => {
     if (document.visibilityState === "hidden") {
       // Debounce: wait for debounceMs before attempting save
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
-      debounceTimer = setTimeout(attemptSave, debounceMs);
+      clearDebounce();
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void attemptSave();
+      }, debounceMs);
     }
   };
 
   const handlePageHide = async () => {
-    // On pagehide, we can't rely on setTimeout completing.
-    // Use navigator.sendBeacon or fetch with keepalive as a best-effort.
+    // Cancel any queued debounced save so it cannot fire late (e.g. after bfcache restore).
+    clearDebounce();
     if (isSaving) return;
     isSaving = true;
 
-    // Try to call try_auto_save synchronously first (may complete if fast)
-    const savePromise = db.try_auto_save();
-
-    // Use sendBeacon as fallback for the actual persist data if needed
-    // Note: try_auto_save handles the actual save internally, so we just
-    // need to ensure the promise has a chance to run.
-    // We await with a short timeout to give it a chance.
-    const timeoutPromise = new Promise((resolve) => setTimeout(resolve, 100));
-    await Promise.race([savePromise, timeoutPromise]);
-
-    // If save didn't complete, we can't do much more in pagehide
-    // The differential persist cache will retry on next load
+    let timeoutId = null;
+    try {
+      // Swallow post-timeout rejections to avoid unhandled promise rejections on unload.
+      const savePromise = Promise.resolve()
+        .then(() => db.try_auto_save())
+        .catch((e) => {
+          console.warn("[vantadb] auto-save failed on pagehide:", e);
+        });
+      const timeoutPromise = new Promise((resolve) => {
+        timeoutId = setTimeout(resolve, pageHideTimeoutMs);
+      });
+      await Promise.race([savePromise, timeoutPromise]);
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+      // Reset so subsequent saves keep working if the page is restored from bfcache.
+      isSaving = false;
+    }
   };
 
   document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -159,9 +183,7 @@ export function registerAutoSave(db, options = {}) {
   return () => {
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     window.removeEventListener("pagehide", handlePageHide);
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-    }
+    clearDebounce();
   };
 }
 

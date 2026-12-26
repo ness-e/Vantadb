@@ -36,7 +36,9 @@ impl QuotaInfo {
 /// Error type for quota-exceeded conditions with actionable details.
 #[derive(Debug)]
 pub struct QuotaExceededError {
+    /// Human-readable error message describing the failed write or append.
     pub message: String,
+    /// Optional storage quota snapshot captured when the error occurred.
     pub quota_info: Option<QuotaInfo>,
 }
 
@@ -90,6 +92,102 @@ fn console_warn(msg: &str) {
     }
 }
 
+/// Outcome of querying or requesting persistent storage via
+/// `navigator.storage.persisted()` / `navigator.storage.persist()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoragePersistStatus {
+    /// Browser granted persistent storage (eviction-resistant).
+    Granted,
+    /// Browser denied persistence (e.g. incognito, quota policy) or storage
+    /// is currently best-effort.
+    Denied,
+    /// `navigator.storage` or the requested method is unavailable in this
+    /// environment (e.g. Node.js, older Safari, insecure context).
+    Unsupported,
+}
+
+impl StoragePersistStatus {
+    /// Canonical lowercase wire representation (`"granted"`, `"denied"`, or
+    /// `"unsupported"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Granted => "granted",
+            Self::Denied => "denied",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    /// Returns `true` when persistent storage is granted.
+    pub fn is_granted(&self) -> bool {
+        matches!(self, Self::Granted)
+    }
+}
+
+/// Return `navigator.storage` when present and non-null/non-undefined.
+fn storage_manager() -> Option<JsValue> {
+    let global = js_sys::global();
+    let navigator = Reflect::get(&global, &"navigator".into()).ok()?;
+    if navigator.is_null() || navigator.is_undefined() {
+        return None;
+    }
+    let storage = Reflect::get(&navigator, &"storage".into()).ok()?;
+    if storage.is_null() || storage.is_undefined() {
+        return None;
+    }
+    Some(storage)
+}
+
+/// Call a zero-argument boolean StorageManager method (`persist`/`persisted`).
+/// Returns `Ok(StoragePersistStatus::Unsupported)` without panicking when
+/// `navigator.storage` or the method is unavailable.
+async fn call_storage_bool(method: &str) -> Result<StoragePersistStatus, JsValue> {
+    let Some(storage) = storage_manager() else {
+        return Ok(StoragePersistStatus::Unsupported);
+    };
+    let func = match Reflect::get(&storage, &method.into())
+        .ok()
+        .and_then(|v| v.dyn_into::<Function>().ok())
+    {
+        Some(f) => f,
+        None => return Ok(StoragePersistStatus::Unsupported),
+    };
+    let promise = func
+        .apply(&storage, &js_sys::Array::new())?
+        .dyn_into::<Promise>()
+        .map_err(|_| JsValue::from_str(&format!("expected Promise from storage.{method}()")))?;
+    let val = wasm_bindgen_futures::JsFuture::from(promise).await?;
+    match val.as_bool() {
+        Some(true) => Ok(StoragePersistStatus::Granted),
+        Some(false) => Ok(StoragePersistStatus::Denied),
+        None => Err(JsValue::from_str(&format!(
+            "expected boolean result from storage.{method}()"
+        ))),
+    }
+}
+
+// Single source of truth for OPFS file primitives: reuse `opfs_bridge.js`
+// instead of duplicating getFileHandle/read/write/append via js_sys::Reflect.
+#[wasm_bindgen(module = "/src/opfs_bridge.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = openFile, catch)]
+    fn bridge_open_file(dir_handle: &JsValue, path: &str, create: bool)
+        -> Result<Promise, JsValue>;
+    #[wasm_bindgen(js_name = readFile, catch)]
+    fn bridge_read_file(handle: &JsValue) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(js_name = writeFile, catch)]
+    fn bridge_write_file(handle: &JsValue, data: &Uint8Array) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(js_name = appendFile, catch)]
+    fn bridge_append_file(handle: &JsValue, data: &Uint8Array) -> Result<Promise, JsValue>;
+}
+
+/// Copy bytes into a JS `Uint8Array` so async bridge calls never hold a view
+/// into WASM linear memory across an `await` point (safe under `memory.grow`).
+fn to_uint8_array(data: &[u8]) -> Uint8Array {
+    let buf = Uint8Array::new_with_length(data.len() as u32);
+    buf.copy_from(data);
+    buf
+}
+
 /// A handle to an open OPFS file, wrapping a JS `FileSystemFileHandle`.
 ///
 /// Provides read, write, append, and delete operations on a single file
@@ -106,52 +204,19 @@ impl OpfsFile {
         path: &str,
         create: bool,
     ) -> Result<Option<Self>, JsValue> {
-        let opts = js_sys::Object::new();
-        Reflect::set(&opts, &"create".into(), &create.into())?;
-        let args = js_sys::Array::new();
-        args.push(&path.into());
-        args.push(&opts);
-        let get_handle = get_fn(dir_handle, "getFileHandle")?;
-        let result = get_handle.apply(dir_handle, &args);
-        let handle = match result {
-            Ok(v) => {
-                let promise = v
-                    .dyn_into::<Promise>()
-                    .map_err(|_| JsValue::from_str("expected Promise from getFileHandle"))?;
-                match wasm_bindgen_futures::JsFuture::from(promise).await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        // getFileHandle rejects with NotFoundError when the file
-                        // does not exist and create=false. Treat that as "absent"
-                        // (Ok(None)) instead of an error, so read_file/load can
-                        // open a fresh storage directory on first run.
-                        if !create {
-                            let name = Reflect::get(&e, &"name".into())
-                                .ok()
-                                .and_then(|v| v.as_string());
-                            if name.as_deref() == Some("NotFoundError") {
-                                return Ok(None);
-                            }
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-            Err(_) => {
-                if create {
-                    return Err(JsValue::from_str("failed to create file"));
-                }
-                return Ok(None);
-            }
-        };
+        let promise = bridge_open_file(dir_handle, path, create)?;
+        let handle = wasm_bindgen_futures::JsFuture::from(promise).await?;
+        if handle.is_null() || handle.is_undefined() {
+            return Ok(None);
+        }
         Ok(Some(Self { handle }))
     }
 
     /// Read the entire file contents as a `Vec<u8>`.
     pub async fn read(&self) -> Result<Vec<u8>, JsValue> {
-        let file = js_call(&self.handle, "getFile", &js_sys::Array::new()).await?;
-        let buffer = js_call(&file, "arrayBuffer", &js_sys::Array::new()).await?;
-        let uint8 = Uint8Array::new(&buffer);
+        let promise = bridge_read_file(&self.handle)?;
+        let value = wasm_bindgen_futures::JsFuture::from(promise).await?;
+        let uint8 = Uint8Array::new(&value);
         let mut vec = vec![0u8; uint8.length() as usize];
         uint8.copy_to(&mut vec);
         Ok(vec)
@@ -159,40 +224,17 @@ impl OpfsFile {
 
     /// Write data to the file, replacing its current contents.
     pub async fn write(&self, data: &[u8]) -> Result<(), JsValue> {
-        let writable = js_call(&self.handle, "createWritable", &js_sys::Array::new()).await?;
-        let buf = Uint8Array::new_with_length(data.len() as u32);
-        buf.copy_from(data);
-        let write_args = js_sys::Array::new();
-        write_args.push(&buf);
-        js_call(&writable, "write", &write_args).await?;
-        js_call(&writable, "close", &js_sys::Array::new()).await?;
+        let buf = to_uint8_array(data);
+        let promise = bridge_write_file(&self.handle, &buf)?;
+        wasm_bindgen_futures::JsFuture::from(promise).await?;
         Ok(())
     }
 
-    /// Append data to the end of the file.
-    ///
-    /// Computes the current file size first and writes at that offset,
-    /// mirroring `opfs_bridge.js::appendFile`: `keepExistingData` alone is
-    /// not enough because a bare `write(data)` starts at position 0 and
-    /// overwrites the head of the file.
+    /// Append data to the end of the file via `opfs_bridge.js::appendFile`.
     pub async fn append(&self, data: &[u8]) -> Result<(), JsValue> {
-        let file = js_call(&self.handle, "getFile", &js_sys::Array::new()).await?;
-        let size = Reflect::get(&file, &"size".into())?;
-        let opts = js_sys::Object::new();
-        Reflect::set(&opts, &"keepExistingData".into(), &true.into())?;
-        let args = js_sys::Array::new();
-        args.push(&opts);
-        let writable = js_call(&self.handle, "createWritable", &args).await?;
-        let buf = Uint8Array::new_with_length(data.len() as u32);
-        buf.copy_from(data);
-        let write_opts = js_sys::Object::new();
-        Reflect::set(&write_opts, &"type".into(), &"write".into())?;
-        Reflect::set(&write_opts, &"position".into(), &size)?;
-        Reflect::set(&write_opts, &"data".into(), &buf)?;
-        let write_args = js_sys::Array::new();
-        write_args.push(&write_opts);
-        js_call(&writable, "write", &write_args).await?;
-        js_call(&writable, "close", &js_sys::Array::new()).await?;
+        let buf = to_uint8_array(data);
+        let promise = bridge_append_file(&self.handle, &buf)?;
+        wasm_bindgen_futures::JsFuture::from(promise).await?;
         Ok(())
     }
 
@@ -572,25 +614,35 @@ impl OpfsStorage {
 
     /// Check whether OPFS is available in the current environment.
     pub fn is_available() -> bool {
-        let global = js_sys::global();
-        let navigator = Reflect::get(&global, &"navigator".into()).ok();
-        let navigator = match navigator {
-            Some(v) => v,
-            None => return false,
-        };
-        let storage = Reflect::get(&navigator, &"storage".into()).ok();
-        storage.is_some()
+        storage_manager()
+            .and_then(|s| Reflect::get(&s, &"getDirectory".into()).ok())
+            .is_some_and(|v| v.is_function())
     }
 
-    /// Query the current storage usage and quota via `navigator.storage.estimate()`.
+    /// Request persistent (eviction-resistant) origin storage via
+    /// `navigator.storage.persist()`.
     ///
-    /// Returns `QuotaInfo` with usage, quota (if available), and usage ratio.
-    /// This is a best-effort check; some browsers may not support `estimate()` or
-    /// may return `quota: null` for unlimited storage.
-    pub async fn estimate_quota(&self) -> Result<QuotaInfo, JsValue> {
-        let global = js_sys::global();
-        let navigator = Reflect::get(&global, &"navigator".into())?;
-        let storage = Reflect::get(&navigator, &"storage".into())?;
+    /// Returns [`StoragePersistStatus::Unsupported`] without panicking when
+    /// `navigator.storage` or `persist()` is unavailable (e.g. Node.js, older
+    /// Safari, insecure contexts).
+    pub async fn request_persist() -> Result<StoragePersistStatus, JsValue> {
+        call_storage_bool("persist").await
+    }
+
+    /// Query whether origin storage is currently persistent via
+    /// `navigator.storage.persisted()`.
+    ///
+    /// Returns [`StoragePersistStatus::Unsupported`] without panicking when
+    /// `navigator.storage` or `persisted()` is unavailable.
+    pub async fn is_persisted() -> Result<StoragePersistStatus, JsValue> {
+        call_storage_bool("persisted").await
+    }
+
+    /// Query storage usage and quota via `navigator.storage.estimate()` without
+    /// requiring an open OPFS directory handle.
+    pub async fn estimate_storage_quota() -> Result<QuotaInfo, JsValue> {
+        let storage = storage_manager()
+            .ok_or_else(|| JsValue::from_str("navigator.storage is unavailable"))?;
         let estimate_fn = get_fn(&storage, "estimate")?;
         let promise = estimate_fn
             .apply(&storage, &js_sys::Array::new())?
@@ -612,13 +664,10 @@ impl OpfsStorage {
         })
     }
 
-    /// Check if a write of `additional_bytes` would likely exceed quota.
-    ///
-    /// Performs a quick `estimate()` check and returns an error if the projected
-    /// usage would exceed 95% of quota. This is a heuristic — the actual write
-    /// may still fail or succeed depending on browser behavior.
-    pub async fn check_quota_before_write(&self, additional_bytes: u64) -> Result<(), JsValue> {
-        let info = self.estimate_quota().await?;
+    /// Check if writing `additional_bytes` would likely exceed the origin quota
+    /// without requiring an open OPFS directory handle.
+    pub async fn check_storage_quota(additional_bytes: u64) -> Result<(), JsValue> {
+        let info = Self::estimate_storage_quota().await?;
         if let Some(quota) = info.quota {
             let projected = info.usage.saturating_add(additional_bytes);
             if projected > quota {
@@ -631,7 +680,7 @@ impl OpfsStorage {
                 );
                 return Err(QuotaExceededError::new(msg, Some(info)).to_js_value());
             }
-            // Warn if near limit (90%) but don't block
+            // Warn if near limit (90%) but don't block.
             if info.is_near_limit() {
                 console_warn(&format!(
                     "Storage quota near limit: {} (projected after write: {:.1}%)",
@@ -641,5 +690,252 @@ impl OpfsStorage {
             }
         }
         Ok(())
+    }
+
+    /// Query the current storage usage and quota via `navigator.storage.estimate()`.
+    ///
+    /// Returns `QuotaInfo` with usage, quota (if available), and usage ratio.
+    /// This is a best-effort check; some browsers may not support `estimate()` or
+    /// may return `quota: null` for unlimited storage.
+    pub async fn estimate_quota(&self) -> Result<QuotaInfo, JsValue> {
+        Self::estimate_storage_quota().await
+    }
+
+    /// Check if a write of `additional_bytes` would likely exceed quota.
+    ///
+    /// Performs a quick `estimate()` check and returns a `QuotaExceededError`
+    /// if the projected usage would exceed the reported quota. Logs a warning
+    /// when current usage is at or above 90%.
+    pub async fn check_quota_before_write(&self, additional_bytes: u64) -> Result<(), JsValue> {
+        Self::check_storage_quota(additional_bytes).await
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    struct NavigatorStorageGuard {
+        nav: Option<JsValue>,
+        had_own: bool,
+        prev: JsValue,
+    }
+
+    impl NavigatorStorageGuard {
+        fn set(value: JsValue) -> Self {
+            let global = js_sys::global();
+            let nav = Reflect::get(&global, &"navigator".into())
+                .ok()
+                .filter(|v| !v.is_null() && !v.is_undefined());
+            if let Some(ref nav_obj) = nav {
+                let has_own = js_sys::Function::new_with_args(
+                    "nav",
+                    "return Object.prototype.hasOwnProperty.call(nav, 'storage');",
+                )
+                .call1(&JsValue::undefined(), nav_obj)
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+                let prev = Reflect::get(nav_obj, &"storage".into()).unwrap_or(JsValue::UNDEFINED);
+                let _ = js_sys::Function::new_with_args(
+                    "nav, val",
+                    "Object.defineProperty(nav, 'storage', { value: val, configurable: true, writable: true });",
+                )
+                .call2(&JsValue::undefined(), nav_obj, &value);
+                Self {
+                    nav,
+                    had_own: has_own,
+                    prev,
+                }
+            } else {
+                let nav_obj = js_sys::Object::new();
+                let _ = Reflect::set(&nav_obj, &"storage".into(), &value);
+                let _ = Reflect::set(&global, &"navigator".into(), &nav_obj);
+                Self {
+                    nav: None,
+                    had_own: false,
+                    prev: JsValue::UNDEFINED,
+                }
+            }
+        }
+    }
+
+    impl Drop for NavigatorStorageGuard {
+        fn drop(&mut self) {
+            if let Some(ref nav_obj) = self.nav {
+                if self.had_own {
+                    let _ = js_sys::Function::new_with_args(
+                        "nav, val",
+                        "Object.defineProperty(nav, 'storage', { value: val, configurable: true, writable: true });",
+                    )
+                    .call2(&JsValue::undefined(), nav_obj, &self.prev);
+                } else {
+                    let _ = js_sys::Function::new_with_args("nav", "delete nav.storage;")
+                        .call1(&JsValue::undefined(), nav_obj);
+                }
+            } else {
+                let global = js_sys::global();
+                let _ = js_sys::Function::new_with_args("g", "delete g.navigator;")
+                    .call1(&JsValue::undefined(), &global);
+            }
+        }
+    }
+
+    fn make_mock_storage(script: &str) -> JsValue {
+        js_sys::Function::new_no_args(script)
+            .call0(&JsValue::undefined())
+            .unwrap_or(JsValue::UNDEFINED)
+    }
+
+    #[wasm_bindgen_test]
+    fn test_quota_info_near_limit_and_describe() {
+        let low = QuotaInfo {
+            usage: 50,
+            quota: Some(100),
+            usage_ratio: Some(0.5),
+        };
+        assert!(!low.is_near_limit());
+        assert!(low.describe().contains("50 / 100 bytes"));
+        assert!(low.describe().contains("50.0%"));
+
+        let high = QuotaInfo {
+            usage: 90,
+            quota: Some(100),
+            usage_ratio: Some(0.9),
+        };
+        assert!(high.is_near_limit());
+
+        let unknown = QuotaInfo {
+            usage: 42,
+            quota: None,
+            usage_ratio: None,
+        };
+        assert!(!unknown.is_near_limit());
+        assert_eq!(unknown.describe(), "Storage: 42 bytes (quota unknown)");
+    }
+
+    #[wasm_bindgen_test]
+    fn test_quota_exceeded_error_shape() {
+        let err = QuotaExceededError::new(
+            "full".into(),
+            Some(QuotaInfo {
+                usage: 95,
+                quota: Some(100),
+                usage_ratio: Some(0.95),
+            }),
+        );
+        let js = err.to_js_value();
+        assert_eq!(
+            Reflect::get(&js, &"name".into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("QuotaExceededError")
+        );
+        assert_eq!(
+            Reflect::get(&js, &"message".into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .as_deref(),
+            Some("full")
+        );
+        let qi = Reflect::get(&js, &"quotaInfo".into()).unwrap_or(JsValue::UNDEFINED);
+        assert_eq!(
+            Reflect::get(&qi, &"usage".into())
+                .ok()
+                .and_then(|v| v.as_f64()),
+            Some(95.0)
+        );
+        assert_eq!(
+            Reflect::get(&qi, &"quota".into())
+                .ok()
+                .and_then(|v| v.as_f64()),
+            Some(100.0)
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn test_persist_unsupported_when_storage_missing_or_partial() {
+        {
+            let _guard = NavigatorStorageGuard::set(JsValue::UNDEFINED);
+            assert!(!OpfsStorage::is_available());
+            assert_eq!(
+                OpfsStorage::request_persist().await.ok(),
+                Some(StoragePersistStatus::Unsupported)
+            );
+            assert_eq!(
+                OpfsStorage::is_persisted().await.ok(),
+                Some(StoragePersistStatus::Unsupported)
+            );
+        }
+        {
+            let _guard = NavigatorStorageGuard::set(js_sys::Object::new().into());
+            assert!(!OpfsStorage::is_available());
+            assert_eq!(
+                OpfsStorage::request_persist().await.ok(),
+                Some(StoragePersistStatus::Unsupported)
+            );
+            assert_eq!(
+                OpfsStorage::is_persisted().await.ok(),
+                Some(StoragePersistStatus::Unsupported)
+            );
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn test_persist_granted_and_denied() {
+        let granted = make_mock_storage(
+            "return { persist: () => Promise.resolve(true), persisted: () => Promise.resolve(true) };",
+        );
+        {
+            let _guard = NavigatorStorageGuard::set(granted);
+            let p = OpfsStorage::request_persist().await.ok();
+            let q = OpfsStorage::is_persisted().await.ok();
+            assert_eq!(p, Some(StoragePersistStatus::Granted));
+            assert_eq!(q, Some(StoragePersistStatus::Granted));
+            assert!(p.is_some_and(|s| s.is_granted()));
+        }
+
+        let denied = make_mock_storage(
+            "return { persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) };",
+        );
+        {
+            let _guard = NavigatorStorageGuard::set(denied);
+            assert_eq!(
+                OpfsStorage::request_persist().await.ok(),
+                Some(StoragePersistStatus::Denied)
+            );
+            assert_eq!(
+                OpfsStorage::is_persisted().await.ok(),
+                Some(StoragePersistStatus::Denied)
+            );
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn test_estimate_and_check_storage_quota_mocked() {
+        let mock = make_mock_storage(
+            "return { estimate: () => Promise.resolve({ usage: 920, quota: 1000 }) };",
+        );
+        let _guard = NavigatorStorageGuard::set(mock);
+
+        let info = match OpfsStorage::estimate_storage_quota().await {
+            Ok(i) => i,
+            Err(e) => panic!("estimate_storage_quota failed: {e:?}"),
+        };
+        assert_eq!(info.usage, 920);
+        assert_eq!(info.quota, Some(1000));
+        assert!(info.is_near_limit());
+
+        // Within quota (920 + 50 <= 1000) succeeds even with near-limit warning.
+        assert!(OpfsStorage::check_storage_quota(50).await.is_ok());
+
+        // Over quota (920 + 100 > 1000) returns structured QuotaExceededError.
+        let err = match OpfsStorage::check_storage_quota(100).await {
+            Ok(()) => panic!("expected QuotaExceededError"),
+            Err(e) => e,
+        };
+        assert!(is_quota_exceeded_error(&err));
     }
 }

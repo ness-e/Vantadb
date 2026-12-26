@@ -106,6 +106,33 @@ mod opfs;
 pub use opfs::OpfsFile;
 /// OPFS-based storage for persisting VantaDB state in the browser.
 pub use opfs::OpfsStorage;
+/// Quota-exceeded error wrapper carrying optional [`QuotaInfo`].
+pub use opfs::QuotaExceededError;
+/// Storage usage and quota snapshot returned by `navigator.storage.estimate()`.
+pub use opfs::QuotaInfo;
+/// Result status returned by `navigator.storage.persist()` / `persisted()`.
+pub use opfs::StoragePersistStatus;
+
+/// Request persistent (eviction-resistant) origin storage via
+/// `navigator.storage.persist()`.
+///
+/// Resolves to `"granted"`, `"denied"`, or `"unsupported"` (never panics when
+/// `navigator.storage` or `persist()` is unavailable, e.g. Node.js or older
+/// Safari).
+#[wasm_bindgen]
+pub async fn request_storage_persist() -> Result<String, JsValue> {
+    Ok(OpfsStorage::request_persist().await?.as_str().to_string())
+}
+
+/// Query whether origin storage is currently persistent via
+/// `navigator.storage.persisted()`.
+///
+/// Resolves to `"granted"`, `"denied"`, or `"unsupported"` (never panics when
+/// `navigator.storage` or `persisted()` is unavailable).
+#[wasm_bindgen]
+pub async fn is_storage_persisted() -> Result<String, JsValue> {
+    Ok(OpfsStorage::is_persisted().await?.as_str().to_string())
+}
 
 mod idb;
 /// IndexedDB-based storage for browsers without OPFS support.
@@ -253,6 +280,20 @@ fn default_distance() -> String {
     "Cosine".to_string()
 }
 
+/// Parse `distance_metric` case-insensitively, matching `vantadb/native`
+/// (FIND-1160): accepts `"cosine"` or `"euclidean"` and rejects unknown values.
+fn parse_distance_metric(metric: &str) -> Result<vantadb::DistanceMetric, Error> {
+    if metric.eq_ignore_ascii_case("euclidean") {
+        Ok(vantadb::DistanceMetric::Euclidean)
+    } else if metric.eq_ignore_ascii_case("cosine") {
+        Ok(vantadb::DistanceMetric::Cosine)
+    } else {
+        Err(Error::InvalidInput(format!(
+            "`distance_metric` must be \"Cosine\" or \"Euclidean\", got \"{metric}\""
+        )))
+    }
+}
+
 impl SearchRequest {
     /// Map the JS request onto the core `MemorySearchRequest`.
     ///
@@ -261,12 +302,9 @@ impl SearchRequest {
     /// distance-metric match and the whole struct literal, and all three
     /// dropped `query_sparse` on the floor (S3-A7) even though the core runs
     /// the sparse leg. `force_explain` is set by `explain_memory_search`.
-    fn into_memory_search_request(self, force_explain: bool) -> MemorySearchRequest {
-        let distance = match self.distance_metric.as_str() {
-            "Euclidean" => vantadb::DistanceMetric::Euclidean,
-            _ => vantadb::DistanceMetric::Cosine,
-        };
-        MemorySearchRequest {
+    fn into_memory_search_request(self, force_explain: bool) -> Result<MemorySearchRequest, Error> {
+        let distance = parse_distance_metric(&self.distance_metric)?;
+        Ok(MemorySearchRequest {
             namespace: self.namespace,
             query_vector: self.query_vector,
             query_sparse: self.query_sparse,
@@ -288,7 +326,7 @@ impl SearchRequest {
             group_by: None,
             mmr: None,
             cursor: None,
-        }
+        })
     }
 }
 
@@ -1478,7 +1516,7 @@ impl Client {
             ))));
         }
         validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
-        let vanta_req = req.into_memory_search_request(false);
+        let vanta_req = req.into_memory_search_request(false).map_err(to_js_err)?;
         let hits = self.inner.search(vanta_req).map_err(to_js_err)?;
         let arr = js_sys::Array::new();
         for hit in hits {
@@ -1591,7 +1629,7 @@ impl Client {
             ))));
         }
         validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
-        let vanta_req = req.into_memory_search_request(true);
+        let vanta_req = req.into_memory_search_request(true).map_err(to_js_err)?;
         let explanation = self
             .inner
             .explain_memory_search(vanta_req)
@@ -1727,7 +1765,7 @@ impl Client {
             ))));
         }
         validate_vector_finitude(&req.query_vector).map_err(to_js_err)?;
-        let mut vanta_req = req.into_memory_search_request(false);
+        let mut vanta_req = req.into_memory_search_request(false).map_err(to_js_err)?;
         // search_multi scopes by the `namespaces` argument, not the request field.
         vanta_req.namespace.clear();
         let ns_refs: Vec<&str> = ns_vec.iter().map(String::as_str).collect();
@@ -3411,7 +3449,9 @@ mod tests {
             "top_k": 5
         }))
         .expect("request deserializes");
-        let mapped = req.into_memory_search_request(false);
+        let mapped = req
+            .into_memory_search_request(false)
+            .expect("valid request");
         let sparse = mapped.query_sparse.expect("query_sparse must be forwarded");
         assert_eq!(sparse.0.get(&1), Some(&1.0));
         assert_eq!(sparse.0.get(&2), Some(&0.5));
@@ -3442,10 +3482,81 @@ mod tests {
         }))
         .expect("request deserializes");
         let hits = db
-            .search(req.into_memory_search_request(false))
+            .search(
+                req.into_memory_search_request(false)
+                    .expect("valid request"),
+            )
             .expect("sparse search");
         assert_eq!(hits.len(), 1, "the sparse leg must return the record");
         assert_eq!(hits[0].score, 2.5, "1.0*2.0 + 0.5*1.0");
+    }
+
+    // ── FIND-1163 (FIND-1160 follow-up): distance_metric parity ──
+
+    #[test]
+    fn search_request_distance_metric_case_insensitive_and_rejects_unknown() {
+        let make = |metric: Option<&str>| {
+            let mut val = serde_json::json!({
+                "namespace": "ns",
+                "query_vector": [],
+                "top_k": 5
+            });
+            if let Some(m) = metric {
+                val["distance_metric"] = serde_json::json!(m);
+            }
+            let req: SearchRequest = serde_json::from_value(val).expect("request deserializes");
+            req.into_memory_search_request(false)
+                .map(|r| r.distance_metric)
+        };
+        assert_eq!(
+            make(None).expect("default"),
+            vantadb::DistanceMetric::Cosine
+        );
+        assert_eq!(
+            make(Some("cosine")).expect("cosine"),
+            vantadb::DistanceMetric::Cosine
+        );
+        assert_eq!(
+            make(Some("COSINE")).expect("COSINE"),
+            vantadb::DistanceMetric::Cosine
+        );
+        assert_eq!(
+            make(Some("Euclidean")).expect("Euclidean"),
+            vantadb::DistanceMetric::Euclidean
+        );
+        assert_eq!(
+            make(Some("euclidean")).expect("euclidean"),
+            vantadb::DistanceMetric::Euclidean
+        );
+        assert_eq!(
+            make(Some("EUCLIDEAN")).expect("EUCLIDEAN"),
+            vantadb::DistanceMetric::Euclidean
+        );
+        assert!(make(Some("manhattan")).is_err());
+        assert!(make(Some("")).is_err());
+    }
+}
+
+// ── FIND-1163: wasm_bindgen storage persist exports (runs under --node) ──
+#[cfg(all(test, target_arch = "wasm32"))]
+mod find1163_persist_binding_tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    async fn storage_persist_bindings_return_unsupported_without_storage_api() {
+        // Under Node.js there is no `navigator.storage.persist()`/`persisted()`;
+        // both exports must resolve cleanly without panicking.
+        let persist = request_storage_persist().await.expect("persist binding ok");
+        let persisted = is_storage_persisted().await.expect("persisted binding ok");
+        assert!(
+            matches!(persist.as_str(), "granted" | "denied" | "unsupported"),
+            "unexpected persist status: {persist}"
+        );
+        assert!(
+            matches!(persisted.as_str(), "granted" | "denied" | "unsupported"),
+            "unexpected persisted status: {persisted}"
+        );
     }
 }
 
