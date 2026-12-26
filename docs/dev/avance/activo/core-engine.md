@@ -3182,3 +3182,25 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** continuar el split de `StorageEngine` sin mover locks (orden `concurrency-async.md:54`) y diagnosticar `cargo modules dependencies -p vantadb --lib --acyclic`.
 - **Resultado:** OK `src/storage/engine/mod.rs` **2417 → 931 L** (extraído `snapshot.rs`, 1525 L, sin cambios de lógica ni API pública); god files `src/**/*.rs` >2000L **18 → 17** totales (**16 → 15** no vacías); campos directos de `StorageEngine` **21 → 20** (`GovernorsState`, 7/7 locks intactos). Documentado `BND-03X2` en `BOUNDARIES.md` (self-edges no deterministas de `cargo-modules 0.27.0` sin distorsionar `crypto.rs` y sin encubrir el ciclo real `sdk <-> executor`). Tests `storage::engine` **467/467**, `clippy -D warnings` 0. Review P2-01 adversarial: **`APPROVE`**.
 - **Commit:** ae05b6095 (local, sin push)
+
+## Post-Batch-4 Hotfix: visibilidad `is_pending_restore_tmp` bajo `encryption` (2026-12-26)
+
+- **Resultado:** OK `pub(super) fn is_pending_restore_tmp` en `src/storage/engine/snapshot.rs:307` y `#[cfg(feature = "encryption")] use self::snapshot::is_pending_restore_tmp;` en `src/storage/engine/mod.rs:27` (corrige build de `vanta-proxy` con `encryption` y evita warning `unused_imports` bajo `fs2` solo).
+- **Commit:** 589c10410 (+ ajuste `cfg` en 5d9653fa6, local, sin push)
+
+## Post-Batch-4 Fix 2: recuperación automática de backups huérfanos en `FjallBackend::open()` (2026-12-26)
+
+- **Objetivo:** mitigar power-loss duro mid-`compact()` sin romper layout `v0.9.0`, evitando rollback silencioso sobre escrituras post-compactación (`FIND-343`).
+- **Resultado:** OK marcador durable `.vanta_swap_state` (`in_progress` / `committed` / `phase2_unsynced`) vía `write_atomic_unique`, fail-closed ante múltiples backups o estados ambiguos/faltantes, barrera `read_only` (`FIND-632`) intacta, precondición `.vanta.lock` documentada, 5 unit tests. `rustfmt`, `clippy -D warnings` 0, `backends::fjall` default **25/25**, `--features failpoints` **29/29**. Review P2-01: ronda 1 `REQUEST_CHANGES` (crítico post-commit/unsynced) → ronda 2 **`APPROVE`**.
+- **Commit:** 5d9653fa6 (local, sin push)
+
+## Post-Batch-4 Fix 3: ruptura del ciclo real `sdk <-> executor` (2026-12-26)
+
+- **Objetivo:** eliminar las aristas `executor -> sdk` (y `node -> sdk`) preservando al 100 % la API pública.
+- **Resultado:** OK extraídos `src/node/memory_schema.rs` y `src/node/tsfmt.rs` (`pub(crate)`), re-exports exactos en `src/sdk/serialization/{mod,tsfmt}.rs`, `field_value_canonical_repr` con test de paridad (13 variantes), `BOUNDARIES.md` actualizado. `rg -n "crate::sdk" src/executor.rs` → **0 hits**; `rg -n "crate::(sdk|executor)" src/node/` → **0 hits** en código; `clippy -D warnings` 0, `nextest` **357/357**. P2-01 `APPROVE`.
+- **Commit:** 8757b96d3 (local, sin push)
+
+## Post-Batch-4 Fix 4: verificación live `--features prometheus` y test `RocksDbBackend::scan_page` (2026-12-26)
+
+- **Resultado:** OK `cargo nextest run --profile audit -p vantadb --lib --features prometheus --build-jobs 2 -E 'test(sync_ext)'` → **10/10 passed** (incluye `poison_recovery_increments_prometheus_counter`). Añadido `test_rocksdb_scan_page_cursor_progression_and_limits` en `src/backends/rocksdb_backend.rs` (`rustfmt --check` 0; pendiente ejecución Linux CI). P2-01 estático `APPROVE`.
+- **Commit:** 6ec8f40a8 (local, sin push)

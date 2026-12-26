@@ -84,3 +84,9 @@ tags: [vantadb, avance, vanta-proxy, proxy, gateway, knowledge, wiki, rate-limit
 - **Objetivo:** aislar buckets de `RateLimiter` por `user_id` autenticado y evitar que `429` del upstream degrade el limiter a allow-all (manteniendo fail-open solo para `5xx`).
 - **Resultado:** ✅ `BucketKey { user_id, space_id, model }` + `status == 429` neutral en `UpstreamHealth::observe`; 4 unit tests + 2 E2E nuevos (`rate_limit` 17/17, `prx01_wiring` 7/7, `clippy -D warnings` 0). P2-01 `APPROVE`.
 - **Commit:** 8b56c8415 (local, sin push)
+
+### Post-Batch-4 Fix 1: passthrough streaming de cola SSE > 4 MiB
+- **Fecha:** 2026-12-26
+- **Objetivo:** cerrar la deuda High de `FIND-1144` en `vanta-proxy/src/server.rs:790-810` para que streams >4 MiB entreguen el 100 % de los bytes sin ejecutar tool calls parciales.
+- **Resultado:** ✅ `StreamTail` + `replay_capture` (`sse_intercept.rs`), rama `if captured.truncated` (`server.rs:814`), E2E `sse_over_capture_cap_streams_verbatim_without_tool_loop` (`tool_loop.rs`). `cargo fmt`, `clippy -D warnings`, `nextest` **346/346** (4 skipped). P2-01 `APPROVE`.
+- **Commit:** 1b2e0f906 (local, sin push)
