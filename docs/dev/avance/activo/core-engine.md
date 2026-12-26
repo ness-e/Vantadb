@@ -3216,3 +3216,15 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** resolver U-28/U-29/U-30/U-32/U-34 en `src/index/` sin romper `CPIndex::nodes` ni `tests/api/public-api.txt` (decisión A2).
 - **Resultado:** ✅ Algorithm 4 diversidad real (`ef=100` Recall@10 `0.9880 → 0.9975`, `ef=50` QPS `514 → 1072` **+108.6%**, Criterion `ef=20` **−65.47%**), `HnswNeighborIndex` con slots `u32` + `Header::schema_version = 1` backward-compatible con v0 (v8/v9), `AutoTune::active`/`ef_if_active` con fallback a `AutoTune::current_ef()` (evita regresión en `src/sdk/search/vector.rs`), `repair_orphan_links_using_owners` con `slot_table` estrictamente hoja, y `visited_reserve_capacity` clamped a `MAX_K * 3`. `nextest` **341/341**, `clippy -D warnings` 0, `public-api.txt` vacío. Review P2-01 adversarial (waiver A1): Ronda 1 `REQUEST_CHANGES` (3 High, 4 Medium, 2 Low) → Ronda 2 **`APPROVE`**.
 - **Commit:** `9155e3806` (local, sin push)
+
+### FIND-1156: IQL — deudas de documentación, `PROFILE` warn y tests `PhysicalTextFilter`
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir rutas falsas en `docs/api/IQL.md`, emitir `tracing::warn!` cuando `PROFILE keyword/vector` descarta cláusulas, documentar `WITH TEMPERATURE`/agregados y cubrir `PhysicalTextFilter`.
+- **Resultado:** ✅ `IQL.md:11,834-836` corregidas (`grammar.rs`/`lexer.rs`/`mod.rs`; conservada `:703` real), `op = "iql_profile"` warn en `planner.rs:460-486` (+3 tests), 10 tests `#[cfg(test)]` en `physical_plan/filter.rs`, `full_vector_from_bytes` NO renombrado (precedente `FIND-545`), 3 sub-ítems ya resueltos verificados. `test(parser)` **203/203**, `fuzz_proptest` **11/11**, `filter/profile` **14/14**, `clippy -D warnings` 0, `check-docs`/`check-links` 0. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
+- **Commit:** `eb7c1f59b` (local, sin push)
+
+### FIND-1167: benchmarks — clasificación 27/27, dedupe `gen_f32`, `param_sweep` y docs
+- **Fecha:** 2026-12-26
+- **Objetivo:** clasificar los 11 benches sin workflow, eliminar los 6 `generate_vectors` duplicados, documentar RAM de `canonical_p99`, evitar panic en `param_sweep` y actualizar `BENCHMARKS.md`.
+- **Resultado:** ✅ `common::gen_unit_f32` delegando en `gen_f32` (`rg fn generate_vectors benches/` **6 → 0**), `traverse_graph_bfs_10k` en `vfile_search.rs`, `param_sweep::try_load_dataset` sin panic, `hybrid_rrf_recall` sintético aditivo (techo `beir-scifact` 5,183 docs), `FIND-666` (`1024` Zipf) intacta, `BENCHMARKS.md` §11/§26/§30 actualizado (`27/16`, `11` sin workflow, handoffs `FIND-1169`/`FIND-1172`/`U-142`/`U-149`). `cargo check --benches`, `clippy --benches -D warnings`, 9× `cargo bench --no-run` EXIT=0. Review P2-01 (waiver A1): **`APPROVE`**.
+- **Commit:** `3127a7b51` (local, sin push)

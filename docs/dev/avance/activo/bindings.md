@@ -3927,3 +3927,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** acotar stdio (16 MiB), eliminar los 17 `unwrap_or("")` + endurecer `attest`, documentar caveats `MOD-11 H5/H6`, refutar `sysinfo`, validar `./server.json` sin falsificaciones y exponer `similar_to_key`.
 - **Resultado:** ✅ `MAX_JSONRPC_LINE_BYTES = 16 MiB` + `read_bounded_line`, `unwrap_or("")` **17 → 0**, `parse_optional_bool` en `attest`, `sysinfo` conservada (`proxy::is_pid_alive`), `./server.json` validado (`publish = false`, stdio-only), `similar_to_key` sobre `Embedded::similar_to_key` (`105 defined`, `90 full`, `25 memory`, `99 catalog`, comentario MCP-38 actualizado). `nextest` **391/391**, `clippy -D warnings` 0, `check_mcp_parity` OK, `validate-mcp-server.py` VALID, `mcp_profile_bench.py --self-check` OK. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
 - **Commit:** `9415ae307` (local, sin push)
+
+### FIND-1161: SDK Python — paridad `AsyncClient`, eliminación de `LRU_CACHE` colisionante y stubs
+- **Fecha:** 2026-12-26
+- **Objetivo:** cerrar paridad de 8 métodos en `AsyncClient`, tipar `__enter__`/`__exit__` en `.pyi`, documentar `remove_edge`, auditar `LRU_CACHE` por `repr()` y añadir `[tool.mypy]`.
+- **Resultado:** ✅ reproducida y eliminada corrupción silenciosa en `LRU_CACHE` (`{'a': 1, 'b': 2}` vs `{'a=1\nb': 2}` → `COLLISION = False`, micro-bench `78.7 → 75.1 ms`), paridad `Client - AsyncClient` **8 → 0**, `__enter__`/`__exit__` en `vantadb_py.pyi`, `remove_edge` documentado en `PYTHON_SDK.md`, `query_structured` refutado (ya documentado), `[tool.mypy]` baseline no-strict. `maturin develop --offline` en `.venv`, `pytest` **13/13** / **15/15**, `ruff`/`rustfmt`/`check-links` 0. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
+- **Commit:** `8aa30f296` (local, sin push)

@@ -90,3 +90,9 @@ tags: [vantadb, avance, vanta-proxy, proxy, gateway, knowledge, wiki, rate-limit
 - **Objetivo:** cerrar la deuda High de `FIND-1144` en `vanta-proxy/src/server.rs:790-810` para que streams >4 MiB entreguen el 100 % de los bytes sin ejecutar tool calls parciales.
 - **Resultado:** ✅ `StreamTail` + `replay_capture` (`sse_intercept.rs`), rama `if captured.truncated` (`server.rs:814`), E2E `sse_over_capture_cap_streams_verbatim_without_tool_loop` (`tool_loop.rs`). `cargo fmt`, `clippy -D warnings`, `nextest` **346/346** (4 skipped). P2-01 `APPROVE`.
 - **Commit:** 1b2e0f906 (local, sin push)
+
+### FIND-1165: hardening de `vanta-proxy` (self-loop, body limit, timeouts/jitter, `POST` no-retry y redacción)
+- **Fecha:** 2026-12-26
+- **Objetivo:** resolver los 6 ítems del Paso 0 en `vanta-proxy/` y `docs/api/PROXY.md`.
+- **Resultado:** ✅ `points_at_self` sobre todo `upstreams_resolved()` (cubre `0.0.0.0`, `::`, `127.0.0.0/8`, `::ffff:127.0.0.0/8`, `localhost.`, delimitadores y puertos `80`/`443`), `DefaultBodyLimit::max(16 MiB)`, `connect_timeout` (10 s) + `read_timeout` (SSE-safe), jitter ±25%, `POST`/`PATCH` sin retry ante `429`/`5xx` (sí `is_connect()`), `redact_url_for_log` (`userinfo@`/`?query`/`#fragment`/sin esquema + `server.rs:136`), comentario `HashMap` en `auth.rs`, warn no-https con `\`, y `PROXY.md` con `VANTADB_ENCRYPTION_KEY`. `nextest` **357/357**, `clippy -D warnings` 0, `fmt` 0. Review P2-01 adversarial (waiver A1): R1 `REQUEST_CHANGES` (2 Medium, 4 Low) → R2 **`APPROVE`**.
+- **Commit:** `a8770b565` (local, sin push)
