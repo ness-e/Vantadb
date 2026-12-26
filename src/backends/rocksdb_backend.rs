@@ -407,6 +407,36 @@ impl Scannable for RocksDbBackend {
         Ok(result)
     }
 
+    fn scan_page(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let cf = self.cf_handle(partition)?;
+        let mode = match after_key {
+            Some(cursor) => IteratorMode::From(cursor, Direction::Forward),
+            None => IteratorMode::Start,
+        };
+        let mut result = Vec::with_capacity(limit.min(1024));
+        for item in self.db.iterator_cf(&cf, mode) {
+            let (k, v) = item.map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+            if let Some(cursor) = after_key {
+                if &*k <= cursor {
+                    continue;
+                }
+            }
+            result.push((k.to_vec(), v.to_vec()));
+            if result.len() == limit {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
     fn scan_prefix_iter<'a>(
         &'a self,
         partition: BackendPartition,

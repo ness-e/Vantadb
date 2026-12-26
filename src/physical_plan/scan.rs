@@ -19,16 +19,25 @@ use std::collections::HashSet;
 /// (`100k × ~9 KB ≈ 0.9 GB`).
 pub(crate) const SCAN_BATCH_NODES: usize = 1024;
 
+/// Default number of raw KV entries fetched per `scan_page` call (FIND-1152).
+///
+/// Matches [`SCAN_BATCH_NODES`] so a single page holds at most ~1-3 MB of raw
+/// metadata and bounds both the KV page and the decoded node window in `O(1)`
+/// memory relative to the dataset size (`memory-budget.md` R-4).
+pub(crate) const DEFAULT_SCAN_PAGE_SIZE: usize = SCAN_BATCH_NODES;
+
 /// Physical scan operator that iterates all nodes of a given entity type.
 pub struct PhysicalScan<'a> {
     /// Storage engine reference.
     storage: &'a StorageEngine,
     /// Entity type to scan.
     entity: String,
-    /// Ids of the rows that pass the entity gate, in backend order.
-    pending_ids: Vec<u128>,
-    /// Position in `pending_ids`.
-    ids_cursor: usize,
+    /// Keyset cursor (last raw backend key consumed from `Default`).
+    page_cursor: Option<Vec<u8>>,
+    /// Whether the backend `Default` partition has no more pages.
+    exhausted: bool,
+    /// Hard-capped number of raw KV entries requested per `scan_page` call.
+    page_size: usize,
     /// Ids marked in the Tombstones partition, resolved **once** per scan
     /// (FIND-567: the old `is_deleted` call was one backend GET per row).
     ///
@@ -45,11 +54,22 @@ pub struct PhysicalScan<'a> {
 impl<'a> PhysicalScan<'a> {
     /// Create a new scan operator for the given entity.
     pub fn new(storage: &'a StorageEngine, entity: String) -> Self {
+        Self::with_page_size(storage, entity, DEFAULT_SCAN_PAGE_SIZE)
+    }
+
+    /// Create a scan operator with a custom page size, clamped to
+    /// `1..=DEFAULT_SCAN_PAGE_SIZE` so no caller can exceed the declared ceiling.
+    pub(crate) fn with_page_size(
+        storage: &'a StorageEngine,
+        entity: String,
+        page_size: usize,
+    ) -> Self {
         Self {
             storage,
             entity,
-            pending_ids: Vec::new(),
-            ids_cursor: 0,
+            page_cursor: None,
+            exhausted: false,
+            page_size: page_size.clamp(1, DEFAULT_SCAN_PAGE_SIZE),
             tombstones: HashSet::new(),
             batch: Vec::new(),
             cursor: 0,
@@ -67,21 +87,63 @@ impl<'a> PhysicalScan<'a> {
         Ok(ids)
     }
 
-    /// Materialize the next window of rows, or return `false` when exhausted.
+    /// Fetch pages via keyset cursor until a non-empty window of live nodes is
+    /// materialized, or return `false` when the `Default` partition is exhausted.
     ///
     /// `get_many` itself drops rows whose vector-store header is tombstoned
     /// (`get.rs`, `FLAG_TOMBSTONE`), so the window never carries dead rows.
     fn fill_batch(&mut self) -> Result<bool> {
         self.batch.clear();
         self.cursor = 0;
-        loop {
-            if self.ids_cursor >= self.pending_ids.len() {
+        while !self.exhausted {
+            let page = self.storage.backend.scan_page(
+                BackendPartition::Default,
+                self.page_cursor.as_deref(),
+                self.page_size,
+            )?;
+            if page.is_empty() {
+                self.exhausted = true;
                 return Ok(false);
             }
-            let end = (self.ids_cursor + SCAN_BATCH_NODES).min(self.pending_ids.len());
-            let window = &self.pending_ids[self.ids_cursor..end];
-            self.ids_cursor = end;
-            self.batch = self.storage.get_many(window)?;
+            let raw_bytes = page.iter().fold(0usize, |acc, (k, v)| {
+                acc.saturating_add(k.capacity())
+                    .saturating_add(v.capacity())
+            });
+            crate::physical_plan::ensure_materialization_cap("scan page", raw_bytes)?;
+
+            if let (Some(prev), Some((first, _)), Some((last, _))) =
+                (self.page_cursor.as_deref(), page.first(), page.last())
+            {
+                if first.as_slice() <= prev || last.as_slice() <= prev {
+                    return Err(Error::backend_error(
+                        "scan_page cursor did not advance strictly past previous key",
+                    ));
+                }
+            }
+            if page.len() < self.page_size {
+                self.exhausted = true;
+            }
+            // Advance the cursor past every raw key returned (including
+            // tombstoned, non-matching, or non-16-byte keys) so filtered pages
+            // cannot stall pagination.
+            self.page_cursor = page.last().map(|(k, _)| k.clone());
+
+            let mut candidate_ids = Vec::with_capacity(page.len());
+            for (key_bytes, value) in page {
+                let Ok(arr) = <[u8; 16]>::try_from(key_bytes.as_slice()) else {
+                    continue;
+                };
+                let id = u128::from_le_bytes(arr);
+                if self.tombstones.contains(&id) || !metadata_matches(&self.entity, &value) {
+                    continue;
+                }
+                candidate_ids.push(id);
+            }
+            if candidate_ids.is_empty() {
+                continue;
+            }
+
+            self.batch = self.storage.get_many(&candidate_ids)?;
             if !self.batch.is_empty() {
                 // FIND-561 (P2-01 R2): the window is also bounded in **bytes**,
                 // not only in rows — 1024 rows of 1 MB payloads are ~1 GB. The
@@ -93,6 +155,7 @@ impl<'a> PhysicalScan<'a> {
                 return Ok(true);
             }
         }
+        Ok(false)
     }
 }
 
@@ -134,8 +197,8 @@ fn metadata_matches(entity: &str, value: &[u8]) -> bool {
 
 impl PhysicalOperator for PhysicalScan<'_> {
     fn open(&mut self) -> Result<()> {
-        self.pending_ids.clear();
-        self.ids_cursor = 0;
+        self.page_cursor = None;
+        self.exhausted = false;
         self.tombstones.clear();
         self.batch.clear();
         self.cursor = 0;
@@ -151,6 +214,7 @@ impl PhysicalOperator for PhysicalScan<'_> {
             match id_part.parse::<u128>() {
                 Ok(id) => {
                     self.batch = self.storage.get_many(&[id])?;
+                    self.exhausted = true;
                     return Ok(());
                 }
                 Err(_) => {
@@ -165,24 +229,10 @@ impl PhysicalOperator for PhysicalScan<'_> {
             }
         }
 
+        // FIND-1152: `Default` is consumed lazily page-by-page inside
+        // `fill_batch()` via `Scannable::scan_page` instead of materializing
+        // the whole partition up front.
         self.tombstones = Self::load_tombstones(self.storage)?;
-
-        // ponytail: the backend scan still materializes the whole Default
-        // partition (key + metadata, ~1-3 KB/row). Streaming it needs
-        // `scan_prefix_iter` to be `Send + Sync` (it is not) or a range API on
-        // `StorageBackend` — trait work outside this task. What changed here is
-        // the 0.9 GB of *nodes*: they are now decoded one window at a time.
-        let records = self.storage.backend.scan(BackendPartition::Default)?;
-        for (key_bytes, value) in records {
-            let Ok(arr) = <[u8; 16]>::try_from(key_bytes.as_slice()) else {
-                continue;
-            };
-            let id = u128::from_le_bytes(arr);
-            if self.tombstones.contains(&id) || !metadata_matches(&self.entity, &value) {
-                continue;
-            }
-            self.pending_ids.push(id);
-        }
         Ok(())
     }
 
@@ -207,8 +257,8 @@ impl PhysicalOperator for PhysicalScan<'_> {
     }
 
     fn close(&mut self) -> Result<()> {
-        self.pending_ids.clear();
-        self.ids_cursor = 0;
+        self.page_cursor = None;
+        self.exhausted = true;
         self.tombstones.clear();
         self.batch.clear();
         self.cursor = 0;
@@ -248,6 +298,9 @@ mod tests {
         inner: Arc<dyn StorageBackend>,
         tombstone_gets: AtomicUsize,
         tombstone_scans: AtomicUsize,
+        default_scans: AtomicUsize,
+        default_scan_pages: AtomicUsize,
+        max_page_limit: AtomicUsize,
         max_get_many: AtomicUsize,
     }
 
@@ -256,7 +309,23 @@ mod tests {
             if partition == BackendPartition::Tombstones {
                 self.tombstone_scans.fetch_add(1, Ordering::SeqCst);
             }
+            if partition == BackendPartition::Default {
+                self.default_scans.fetch_add(1, Ordering::SeqCst);
+            }
             self.inner.scan(partition)
+        }
+
+        fn scan_page(
+            &self,
+            partition: BackendPartition,
+            after_key: Option<&[u8]>,
+            limit: usize,
+        ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+            if partition == BackendPartition::Default {
+                self.default_scan_pages.fetch_add(1, Ordering::SeqCst);
+                self.max_page_limit.fetch_max(limit, Ordering::SeqCst);
+            }
+            self.inner.scan_page(partition, after_key, limit)
         }
 
         fn scan_prefix_iter<'a>(
@@ -311,6 +380,9 @@ mod tests {
             inner: engine.backend.clone(),
             tombstone_gets: AtomicUsize::new(0),
             tombstone_scans: AtomicUsize::new(0),
+            default_scans: AtomicUsize::new(0),
+            default_scan_pages: AtomicUsize::new(0),
+            max_page_limit: AtomicUsize::new(0),
             max_get_many: AtomicUsize::new(0),
         });
         engine.backend = probe.clone();
@@ -394,6 +466,93 @@ mod tests {
             largest > 0,
             "the scan must still fetch rows (otherwise the bound proves nothing)"
         );
+        assert_eq!(
+            probe.default_scans.load(Ordering::SeqCst),
+            0,
+            "PhysicalScan must not call full backend.scan(Default)"
+        );
+        assert!(
+            probe.default_scan_pages.load(Ordering::SeqCst) >= 2,
+            "multi-batch scan must consume multiple pages (got {})",
+            probe.default_scan_pages.load(Ordering::SeqCst)
+        );
+        assert!(
+            probe.max_page_limit.load(Ordering::SeqCst) <= DEFAULT_SCAN_PAGE_SIZE,
+            "page limit must not exceed DEFAULT_SCAN_PAGE_SIZE"
+        );
+    }
+
+    /// FIND-1152: small pages with interspersed filtered-out and tombstoned
+    /// rows must advance the raw keyset cursor without skipping or duplicating
+    /// any matching live row.
+    #[test]
+    fn f1152_scan_small_pages_skip_filtered_and_tombstoned_rows() {
+        let (storage, probe) = probe_engine();
+        let mut expected = Vec::new();
+        for i in 0..15u128 {
+            let id = 50_000 + i;
+            let ns = if i % 2 == 0 { "KeepNs" } else { "SkipNs" };
+            storage
+                .insert(&memory_shaped_node(id, ns, "k"))
+                .expect("insert");
+            if ns == "KeepNs" && id != 50_004 {
+                expected.push(id);
+            }
+        }
+        storage
+            .put_to_partition(
+                BackendPartition::Tombstones,
+                &50_004u128.to_le_bytes(),
+                b"1",
+            )
+            .expect("tombstone");
+
+        let mut scan = PhysicalScan::with_page_size(&storage, "KeepNs".to_string(), 3);
+        scan.open().expect("open");
+        let mut got = Vec::new();
+        while let Some(node) = scan.next().expect("next") {
+            got.push(node.id);
+        }
+        scan.close().expect("close");
+
+        got.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(got, expected);
+        assert_eq!(probe.default_scans.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.default_scan_pages.load(Ordering::SeqCst), 6);
+        assert_eq!(probe.max_page_limit.load(Ordering::SeqCst), 3);
+    }
+
+    /// FIND-1152: end-to-end keyset pagination through `FjallBackend::scan_page`.
+    #[test]
+    fn f1152_scan_on_fjall_backend_pages_end_to_end() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config {
+            backend_kind: BackendKind::Fjall,
+            read_only: false,
+            ..Config::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("open fjall engine");
+        let mut expected = Vec::new();
+        for i in 0..10u128 {
+            let id = 60_000 + i;
+            storage
+                .insert(&memory_shaped_node(id, "FjallNs", "k"))
+                .expect("insert");
+            expected.push(id);
+        }
+
+        let mut scan = PhysicalScan::with_page_size(&storage, "FjallNs".to_string(), 3);
+        scan.open().expect("open");
+        let mut got = Vec::new();
+        while let Some(node) = scan.next().expect("next") {
+            got.push(node.id);
+        }
+        scan.close().expect("close");
+
+        got.sort_unstable();
+        assert_eq!(got, expected);
     }
 
     /// Node with the exact relational shape `memory_record_to_node_owned`
@@ -515,5 +674,82 @@ mod tests {
             .insert(&memory_shaped_node(7002, "ProbeNs", "k"))
             .expect("insert");
         assert_eq!(select_ids(&storage, "FROM NODE#7002"), vec![7002]);
+    }
+
+    /// FIND-1152 (P2-01): a buggy backend returning a page whose keys do not
+    /// advance strictly past `after_key` must error instead of looping forever.
+    #[test]
+    fn f1152_scan_rejects_non_advancing_cursor_page() {
+        struct StalledCursorBackend {
+            inner: Arc<dyn StorageBackend>,
+        }
+
+        impl Scannable for StalledCursorBackend {
+            fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.inner.scan(partition)
+            }
+
+            fn scan_page(
+                &self,
+                partition: BackendPartition,
+                _after_key: Option<&[u8]>,
+                limit: usize,
+            ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+                // Intentionally ignore `after_key` so page 2 repeats page 1.
+                self.inner.scan_page(partition, None, limit)
+            }
+
+            fn scan_prefix_iter<'a>(
+                &'a self,
+                partition: BackendPartition,
+                prefix: &'a [u8],
+            ) -> Result<Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a>> {
+                self.inner.scan_prefix_iter(partition, prefix)
+            }
+        }
+
+        impl StorageBackend for StalledCursorBackend {
+            fn put(&self, partition: BackendPartition, key: &[u8], value: &[u8]) -> Result<()> {
+                self.inner.put(partition, key, value)
+            }
+            fn get(&self, partition: BackendPartition, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                self.inner.get(partition, key)
+            }
+            fn delete(&self, partition: BackendPartition, key: &[u8]) -> Result<()> {
+                self.inner.delete(partition, key)
+            }
+            fn write_batch(&self, ops: Vec<BackendWriteOp>) -> Result<()> {
+                self.inner.write_batch(ops)
+            }
+            fn capabilities(&self) -> BackendCapabilities {
+                self.inner.capabilities()
+            }
+        }
+
+        let mut storage = in_memory_engine();
+        for i in 0..4u128 {
+            storage
+                .insert(&memory_shaped_node(70_000 + i, "StallNs", "k"))
+                .expect("insert");
+        }
+        storage.backend = Arc::new(StalledCursorBackend {
+            inner: storage.backend.clone(),
+        });
+
+        let mut scan = PhysicalScan::with_page_size(&storage, "StallNs".to_string(), 2);
+        scan.open().expect("open");
+        let mut results = Vec::new();
+        let err = loop {
+            match scan.next() {
+                Ok(Some(node)) => results.push(node.id),
+                Ok(None) => panic!("stalled cursor backend must return an error, not Ok(None)"),
+                Err(e) => break e,
+            }
+        };
+        assert!(
+            err.to_string().contains("did not advance"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(results.len(), 2, "page 1 yields before page 2 fails");
     }
 }

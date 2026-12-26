@@ -401,6 +401,29 @@ impl Scannable for EncryptedBackend {
             .collect()
     }
 
+    /// Paginated scan (FIND-1152): keys are cleartext by design (ADR-0057 §5.3),
+    /// so `after_key` passes straight through to `inner.scan_page` and only the
+    /// returned page's values are decrypted — avoiding the O(N² / page_size)
+    /// full-partition decryption of the trait default.
+    fn scan_page(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.inner
+            .scan_page(partition, after_key, limit)?
+            .into_iter()
+            .map(|(k, raw)| {
+                let plain = self.crypto.open_value(partition, &k, &raw)?;
+                Ok((k, plain))
+            })
+            .collect()
+    }
+
     /// FIND-515: the keys are cleartext by design (ADR-0057 §5.3), so a
     /// keys-only listing skips the AEAD entirely instead of opening — and
     /// then discarding — every envelope.
@@ -1341,5 +1364,110 @@ mod tests {
             KeyRegistry::path_in(&f.data_dir).exists(),
             "the registry must exist on disk"
         );
+    }
+
+    /// FIND-1152: `EncryptedBackend::scan_page` must delegate to
+    /// `inner.scan_page` (never full `inner.scan`) and decrypt only the page.
+    #[test]
+    fn encrypted_backend_scan_page_delegates_without_full_scan() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingBackend {
+            inner: crate::backends::in_memory::InMemoryBackend,
+            full_scans: AtomicUsize,
+            page_scans: AtomicUsize,
+        }
+
+        impl Scannable for CountingBackend {
+            fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.full_scans.fetch_add(1, Ordering::SeqCst);
+                self.inner.scan(partition)
+            }
+
+            fn scan_page(
+                &self,
+                partition: BackendPartition,
+                after_key: Option<&[u8]>,
+                limit: usize,
+            ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+                self.page_scans.fetch_add(1, Ordering::SeqCst);
+                self.inner.scan_page(partition, after_key, limit)
+            }
+
+            fn scan_prefix_iter<'a>(
+                &'a self,
+                partition: BackendPartition,
+                prefix: &'a [u8],
+            ) -> Result<Box<dyn Iterator<Item = Result<(Vec<u8>, Vec<u8>)>> + 'a>> {
+                self.inner.scan_prefix_iter(partition, prefix)
+            }
+        }
+
+        impl StorageBackend for CountingBackend {
+            fn put(&self, partition: BackendPartition, key: &[u8], value: &[u8]) -> Result<()> {
+                self.inner.put(partition, key, value)
+            }
+            fn get(&self, partition: BackendPartition, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                self.inner.get(partition, key)
+            }
+            fn delete(&self, partition: BackendPartition, key: &[u8]) -> Result<()> {
+                self.inner.delete(partition, key)
+            }
+            fn write_batch(&self, ops: Vec<BackendWriteOp>) -> Result<()> {
+                self.inner.write_batch(ops)
+            }
+            fn capabilities(&self) -> BackendCapabilities {
+                self.inner.capabilities()
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let master = material(0xA5);
+        let crypto = Arc::new(BackendKvCrypto::open(&data_dir, &master, None).unwrap());
+        let inner = Arc::new(CountingBackend {
+            inner: crate::backends::in_memory::InMemoryBackend::new(),
+            full_scans: AtomicUsize::new(0),
+            page_scans: AtomicUsize::new(0),
+        });
+        let backend = EncryptedBackend::new(inner.clone(), crypto);
+
+        for i in 0..5u8 {
+            let k = format!("ek{i}");
+            let v = format!("secret-{i}");
+            backend
+                .put(BackendPartition::Default, k.as_bytes(), v.as_bytes())
+                .unwrap();
+        }
+        assert!(backend
+            .scan_page(BackendPartition::Default, None, 0)
+            .unwrap()
+            .is_empty());
+
+        let mut collected = Vec::new();
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let page = backend
+                .scan_page(BackendPartition::Default, cursor.as_deref(), 2)
+                .unwrap();
+            assert!(page.len() <= 2);
+            if page.is_empty() {
+                break;
+            }
+            cursor = page.last().map(|(k, _)| k.clone());
+            collected.extend(page);
+        }
+
+        assert_eq!(inner.full_scans.load(Ordering::SeqCst), 0);
+        assert_eq!(inner.page_scans.load(Ordering::SeqCst), 4);
+        let expected: Vec<(Vec<u8>, Vec<u8>)> = (0..5u8)
+            .map(|i| {
+                (
+                    format!("ek{i}").into_bytes(),
+                    format!("secret-{i}").into_bytes(),
+                )
+            })
+            .collect();
+        assert_eq!(collected, expected);
     }
 }

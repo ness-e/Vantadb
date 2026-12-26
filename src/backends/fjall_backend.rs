@@ -45,6 +45,7 @@
 //! can never observe it empty.
 
 use std::ffi::OsString;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use crate::backend::{BackendPartition, BackendWriteOp, Compactable, Scannable, StorageBackend};
@@ -478,6 +479,19 @@ impl FjallBackend {
         })
     }
 
+    fn eval_after_iter_failpoint(&self) {
+        #[cfg(feature = "failpoints")]
+        let _ = fail::eval("fjall_scan_after_iter", |_| {
+            // Test-only probe (FIND-1056): runs at the exact point between
+            // snapshot creation and materialization. If the read guard were
+            // still held, `try_write` would fail and the probe would panic.
+            assert!(
+                self.inner.try_write().is_some(),
+                "FIND-1056: scan must release the backend RwLock before materializing"
+            );
+        });
+    }
+
     /// Owned fjall iterator over `partition` (all keys, or keys `>= prefix`),
     /// created under the backend read guard and usable after it is released.
     ///
@@ -498,16 +512,28 @@ impl FjallBackend {
                 None => ks.iter(),
             }
         };
-        #[cfg(feature = "failpoints")]
-        let _ = fail::eval("fjall_scan_after_iter", |_| {
-            // Test-only probe (FIND-1056): runs at the exact point between
-            // snapshot creation and materialization. If the read guard were
-            // still held, `try_write` would fail and the probe would panic.
-            assert!(
-                self.inner.try_write().is_some(),
-                "FIND-1056: scan must release the backend RwLock before materializing"
-            );
-        });
+        self.eval_after_iter_failpoint();
+        iter
+    }
+
+    /// Owned fjall range iterator strictly after `after_key` (or from the
+    /// start when `None`), created under the backend read guard and released
+    /// before the caller iterates so writers and `compact()` are not blocked
+    /// (FIND-1056 / FIND-1152).
+    fn snapshot_page_iter(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+    ) -> fjall::Iter {
+        let iter = {
+            let guard = self.read_inner();
+            let ks = guard.keyspace(partition);
+            match after_key {
+                Some(cursor) => ks.range::<&[u8], _>((Bound::Excluded(cursor), Bound::Unbounded)),
+                None => ks.iter(),
+            }
+        };
+        self.eval_after_iter_failpoint();
         iter
     }
 
@@ -863,6 +889,26 @@ impl Scannable for FjallBackend {
         for item in self.snapshot_iter(partition, None) {
             let kv = item.into_inner().map_err(|e| backend_err("scan", e))?;
             result.push((kv.0.to_vec(), kv.1.to_vec()));
+        }
+        Ok(result)
+    }
+
+    fn scan_page(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut result = Vec::with_capacity(limit.min(1024));
+        for item in self.snapshot_page_iter(partition, after_key) {
+            let kv = item.into_inner().map_err(|e| backend_err("scan_page", e))?;
+            result.push((kv.0.to_vec(), kv.1.to_vec()));
+            if result.len() == limit {
+                break;
+            }
         }
         Ok(result)
     }
@@ -1309,13 +1355,122 @@ mod tests {
 
         fail::cfg("fjall_scan_after_iter", "return").expect("arm fjall_scan_after_iter");
         let scanned = b.scan(BackendPartition::Default);
+        let paged = b.scan_page(BackendPartition::Default, None, 2);
+        let paged_after = b.scan_page(BackendPartition::Default, Some(b"k1"), 2);
         let prefixed: Result<Vec<(Vec<u8>, Vec<u8>)>> = b
             .scan_prefix_iter(BackendPartition::Default, b"k")
             .and_then(|iter| iter.collect());
         fail::cfg("fjall_scan_after_iter", "off").expect("disarm fjall_scan_after_iter");
 
         assert_eq!(scanned.expect("scan must succeed").len(), 2);
+        assert_eq!(paged.expect("scan_page must succeed").len(), 2);
+        assert_eq!(
+            paged_after
+                .expect("scan_page with cursor must succeed")
+                .len(),
+            1
+        );
         assert_eq!(prefixed.expect("prefix scan must succeed").len(), 2);
+    }
+
+    #[test]
+    fn test_fjall_scan_page_cursor_progression() {
+        let (b, _dir) = open_fjall();
+        for i in 0..7u8 {
+            let k = format!("k{i:02}");
+            let v = format!("v{i:02}");
+            b.put(BackendPartition::Default, k.as_bytes(), v.as_bytes())
+                .unwrap();
+        }
+        assert!(b
+            .scan_page(BackendPartition::Default, None, 0)
+            .unwrap()
+            .is_empty());
+
+        let mut page_sizes = Vec::new();
+        let mut collected = Vec::new();
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let page = b
+                .scan_page(BackendPartition::Default, cursor.as_deref(), 3)
+                .unwrap();
+            assert!(
+                page.len() <= 3,
+                "page exceeded limit: got {} entries",
+                page.len()
+            );
+            page_sizes.push(page.len());
+            if page.is_empty() {
+                break;
+            }
+            if let Some(prev) = cursor.as_deref() {
+                assert!(
+                    page[0].0.as_slice() > prev,
+                    "after_key must be strictly excluded"
+                );
+            }
+            cursor = page.last().map(|(k, _)| k.clone());
+            collected.extend(page);
+        }
+
+        assert_eq!(page_sizes, vec![3, 3, 1, 0]);
+        let expected: Vec<(Vec<u8>, Vec<u8>)> = (0..7u8)
+            .map(|i| {
+                (
+                    format!("k{i:02}").into_bytes(),
+                    format!("v{i:02}").into_bytes(),
+                )
+            })
+            .collect();
+        assert_eq!(collected, expected);
+    }
+
+    #[test]
+    fn test_fjall_scan_page_tolerates_delete_and_compact_between_pages() {
+        let (b, _dir) = open_fjall();
+        for i in 0..6u8 {
+            let k = format!("k{i:02}");
+            b.put(BackendPartition::Default, k.as_bytes(), k.as_bytes())
+                .unwrap();
+        }
+
+        let page1 = b.scan_page(BackendPartition::Default, None, 2).unwrap();
+        let cursor1 = page1.last().unwrap().0.clone();
+        assert_eq!(
+            page1.iter().map(|(k, _)| k.as_slice()).collect::<Vec<_>>(),
+            vec![b"k00".as_slice(), b"k01".as_slice()]
+        );
+
+        // Delete prior key, exact cursor key, and a future key between pages.
+        b.delete(BackendPartition::Default, b"k00").unwrap();
+        b.delete(BackendPartition::Default, b"k01").unwrap();
+        b.delete(BackendPartition::Default, b"k03").unwrap();
+
+        let page2 = b
+            .scan_page(BackendPartition::Default, Some(&cursor1), 2)
+            .unwrap();
+        let cursor2 = page2.last().unwrap().0.clone();
+        assert_eq!(
+            page2.iter().map(|(k, _)| k.as_slice()).collect::<Vec<_>>(),
+            vec![b"k02".as_slice(), b"k04".as_slice()]
+        );
+
+        // Compact swaps the underlying keyspaces; next page must open a fresh snapshot.
+        b.flush().unwrap();
+        assert!(b.as_compactable().unwrap().compact().unwrap());
+
+        let page3 = b
+            .scan_page(BackendPartition::Default, Some(&cursor2), 2)
+            .unwrap();
+        assert_eq!(
+            page3.iter().map(|(k, _)| k.as_slice()).collect::<Vec<_>>(),
+            vec![b"k05".as_slice()]
+        );
+
+        let page4 = b
+            .scan_page(BackendPartition::Default, Some(&page3[0].0), 2)
+            .unwrap();
+        assert!(page4.is_empty());
     }
 
     #[test]

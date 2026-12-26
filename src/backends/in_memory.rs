@@ -126,6 +126,37 @@ impl Scannable for InMemoryBackend {
             .unwrap_or_default())
     }
 
+    fn scan_page(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let parts = self.partitions.read();
+        let Some(btree) = parts.get(&partition) else {
+            return Ok(Vec::new());
+        };
+        let collected = match after_key {
+            Some(cursor) => btree
+                .range::<[u8], _>((
+                    std::ops::Bound::Excluded(cursor),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take(limit)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            None => btree
+                .iter()
+                .take(limit)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        Ok(collected)
+    }
+
     fn scan_prefix_iter<'a>(
         &'a self,
         partition: BackendPartition,
@@ -233,5 +264,58 @@ mod tests {
             .get(BackendPartition::Default, b"to_delete")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn test_backend_in_memory_scan_page_cursor_progression_and_limits() {
+        let backend = InMemoryBackend::new();
+        assert!(backend
+            .scan_page(BackendPartition::Default, None, 2)
+            .unwrap()
+            .is_empty());
+
+        for i in 0..5u8 {
+            let k = format!("k{i}");
+            let v = format!("v{i}");
+            backend
+                .put(BackendPartition::Default, k.as_bytes(), v.as_bytes())
+                .unwrap();
+        }
+        assert!(backend
+            .scan_page(BackendPartition::Default, None, 0)
+            .unwrap()
+            .is_empty());
+
+        let page1 = backend
+            .scan_page(BackendPartition::Default, None, 2)
+            .unwrap();
+        let cursor1 = page1.last().unwrap().0.clone();
+        assert_eq!(
+            page1.iter().map(|(k, _)| k.as_slice()).collect::<Vec<_>>(),
+            vec![b"k0".as_slice(), b"k1".as_slice()]
+        );
+
+        // Delete the cursor key between pages; next page must still exclude it and progress.
+        backend.delete(BackendPartition::Default, b"k1").unwrap();
+        let page2 = backend
+            .scan_page(BackendPartition::Default, Some(&cursor1), 2)
+            .unwrap();
+        let cursor2 = page2.last().unwrap().0.clone();
+        assert_eq!(
+            page2.iter().map(|(k, _)| k.as_slice()).collect::<Vec<_>>(),
+            vec![b"k2".as_slice(), b"k3".as_slice()]
+        );
+
+        let page3 = backend
+            .scan_page(BackendPartition::Default, Some(&cursor2), 2)
+            .unwrap();
+        assert_eq!(
+            page3.iter().map(|(k, _)| k.as_slice()).collect::<Vec<_>>(),
+            vec![b"k4".as_slice()]
+        );
+        assert!(backend
+            .scan_page(BackendPartition::Default, Some(&page3[0].0), 2)
+            .unwrap()
+            .is_empty());
     }
 }
