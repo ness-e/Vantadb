@@ -3909,3 +3909,21 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** corregir `annotations.destructiveHint` de `vanta_dispatch`, alinear conteos entre `tools.rs` y `MCP.md`, y cubrir el perfil `Brain` en `mcp_tests.rs`.
 - **Resultado:** ✅ `vanta_dispatch` → `destructiveHint: true` (`tools.rs:1319`), conteo alineado a `18 = 14 full + 4 brain-exclusive` (`tools.rs:31`, `MCP.md:296`), test `test_mcp_tool_annotations_coverage_brain_vanta_dispatch` (`nextest` 2/2, `check_mcp_parity` OK, `clippy -D warnings` 0). P2-01 `APPROVE`.
 - **Commit:** 1fe995f74 (local, sin push)
+
+### FIND-1160: contrato Node/TS sin `any`, `distance_metric` case-insensitive, `hint?` y `vendor-native --check`
+- **Fecha:** 2026-12-26
+- **Objetivo:** eliminar 8 `any` y 8×TS2304 en `vantadb/native/index.d.ts`, alinear `distance_metric`, añadir `hint?` a `DbError`, añadir check de versión/hash en `vendor-native.mjs` y documentar `JS-01`.
+- **Resultado:** ✅ `0` `any` en firmas (`reindex_hnsw_from_text` corregido a `RebuildReport`), `distance_metric` case-insensitive en `native` y `ts`, `DEFAULT_RECOVERY_HINTS` aditivo (`DbError.name === "VantaError"`), `vendor-native.mjs --check` OK (`0.10.0`), 4×TS2305 eliminados + 4 bugs reales en `native.ts`. `native tsc` 0, `native vitest` **89/89**, `ts tsc` 0, `ts vitest` **513/515** (2 skipped), `eslint` 0. Review P2-01 (waiver A1): **`APPROVE`**.
+- **Commit:** `7bf3a1547` (local, sin push)
+
+### FIND-1163: hardening WASM OPFS (`persist`/`persisted`, dedup bridge, fixes `pagehide` y `distance_metric`)
+- **Fecha:** 2026-12-26
+- **Objetivo:** añadir `persist()`/`persisted()` seguros, deduplicar `opfs.rs` ↔ `opfs_bridge.js`, corregir `pagehide`/`is_available()`, cubrir quota/autosave y alinear `distance_metric` (deuda `FIND-1160`).
+- **Resultado:** ✅ `StoragePersistStatus` + `request_storage_persist`/`is_storage_persisted`, `opfs.rs` importa de `/src/opfs_bridge.js`, 3 bugs corregidos en `handlePageHide` (sin `beforeunload`), `is_available()` correcto en Node, `parse_distance_metric` case-insensitive. `wasm-pack test --node` **36/36**, `clippy --target wasm32-unknown-unknown --locked -D warnings` 0, `node --test opfs_bridge.test.mjs` **7/7**, `check-bindings-parity` OK (`wasm 68`). Handoff `ci-rust.yml` `wasm-test` para `FIND-1169`. Review P2-01 (waiver A1): **`APPROVE`** (1 Medium `snippets/` standalone documentado en deuda).
+- **Commit:** `941662b89` (local, sin push)
+
+### FIND-1164: hardening MCP + nueva tool `similar_to_key` (decisión A3)
+- **Fecha:** 2026-12-26
+- **Objetivo:** acotar stdio (16 MiB), eliminar los 17 `unwrap_or("")` + endurecer `attest`, documentar caveats `MOD-11 H5/H6`, refutar `sysinfo`, validar `./server.json` sin falsificaciones y exponer `similar_to_key`.
+- **Resultado:** ✅ `MAX_JSONRPC_LINE_BYTES = 16 MiB` + `read_bounded_line`, `unwrap_or("")` **17 → 0**, `parse_optional_bool` en `attest`, `sysinfo` conservada (`proxy::is_pid_alive`), `./server.json` validado (`publish = false`, stdio-only), `similar_to_key` sobre `Embedded::similar_to_key` (`105 defined`, `90 full`, `25 memory`, `99 catalog`, comentario MCP-38 actualizado). `nextest` **391/391**, `clippy -D warnings` 0, `check_mcp_parity` OK, `validate-mcp-server.py` VALID, `mcp_profile_bench.py --self-check` OK. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
+- **Commit:** `9415ae307` (local, sin push)

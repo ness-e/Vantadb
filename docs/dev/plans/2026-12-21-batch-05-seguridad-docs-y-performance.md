@@ -7,6 +7,7 @@ description: "Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155)
 
 # Plan de Ejecución: Batch 5/6 — seguridad, docs y performance
 
+> **Campaign ID:** 57013073-2222-4acf-90bb-a7fcd2eca54c
 > **Inicio:** 2026-12-21
 > **Estado:** ⏳ EN PROGRESO
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
@@ -25,7 +26,9 @@ description: "Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155)
 | ❌ SKIP | 0 |
 | 🔴 BLOQUEADO | 0 |
 
-Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
+Status: ⬇️ downhill = 13 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
+
+> **Checkpoints:** Review 5/18: OK (Wave 0 cerrada: `FIND-1154` `683767df9`, `FIND-1155` `9155e3806`, `FIND-1160` `7bf3a1547`, `FIND-1163` `941662b89`, `FIND-1164` `9415ae307`).
 
 > **Premisas re-definidas por el Paso 0:** `FIND-1155` (dos de los cinco follow-ups ya están resueltos o mal registrados: PERF-27 marcado ✅ sin diversidad real), `FIND-1156` (3 de 8 sub-ítems ya resueltos; fuzz de `parse_statement` ya existe), `FIND-1159` (el censo «284 vs 61» no es reproducible), `FIND-1160` (el contrato `index.d.ts` ni siquiera typechequea solo: 8×TS2304), `FIND-1161` (faltan 8 métodos async, no 6), `FIND-1162` (5 manifests desalineados, no 1), `FIND-1163` (`estimate()` ya existe; el hook es `visibilitychange`/`pagehide`, no `beforeunload`), `FIND-1164` (la feature `sysinfo` sí tiene consumidor), `FIND-1167` (11 benches sin workflow, no 12), `FIND-1169` (hay 5 toolchains nightly flotantes, no 2).
 
@@ -35,11 +38,11 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1154 | 0 | `src/storage/lock.rs`, `src/storage/ops.rs`, `src/text_index.rs`, `src/sdk/version_history.rs`, `src/wal.rs` | FIND-1150 (Plan 4) | `cargo nextest run --profile audit -p vantadb -E 'test(/storage::lock/) or test(/version_history/) or test(/text_index/) or test(/wal/)'` | `docs/dev/tasks/FIND-1154.md` | 3d | 🟠 | 🟠 Media | 🟥 | ⬜ PENDING |
-| FIND-1155 | 0 | `src/index/` | FIND-1125 (Plan 3) | `cargo bench -p vantadb --bench hnsw_recall_ef` + `--bench canonical_p99` + `cargo nextest run --profile audit -p vantadb --lib index::` | `docs/dev/tasks/FIND-1155.md` | 5d | 🟠 | 🟠 Media | 🟥 | ⬜ PENDING |
-| FIND-1160 | 0 | `vantadb/native/index.d.ts`, `vantadb/native/src/lib.rs`, `vantadb/ts/` | FIND-1136 (Plan 4) | `cd vantadb/native; npx tsc --noEmit --strict index.d.ts` + `npx vitest run` · `cd vantadb/ts; npx tsc --noEmit; npx vitest run` | `docs/dev/tasks/FIND-1160.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
-| FIND-1163 | 0 | `vantadb/wasm/src/opfs.rs`, `opfs_bridge.js`, `lib.rs` | FIND-1140 (Plan 4) | `wasm-pack test --node` + `cargo clippy -p vantadb-wasm --target wasm32-unknown-unknown --locked -- -D warnings` | `docs/dev/tasks/FIND-1163.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1164 | 0 | `vantadb-mcp/` (`server.rs`, `handlers/`, `server.json`) | FIND-1141 (Plan 4) | `cargo nextest run --profile audit -p vantadb-mcp` + `python benchmarks/mcp_profile_bench.py` | `docs/dev/tasks/FIND-1164.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1154 | 0 | `src/storage/lock.rs`, `src/storage/ops.rs`, `src/text_index.rs`, `src/sdk/version_history.rs`, `src/wal.rs` | FIND-1150 (Plan 4) | `cargo nextest run --profile audit -p vantadb -E 'test(/storage::lock/) or test(/version_history/) or test(/text_index/) or test(/wal/)'` | `docs/dev/tasks/complete/FIND-1154.md` | 3d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED |
+| FIND-1155 | 0 | `src/index/` | FIND-1125 (Plan 3) | `cargo bench -p vantadb --bench hnsw_recall_ef` + `--bench canonical_p99` + `cargo nextest run --profile audit -p vantadb --lib index::` | `docs/dev/tasks/complete/FIND-1155.md` | 5d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED |
+| FIND-1160 | 0 | `vantadb/native/index.d.ts`, `vantadb/native/src/lib.rs`, `vantadb/ts/` | FIND-1136 (Plan 4) | `cd vantadb/native; npx tsc --noEmit --strict index.d.ts` + `npx vitest run` · `cd vantadb/ts; npx tsc --noEmit; npx vitest run` | `docs/dev/tasks/complete/FIND-1160.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
+| FIND-1163 | 0 | `vantadb/wasm/src/opfs.rs`, `opfs_bridge.js`, `lib.rs` | FIND-1140 (Plan 4) | `wasm-pack test --node` + `cargo clippy -p vantadb-wasm --target wasm32-unknown-unknown --locked -- -D warnings` | `docs/dev/tasks/complete/FIND-1163.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| FIND-1164 | 0 | `vantadb-mcp/` (`server.rs`, `handlers/`, `server.json`) | FIND-1141 (Plan 4) | `cargo nextest run --profile audit -p vantadb-mcp` + `python benchmarks/mcp_profile_bench.py` | `docs/dev/tasks/complete/FIND-1164.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1156 | 1 | `docs/api/IQL.md` | FIND-1133 (Plan 3) | `cargo nextest run --profile audit -p vantadb -E 'test(parser)'` + `cargo nextest run -p vantadb --test fuzz_proptest` | `docs/dev/tasks/FIND-1156.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
 | FIND-1161 | 1 | `vantadb-python/` (`convert.rs`, `__init__.py`, `.pyi`) | FIND-1138 (Plan 4) | `py -3.11 -m pytest vantadb-python/tests/test_stub_drift.py -q` | `docs/dev/tasks/FIND-1161.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
 | FIND-1165 | 1 | `vanta-proxy/src/` (`server.rs`, `forward.rs`, `auth.rs`, `config.rs`) | FIND-1146, FIND-1145 (Plan 4) | `cargo nextest run --profile audit -p vanta-proxy` + clippy `-D warnings` + fmt | `docs/dev/tasks/FIND-1165.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |

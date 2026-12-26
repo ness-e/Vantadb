@@ -3204,3 +3204,15 @@ el propio SDK ya usa— los arregla a los tres.
 
 - **Resultado:** OK `cargo nextest run --profile audit -p vantadb --lib --features prometheus --build-jobs 2 -E 'test(sync_ext)'` → **10/10 passed** (incluye `poison_recovery_increments_prometheus_counter`). Añadido `test_rocksdb_scan_page_cursor_progression_and_limits` en `src/backends/rocksdb_backend.rs` (`rustfmt --check` 0; pendiente ejecución Linux CI). P2-01 estático `APPROVE`.
 - **Commit:** 6ec8f40a8 (local, sin push)
+
+### FIND-1154: cotas anti-OOM y overflow-safety en deserialización, locks y WAL tail
+- **Fecha:** 2026-12-26
+- **Objetivo:** acotar `read_lock_metadata`, proteger `from_raw_parts`/`vector_layout` contra overflow, añadir caps de 128 MiB en `text_index.rs` y `version_history.rs` sin acoplar capas, y acotar copia en `wal.rs::quarantine_corrupt_tail`.
+- **Resultado:** ✅ `MAX_LOCK_METADATA_BYTES = 64 KiB` + `checked_posix_pid` (`lock.rs`), `checked_vector_byte_len` + `Error::VectorLenOverflow` (`ops.rs`), `MAX_TEXT_INDEX_ENTRY_BYTES` (`text_index.rs`), `MAX_VERSION_SNAPSHOT_BYTES` (`version_history.rs`), `src.take(MAX_WAL_RECORD_BYTES)` (`wal.rs`; `MAX_WAL_RECORD_BYTES` ya unificado por `FIND-1120`). Tests `nextest` **263/263**, `clippy -D warnings` 0, `cargo check --features encryption,fs2` 0. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
+- **Commit:** `683767df9` (local, sin push)
+
+### FIND-1155: HNSW diversidad real, esquema compacto CSR `u32` v1, `auto_tune` por instancia, repair vía `owners` y clamp `visited.reserve`
+- **Fecha:** 2026-12-26
+- **Objetivo:** resolver U-28/U-29/U-30/U-32/U-34 en `src/index/` sin romper `CPIndex::nodes` ni `tests/api/public-api.txt` (decisión A2).
+- **Resultado:** ✅ Algorithm 4 diversidad real (`ef=100` Recall@10 `0.9880 → 0.9975`, `ef=50` QPS `514 → 1072` **+108.6%**, Criterion `ef=20` **−65.47%**), `HnswNeighborIndex` con slots `u32` + `Header::schema_version = 1` backward-compatible con v0 (v8/v9), `AutoTune::active`/`ef_if_active` con fallback a `AutoTune::current_ef()` (evita regresión en `src/sdk/search/vector.rs`), `repair_orphan_links_using_owners` con `slot_table` estrictamente hoja, y `visited_reserve_capacity` clamped a `MAX_K * 3`. `nextest` **341/341**, `clippy -D warnings` 0, `public-api.txt` vacío. Review P2-01 adversarial (waiver A1): Ronda 1 `REQUEST_CHANGES` (3 High, 4 Medium, 2 Low) → Ronda 2 **`APPROVE`**.
+- **Commit:** `9155e3806` (local, sin push)
