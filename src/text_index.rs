@@ -1063,11 +1063,29 @@ pub(crate) fn posting_count(payload: &str) -> u64 {
     token_counts(payload).len() as u64
 }
 
+/// Upper bound for a serialized text-index entry read from the KV store.
+///
+/// Mirrors the 128 MiB cap enforced on persisted payloads elsewhere in the
+/// engine without introducing a cross-layer dependency on `storage::ops`.
+/// Rejects oversized buffers before `postcard::from_bytes` can act on an
+/// untrusted length prefix.
+pub(crate) const MAX_TEXT_INDEX_ENTRY_BYTES: usize = 128 * 1024 * 1024;
+
 fn serialize<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     postcard::to_allocvec(value).map_err(Error::serialization)
 }
 
 fn deserialize<T: for<'de> Deserialize<'de>>(bytes: &[u8], label: &str) -> Result<T> {
+    if bytes.len() > MAX_TEXT_INDEX_ENTRY_BYTES {
+        return Err(Error::serialization(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{label} payload of {} bytes exceeds {} byte cap",
+                bytes.len(),
+                MAX_TEXT_INDEX_ENTRY_BYTES
+            ),
+        )));
+    }
     let val: T = postcard::from_bytes(bytes).map_err(|err| {
         Error::Serialization(Box::new(crate::error::SerdeMsgError::new(
             format!("{label} decode error: {err}"),
@@ -1566,6 +1584,33 @@ mod tests {
         assert_eq!(posting.node_id, 42);
         assert_eq!(posting.tf, 3);
         assert_eq!(posting.positions, vec![0, 2, 4]);
+    }
+
+    #[test]
+    fn decode_posting_rejects_oversized_payload_before_postcard() {
+        let oversized = vec![0u8; MAX_TEXT_INDEX_ENTRY_BYTES + 1];
+        let err = decode_posting(&oversized).unwrap_err();
+        assert!(
+            matches!(err, Error::Serialization(_)),
+            "expected Serialization error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("exceeds"),
+            "error should mention the byte cap, got: {err}"
+        );
+    }
+
+    #[test]
+    fn decode_posting_rejects_crafted_varint_length_prefix() {
+        // Postcard varint-encodes u128/u32/usize: node_id=0 (1B), tf=1 (1B),
+        // then a 10-byte oversized varint claiming a huge `positions` Vec.
+        let mut crafted = vec![0u8, 1u8];
+        crafted.extend_from_slice(&[0xFF; 10]);
+        let err = decode_posting(&crafted).unwrap_err();
+        assert!(
+            matches!(err, Error::Serialization(_)),
+            "expected Serialization error, got {err:?}"
+        );
     }
 
     #[test]

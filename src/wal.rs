@@ -2031,24 +2031,34 @@ fn recover_valid_records_v4(path: &Path, file_len: u64, key: &WalKey) -> Result<
 
 /// Copy the corrupt trailing bytes `[valid_end, file_len)` of the WAL at
 /// `path` to a quarantine backup file before they are truncated away, so the
-/// bytes stay recoverable. Fails soft: recovery must never depend on backup
-/// succeeding, so a failure is logged and ignored.
+/// bytes stay recoverable. Streams at most [`MAX_WAL_RECORD_BYTES`] bytes to
+/// prevent unbounded allocation when a corrupt WAL grows very large. Fails
+/// soft: recovery must never depend on backup succeeding, so a failure is
+/// logged and ignored.
 fn quarantine_corrupt_tail(path: &Path, valid_end: u64, file_len: u64) {
     if valid_end >= file_len {
         return;
     }
+    let tail_len = file_len - valid_end;
+    let cap = MAX_WAL_RECORD_BYTES as u64;
     let backup = quarantine_backup_path(path);
-    let result = (|| -> std::io::Result<()> {
+    let result = (|| -> std::io::Result<u64> {
         let mut src = File::open(path)?;
         src.seek(SeekFrom::Start(valid_end))?;
-        let mut tail = vec![0u8; (file_len - valid_end) as usize];
-        src.read_exact(&mut tail)?;
-        std::fs::write(&backup, tail)
+        let mut dst = File::create(&backup)?;
+        std::io::copy(&mut src.take(cap), &mut dst)
     })();
     match result {
-        Ok(()) => warn!(
+        Ok(copied) if tail_len > cap => warn!(
             backup = %backup.display(),
-            bytes = file_len - valid_end,
+            copied_bytes = copied,
+            total_corrupt_bytes = tail_len,
+            cap_bytes = cap,
+            "Quarantined corrupt WAL tail truncated to cap before recovery truncation"
+        ),
+        Ok(copied) => warn!(
+            backup = %backup.display(),
+            bytes = copied,
             "Quarantined corrupt WAL tail before truncation"
         ),
         Err(e) => warn!(
@@ -3313,6 +3323,24 @@ mod tests {
         // green; `close()` reports it instead.
         tmp.close()
             .expect("the test tree must be removable once every handle is closed");
+    }
+
+    /// `quarantine_corrupt_tail` must stream with a hard cap so a huge corrupt
+    /// WAL tail never causes an unbounded heap allocation during recovery.
+    #[test]
+    fn quarantine_corrupt_tail_caps_backup_size_to_max_wal_record_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("huge_tail.wal");
+        let tail_len = MAX_WAL_RECORD_BYTES as u64 + 1024;
+        let file = File::create(&path).unwrap();
+        file.set_len(tail_len).unwrap();
+        drop(file);
+
+        quarantine_corrupt_tail(&path, 0, tail_len);
+
+        let backup = PathBuf::from(format!("{}.corrupt", path.display()));
+        let meta = std::fs::metadata(&backup).expect("quarantine backup must exist");
+        assert_eq!(meta.len(), MAX_WAL_RECORD_BYTES as u64);
     }
 
     #[test]

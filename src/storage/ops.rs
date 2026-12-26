@@ -198,9 +198,13 @@ pub(crate) fn write_node_to_vstore(vstore: &mut File, node: &UnifiedNode) -> Res
                 mmap[dst_range].copy_from_slice(vec_bytes);
             }
             crate::node::VectorRepresentations::Binary(b) => {
-                // SAFETY: &[u64] to &[u8] via raw parts is valid for LE copy; length checked via payload_len
-                let src =
-                    unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * 8) };
+                let byte_len =
+                    checked_vector_byte_len(node.id, b.len(), std::mem::size_of::<u64>())?;
+                // SAFETY: `b` is a valid slice of initialized `u64`s, `u8` has
+                // alignment 1 and no invalid bit patterns, and
+                // `checked_vector_byte_len` verified `b.len() * 8` does not
+                // overflow `usize` and is `<= isize::MAX`.
+                let src = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u8, byte_len) };
                 mmap[dst_range].copy_from_slice(src);
             }
             crate::node::VectorRepresentations::Turbo(t) => {
@@ -231,6 +235,27 @@ pub(crate) fn write_node_to_vstore(vstore: &mut File, node: &UnifiedNode) -> Res
     Ok(offset)
 }
 
+/// Compute the byte length for `elem_count` elements of `elem_size` bytes,
+/// failing with a typed [`Error::VectorLenOverflow`] on arithmetic overflow
+/// or when the resulting byte slice length would exceed `isize::MAX` (a
+/// precondition of [`std::slice::from_raw_parts`]).
+fn checked_vector_byte_len(node_id: u128, elem_count: usize, elem_size: usize) -> Result<usize> {
+    if elem_size == 0 {
+        return Ok(0);
+    }
+    let byte_len = elem_count
+        .checked_mul(elem_size)
+        .filter(|&n| n <= isize::MAX as usize);
+    byte_len.ok_or_else(|| {
+        let max_elems = (isize::MAX as usize) / elem_size;
+        Error::VectorLenOverflow {
+            id: node_id,
+            len: elem_count,
+            limit: u32::try_from(max_elems).unwrap_or(u32::MAX),
+        }
+    })
+}
+
 /// The kind, the element count and the payload size of a node's vector.
 ///
 /// ADR-032: the payload size and the kind are dispatched from the in-memory
@@ -247,10 +272,12 @@ fn vector_layout(node: &UnifiedNode) -> Result<(u32, u32, u64)> {
                     limit: u32::MAX,
                 });
             }
+            let payload_len =
+                checked_vector_byte_len(node.id, len, std::mem::size_of::<f32>())? as u64;
             (
                 crate::node::NodeFlags::VECTOR_KIND_FULL,
                 len as u32,
-                (len * 4) as u64,
+                payload_len,
             )
         }
         crate::node::VectorRepresentations::Binary(b) => {
@@ -262,10 +289,12 @@ fn vector_layout(node: &UnifiedNode) -> Result<(u32, u32, u64)> {
                     limit: u32::MAX,
                 });
             }
+            let payload_len =
+                checked_vector_byte_len(node.id, len, std::mem::size_of::<u64>())? as u64;
             (
                 crate::node::NodeFlags::VECTOR_KIND_BINARY,
                 len as u32,
-                (len * 8) as u64,
+                payload_len,
             )
         }
         crate::node::VectorRepresentations::Turbo(t) => {
@@ -292,11 +321,20 @@ fn vector_layout(node: &UnifiedNode) -> Result<(u32, u32, u64)> {
                     limit: u32::MAX,
                 });
             }
+            let payload_len = len
+                .checked_add(4)
+                .filter(|&n| n <= isize::MAX as usize)
+                .ok_or_else(|| Error::VectorLenOverflow {
+                    id: node.id,
+                    len,
+                    limit: u32::try_from((isize::MAX as usize).saturating_sub(4))
+                        .unwrap_or(u32::MAX),
+                })? as u64;
             // N i8 bytes + 4 bytes scale tail
             (
                 crate::node::NodeFlags::VECTOR_KIND_SQ8,
                 len as u32,
-                len as u64 + 4,
+                payload_len,
             )
         }
         crate::node::VectorRepresentations::MmapFull(_) => {
@@ -309,10 +347,12 @@ fn vector_layout(node: &UnifiedNode) -> Result<(u32, u32, u64)> {
                         limit: u32::MAX,
                     });
                 }
+                let payload_len =
+                    checked_vector_byte_len(node.id, len, std::mem::size_of::<f32>())? as u64;
                 (
                     crate::node::NodeFlags::VECTOR_KIND_FULL,
                     len as u32,
-                    (len * 4) as u64,
+                    payload_len,
                 )
             } else {
                 (crate::node::NodeFlags::VECTOR_KIND_NONE, 0, 0)
@@ -797,6 +837,28 @@ mod tests {
         std::fs::write(&file, "not a dir").unwrap();
         let err = validate_index_root(file.to_str().unwrap()).unwrap_err();
         assert!(err.to_string().contains("not a directory"), "{err}");
+    }
+
+    #[test]
+    fn checked_vector_byte_len_rejects_overflow_and_isize_max() {
+        assert_eq!(checked_vector_byte_len(1, 0, 8).expect("zero"), 0);
+        assert_eq!(checked_vector_byte_len(1, 3, 8).expect("three u64s"), 24);
+        assert_eq!(checked_vector_byte_len(1, 4, 4).expect("four f32s"), 16);
+
+        for bad_len in [
+            usize::MAX,
+            usize::MAX / 8 + 1,
+            (isize::MAX as usize) / 8 + 1,
+        ] {
+            let err = checked_vector_byte_len(99, bad_len, 8).unwrap_err();
+            assert!(
+                matches!(err, Error::VectorLenOverflow { id: 99, len, .. } if len == bad_len),
+                "expected VectorLenOverflow for len={bad_len}, got {err:?}"
+            );
+        }
+
+        let err = checked_vector_byte_len(7, usize::MAX / 4 + 1, 4).unwrap_err();
+        assert!(matches!(err, Error::VectorLenOverflow { id: 7, .. }));
     }
 
     /// FIND-1082: an existing directory is accepted and returned unchanged
