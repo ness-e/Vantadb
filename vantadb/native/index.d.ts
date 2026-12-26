@@ -433,6 +433,244 @@ export interface PurgeCertificate {
   out_of_scope: string[];
   integrity: CertificateIntegrity;
 }
+
+/** Report returned by `exportNamespace()` and `checkpointSave()` (`src/sdk/types/record.rs`). */
+export interface ExportReport {
+  records_exported: number;
+  namespaces: string[];
+  path: string;
+  duration_ms: number;
+  sha256: string;
+  manifest_path: string;
+}
+
+/** Result of `verifyExportIntegrity()` (MEMG-15, `src/sdk/types/record.rs`). */
+export interface ExportIntegrityVerification {
+  schema_version: number;
+  path: string;
+  status: "ok" | "mismatch" | "no_manifest";
+  expected_sha256: string | null;
+  actual_sha256: string;
+  records: number;
+  namespaces: string[];
+  limits: string[];
+}
+
+/** Report returned by `importRecords()` and `checkpointLoad()` (`src/sdk/types/record.rs`). */
+export interface ImportReport {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  errors: number;
+  quarantined: number;
+  duration_ms: number;
+}
+
+/** Report returned by `repairTextIndex()` (`src/sdk/types/search.rs`). */
+export interface TextIndexRepairReport {
+  record_count: number;
+  posting_entries: number;
+  doc_stats_entries: number;
+  term_stats_entries: number;
+  namespace_stats_entries: number;
+  duration_ms: number;
+  success: boolean;
+}
+
+/** Read-only consistency audit report returned by `auditTextIndex*()` (`src/sdk/types/search.rs`). */
+export interface TextIndexAuditReport {
+  schema_version: number;
+  tokenizer: string;
+  tokenizer_version: number;
+  key_format: string;
+  namespace_filter: string | null;
+  namespaces_audited: string[];
+  records_scanned: number;
+  expected_entries: number;
+  actual_entries: number;
+  missing_entries: number;
+  unexpected_entries: number;
+  value_mismatches: number;
+  unreadable_entries: number;
+  mismatches: number;
+  deep_audit: boolean;
+  position_errors: number;
+  tf_errors: number;
+  df_errors: number;
+  doc_len_errors: number;
+  logical_corruptions: number;
+  state_valid: boolean;
+  state_status: string;
+  duration_ms: number;
+  passed: boolean;
+  status: string;
+}
+
+/** EMB-13 envelope returned by `embedTexts()`. */
+export interface EmbedTextsResult {
+  embeddings: number[][];
+  model: string;
+  dim: number;
+  dimensions: number;
+  count: number;
+  fallback: boolean;
+  warning?: string;
+}
+
+/** Report returned by `codeIndex()` (`vantadb-code/src/lib.rs`). */
+export interface CodeIndexReport {
+  namespace: string;
+  root: string;
+  indexed_files: number;
+  skipped_unchanged: number;
+  symbols_indexed: number;
+  stale_symbols_removed: number;
+  orphans_removed: number;
+  files_skipped: number;
+  truncated: boolean;
+  symbols_truncated: boolean;
+}
+
+/** Cross-session reach of the L1 recall pool (D22). */
+export type RecallScope = "session" | "agent" | "team";
+
+/** Search strategy executed by `memoryRecall()` (after resource degradation). */
+export type RecallMode = "keyword" | "embedding" | "hybrid";
+
+/** One recalled L1 memory with its overlap score (`vanta-memory`). */
+export interface RecalledMemory {
+  content: string;
+  score: number;
+  type: string;
+  source_namespace?: string;
+  source_key?: string;
+}
+
+/** Governance summary of one recall pass (VER-04). */
+export interface RecallGovernance {
+  sources: string[];
+  denied: string[];
+}
+
+/** Options accepted by `memoryRecall()`. */
+export interface MemoryRecallOptions {
+  user_text: string;
+  session_key: string;
+  scope?: RecallScope;
+  max_results?: number;
+  min_overlap?: number;
+  team_id?: string;
+  agent_id?: string;
+  allow_prefixes?: string[];
+  trust_aware?: boolean;
+  now_ms?: number;
+}
+
+/** Result of `memoryRecall()`; `null` means nothing to inject. */
+export interface MemoryRecallResult {
+  prepend_context: string | null;
+  append_system_context: string | null;
+  recalled_memories: RecalledMemory[];
+  persona: string | null;
+  effective_mode: RecallMode;
+  governance: RecallGovernance;
+}
+
+/** Role of a chat message (`ChatRole` wire enum in `vanta-memory`). */
+export type ChatRole = "system" | "user" | "assistant" | "tool_call" | "tool_result";
+
+/** One message of a chat history for `contextAssemble()`. */
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+  id?: string;
+}
+
+/** Aggressiveness of the last compaction pass (`CompactionMode` Debug name). */
+export type CompactionMode = "None" | "Mild" | "Aggressive" | "Emergency";
+
+/** Options accepted by `contextAssemble()`. */
+export interface ContextAssembleOptions {
+  messages: ChatMessage[];
+  token_budget: number;
+  protected_prefix?: number;
+  compaction_ratio?: number;
+  min_keep?: number;
+}
+
+/** Compaction metrics inside {@linkcode ContextAssembleResult}. */
+export interface ContextAssembleReport {
+  mode: CompactionMode;
+  msgs_conserved: number;
+  msgs_before: number;
+  tokens_before: number;
+  tokens_after: number;
+}
+
+/** Result of `contextAssemble()`. */
+export interface ContextAssembleResult {
+  messages: ChatMessage[];
+  report: ContextAssembleReport;
+  has_boundary: boolean;
+}
+
+/** Options accepted by `memoryConsolidate()`. */
+export interface ConsolidateOptions {
+  session_id: string;
+  now_ms: number;
+  last_active_at_ms?: number;
+  idle_threshold_ms?: number;
+}
+
+/** Provenance of a resolved contradiction (`vanta-memory`). */
+export interface ContradictionProvenance {
+  namespace: string;
+  old_key: string;
+  new_key: string;
+  recorded_at_ms: number;
+}
+
+/** Consolidated L1 record emitted inside {@linkcode DreamRun} (`vanta-memory`). */
+export interface DreamMemoryRecord {
+  id: string;
+  content: string;
+  type: string;
+  priority: number;
+  scene_name: string;
+  source_message_ids: string[];
+  metadata: Record<string, unknown>;
+  timestamps: string[];
+  created_at: string;
+  updated_at: string;
+  version: number;
+  session_key: string;
+  session_id: string;
+  task_id?: string | null;
+  team_id?: string | null;
+  user_id?: string | null;
+  agent_id?: string | null;
+  vector?: number[] | null;
+  heat: number;
+  superseded_by?: string | null;
+}
+
+/** Outcome of one LLM-free consolidation pass (`DreamRun` in `vanta-memory`). */
+export interface DreamRun {
+  run_id: string;
+  session_id: string;
+  started_at_ms: number;
+  ended_at_ms: number;
+  inputs_scanned: number;
+  input_ids: string[];
+  merged_ids: string[];
+  contradicted_ids: ContradictionProvenance[];
+  normalized_count: number;
+  runner_label: string;
+  consolidated: DreamMemoryRecord[];
+}
+
+/** Wire names of `ReinforceOutcome` accepted by `memoryReinforce()`. */
+export type ReinforceOutcome = "used" | "corrected" | "unused";
 /**
  * DIST-20 (S4) cooperative cancellation token for long engine ops.
  *
@@ -785,7 +1023,11 @@ export declare class VantaDb {
    * file-per-node records plus `defines`/`references`/`calls`/`imports` edges.
    * `maxFiles` defaults to 200 (cap 2000). Returns the index report JSON.
    */
-  codeIndex(namespace: string, path: string, maxFiles?: number | undefined | null): Promise<any>;
+  codeIndex(
+    namespace: string,
+    path: string,
+    maxFiles?: number | undefined | null,
+  ): Promise<CodeIndexReport>;
   /**
    * One auto-recall pass over L1/session/agent/team memory (MEMG-24).
    * `options`: `{user_text, session_key, scope?, max_results?, min_overlap?,
@@ -796,7 +1038,7 @@ export declare class VantaDb {
    * byte-identical. `now_ms` (epoch ms, default: wall-clock) only feeds
    * the opt-in path and makes it deterministic in tests.
    */
-  memoryRecall(options: any): Promise<any>;
+  memoryRecall(options: MemoryRecallOptions): Promise<MemoryRecallResult | null>;
   /**
    * Compact a chat history under a token budget (pure function, no engine
    * state — works even while the database is closing). `options`:
@@ -806,33 +1048,36 @@ export declare class VantaDb {
    * `abort` (optional, last arg): `AbortHandle` — same cooperative
    * detach semantics as `search` (DIST-20 S4).
    */
-  contextAssemble(options: any, abort?: AbortHandle | undefined | null): Promise<any>;
+  contextAssemble(
+    options: ContextAssembleOptions,
+    abort?: AbortHandle | undefined | null,
+  ): Promise<ContextAssembleResult>;
   /**
    * LLM-free consolidation pass over one session (dream primitives:
    * dedup, contradiction provenance, date normalization). `options`:
    * `{session_id, now_ms, last_active_at_ms?, idle_threshold_ms?}`.
    * Fail-closed: a non-idle session is an error, never a silent no-op.
    */
-  memoryConsolidate(options: any): Promise<any>;
+  memoryConsolidate(options: ConsolidateOptions): Promise<DreamRun>;
   /**
    * Reinforce one recalled memory (`hit` = a `recalled_memories[]` item
    * from [`VantaDB::memory_recall`]). `outcome`: `used`|`corrected`|`unused`
    * (wire names of `ReinforceOutcome`; unknown tokens rejected, never
    * inferred). Returns the updated record.
    */
-  memoryReinforce(hit: any, outcome: string): Promise<any>;
+  memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord>;
   /**
    * Full-database checkpoint: JSONL export (`export_all`) to `path`.
    * Backed by the core export (integrity manifest included) — this method
    * only moves the call across the FFI boundary.
    */
-  checkpointSave(path: string): Promise<any>;
+  checkpointSave(path: string): Promise<ExportReport>;
   /**
    * Restore a checkpoint written by [`VantaDB::checkpoint_save`].
    * `quarantine` defaults to `true` (safe default: untrusted content is
    * quarantined unless the host opts out explicitly).
    */
-  checkpointLoad(path: string, quarantine?: boolean | undefined | null): Promise<any>;
+  checkpointLoad(path: string, quarantine?: boolean | undefined | null): Promise<ImportReport>;
   /**
    * Export one namespace to a JSONL file (parity with the WASM
    * `export_namespace`, FIND-1094). `filter` is an optional AND-combined
@@ -841,7 +1086,7 @@ export declare class VantaDb {
   exportNamespace(
     path: string,
     namespace: string,
-    filter?: any | undefined | null,
+    filter?: FilterItem[] | null,
   ): Promise<ExportReport>;
   /**
    * Import memory records from a JSON array (parity with the WASM
@@ -857,7 +1102,7 @@ export declare class VantaDb {
   reindexHnswFromText(
     namespace: string,
     pageSize?: number | undefined | null,
-  ): Promise<TextIndexRepairReport>;
+  ): Promise<RebuildReport>;
   /**
    * Text-index consistency audit for an optional namespace (parity with
    * the WASM `audit_text_index`, FIND-1094).

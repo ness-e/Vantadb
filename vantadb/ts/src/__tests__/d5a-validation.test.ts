@@ -193,6 +193,27 @@ describe("D5a: buildSearchRequestBase valida", () => {
     ).toThrow(DbError);
   });
 
+  it("FIND-1160: normaliza distance_metric case-insensitive a Cosine/Euclidean", () => {
+    expect(
+      buildSearchRequestBase({
+        ...base,
+        distance_metric: "cosine" as unknown as "Cosine",
+      }).distance_metric,
+    ).toBe("Cosine");
+    expect(
+      buildSearchRequestBase({
+        ...base,
+        distance_metric: "euclidean" as unknown as "Euclidean",
+      }).distance_metric,
+    ).toBe("Euclidean");
+    expect(
+      buildSearchRequestBase({
+        ...base,
+        distance_metric: "EUCLIDEAN" as unknown as "Euclidean",
+      }).distance_metric,
+    ).toBe("Euclidean");
+  });
+
   it("rechaza explain no-booleano", () => {
     expect(() =>
       buildSearchRequestBase({

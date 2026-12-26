@@ -76,9 +76,15 @@ await db.close();
 
 ## Module Formats (ESM / CommonJS)
 
-The package is **ESM-only** (the WASM backend is an ES module and the API is fully synchronous, so a
-CommonJS build would not be loadable without an async rewrite). `import` works everywhere — Node,
-Bun, Deno, bundlers.
+The package is **ESM-only** by decision **JS-01** (`vantadb/ts/package.json` `"type": "module"`,
+no CJS build): the WASM backend is an ES module and the low-level WASM `Client` API is synchronous,
+so a CommonJS build would not be loadable without an async rewrite. `import` works everywhere —
+Node, Bun, Deno, bundlers.
+
+**Sync vs async backend asymmetry (intentional):**
+- `Client` from `vantadb/vantadb` (raw WASM wrapper) is **synchronous** (except browser persistence helpers like `save()`/`load()`).
+- `NativeVantaDB` from `vantadb/native` (napi-rs addon) is **async** (`spawn_blocking` offloads work from the JS event loop).
+- `Client.open()` (unified facade, **ADR-0069**) is **async on both runtimes** — prefer it for portable code.
 
 CommonJS consumers on **Node.js ≥ 22.19** — this package's `engines.node` floor — can
 `require("vantadb")` directly: Node's `require(esm)` has been unflagged since 22.12, and the module

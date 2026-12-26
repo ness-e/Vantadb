@@ -37,7 +37,10 @@ import type {
 
 import type {
   AbortHandle,
+  ContradictionProvenance,
   DegreeEntry,
+  DreamMemoryRecord,
+  DreamRun,
   FilterItem as NativeFilterItem,
   GraphEdgeRecord,
   GraphFilterOptions,
@@ -48,6 +51,8 @@ import type {
   SearchExplanation,
   SearchRequest as NativeSearchRequest,
 } from "../vendor/native/index.js";
+
+export type { ContradictionProvenance, DreamMemoryRecord, DreamRun };
 
 /** Same batch ceiling the MCP `embed_texts` tool enforces (FIND-326). */
 const MAX_EMBED_BATCH = 128;
@@ -212,27 +217,6 @@ export interface ConsolidateOptions {
   last_active_at_ms?: number;
   /** Idle threshold before consolidating. */
   idle_threshold_ms?: number;
-}
-
-/** Provenance of a resolved contradiction. */
-export interface ContradictionProvenance {
-  [key: string]: unknown;
-}
-
-/** One LLM-free consolidation run (`DreamRun`). */
-export interface DreamRun {
-  run_id: string;
-  session_id: string;
-  started_at_ms: number;
-  ended_at_ms: number;
-  inputs_scanned: number;
-  input_ids: string[];
-  merged_ids: string[];
-  contradicted_ids: ContradictionProvenance[];
-  normalized_count: number;
-  runner_label: string;
-  /** Consolidated records written to `dream/<session>/<run_id>`. */
-  consolidated: MemoryRecord[];
 }
 
 /** Wire names of `ReinforceOutcome` (unknown tokens are rejected). */
@@ -1028,7 +1012,9 @@ export class NativeVantaDB implements NativeClientBinding {
    */
   async memoryReinforce(hit: RecalledMemory, outcome: ReinforceOutcome): Promise<MemoryRecord> {
     this._assertOpen();
-    return this._native("memoryReinforce", () => this.inner.memoryReinforce(hit, outcome));
+    return this._native("memoryReinforce", async () =>
+      _mapRecord(await this.inner.memoryReinforce(hit, outcome)),
+    );
   }
 
   /**
@@ -1064,10 +1050,10 @@ export class NativeVantaDB implements NativeClientBinding {
     filter?: FilterSpec,
   ): Promise<ExportReport> {
     this._assertOpen();
+    const items = filter ? (toFilterItems(filter) as unknown as NativeFilterItem[]) : null;
     return this._native(
       "exportNamespace",
-      async () =>
-        (await this.inner.exportNamespace(path, namespace, filter as unknown)) as ExportReport,
+      async () => (await this.inner.exportNamespace(path, namespace, items)) as ExportReport,
     );
   }
 

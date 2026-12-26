@@ -274,8 +274,15 @@ export function buildSearchRequestBase(
       "buildSearchRequestBase: top_k must be an integer >= 0",
     );
   }
-  const distance_metric = request.distance_metric ?? "Cosine";
-  if (distance_metric !== "Cosine" && distance_metric !== "Euclidean") {
+  const rawMetric = request.distance_metric ?? "Cosine";
+  // FIND-1160: accept case-insensitive Cosine/Euclidean across backends and
+  // normalize to canonical PascalCase before reaching WASM/native.
+  let distance_metric: "Cosine" | "Euclidean";
+  if (typeof rawMetric === "string" && rawMetric.toLowerCase() === "cosine") {
+    distance_metric = "Cosine";
+  } else if (typeof rawMetric === "string" && rawMetric.toLowerCase() === "euclidean") {
+    distance_metric = "Euclidean";
+  } else {
     throw new DbError(
       ERROR_CODES.VALIDATION_ERROR,
       "buildSearchRequestBase: distance_metric must be Cosine or Euclidean",

@@ -1351,7 +1351,7 @@ impl VantaDB {
     /// Index a source tree into `namespace` (MGR-22, FIND-1083): symbol chunks as
     /// file-per-node records plus `defines`/`references`/`calls`/`imports` edges.
     /// `maxFiles` defaults to 200 (cap 2000). Returns the index report JSON.
-    #[napi]
+    #[napi(ts_return_type = "Promise<CodeIndexReport>")]
     pub async fn code_index(
         &self,
         namespace: String,
@@ -1385,8 +1385,11 @@ impl VantaDB {
     /// (S8/FIND-320, MEMG-21 precedent); `false` keeps the legacy ordering
     /// byte-identical. `now_ms` (epoch ms, default: wall-clock) only feeds
     /// the opt-in path and makes it deterministic in tests.
-    #[napi]
-    pub async fn memory_recall(&self, options: Value) -> napi::Result<Value> {
+    #[napi(ts_return_type = "Promise<MemoryRecallResult | null>")]
+    pub async fn memory_recall(
+        &self,
+        #[napi(ts_arg_type = "MemoryRecallOptions")] options: Value,
+    ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
         let opts = options.as_object().cloned().unwrap_or_default();
@@ -1443,10 +1446,10 @@ impl VantaDB {
     /// (`TokenEstimator::default`; `precise-tokens` stays opt-in).
     /// `abort` (optional, last arg): `AbortHandle` — same cooperative
     /// detach semantics as `search` (DIST-20 S4).
-    #[napi]
+    #[napi(ts_return_type = "Promise<ContextAssembleResult>")]
     pub async fn context_assemble(
         &self,
-        options: Value,
+        #[napi(ts_arg_type = "ContextAssembleOptions")] options: Value,
         abort: Option<&AbortHandle>,
     ) -> napi::Result<Value> {
         let opts = options.as_object().cloned().unwrap_or_default();
@@ -1527,8 +1530,11 @@ impl VantaDB {
     /// dedup, contradiction provenance, date normalization). `options`:
     /// `{session_id, now_ms, last_active_at_ms?, idle_threshold_ms?}`.
     /// Fail-closed: a non-idle session is an error, never a silent no-op.
-    #[napi]
-    pub async fn memory_consolidate(&self, options: Value) -> napi::Result<Value> {
+    #[napi(ts_return_type = "Promise<DreamRun>")]
+    pub async fn memory_consolidate(
+        &self,
+        #[napi(ts_arg_type = "ConsolidateOptions")] options: Value,
+    ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
         let opts = options.as_object().cloned().unwrap_or_default();
@@ -1559,8 +1565,12 @@ impl VantaDB {
     /// from [`VantaDB::memory_recall`]). `outcome`: `used`|`corrected`|`unused`
     /// (wire names of `ReinforceOutcome`; unknown tokens rejected, never
     /// inferred). Returns the updated record.
-    #[napi]
-    pub async fn memory_reinforce(&self, hit: Value, outcome: String) -> napi::Result<Value> {
+    #[napi(ts_return_type = "Promise<MemoryRecord>")]
+    pub async fn memory_reinforce(
+        &self,
+        #[napi(ts_arg_type = "RecalledMemory")] hit: Value,
+        #[napi(ts_arg_type = "ReinforceOutcome")] outcome: String,
+    ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
         let recalled: RecalledMemory = serde_json::from_value(hit).map_err(|e| {
@@ -1581,7 +1591,7 @@ impl VantaDB {
     /// Full-database checkpoint: JSONL export (`export_all`) to `path`.
     /// Backed by the core export (integrity manifest included) — this method
     /// only moves the call across the FFI boundary.
-    #[napi]
+    #[napi(ts_return_type = "Promise<ExportReport>")]
     pub async fn checkpoint_save(&self, path: String) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
@@ -1602,7 +1612,7 @@ impl VantaDB {
     /// Restore a checkpoint written by [`VantaDB::checkpoint_save`].
     /// `quarantine` defaults to `true` (safe default: untrusted content is
     /// quarantined unless the host opts out explicitly).
-    #[napi]
+    #[napi(ts_return_type = "Promise<ImportReport>")]
     pub async fn checkpoint_load(
         &self,
         path: String,
@@ -1633,7 +1643,7 @@ impl VantaDB {
         &self,
         path: String,
         namespace: String,
-        filter: Option<Value>,
+        #[napi(ts_arg_type = "FilterItem[] | null")] filter: Option<Value>,
     ) -> napi::Result<Value> {
         let (gate, engine) = self.snapshot();
         let _g = enter(&gate)?;
@@ -1686,7 +1696,7 @@ impl VantaDB {
     /// Paginated HNSW rebuild from the text records of a namespace (parity
     /// with the WASM `reindex_hnsw_from_text`, FIND-1094). `pageSize` defaults
     /// to the core's page size.
-    #[napi(ts_return_type = "Promise<TextIndexRepairReport>")]
+    #[napi(ts_return_type = "Promise<RebuildReport>")]
     pub async fn reindex_hnsw_from_text(
         &self,
         namespace: String,
@@ -2278,10 +2288,16 @@ fn parse_search_request(value: &Value) -> napi::Result<MemorySearchRequest> {
         text_query: get_opt_str(obj, "text_query")?,
         top_k: clamp_top_k(obj.get("top_k").and_then(Value::as_u64).unwrap_or(10) as usize),
         distance_metric: match obj.get("distance_metric") {
-            Some(Value::String(s)) if s == "Euclidean" || s == "euclidean" => {
+            None | Some(Value::Null) => DistanceMetric::Cosine,
+            Some(Value::String(s)) if s.eq_ignore_ascii_case("euclidean") => {
                 DistanceMetric::Euclidean
             }
-            _ => DistanceMetric::Cosine,
+            Some(Value::String(s)) if s.eq_ignore_ascii_case("cosine") => DistanceMetric::Cosine,
+            Some(other) => {
+                return Err(Error::from_reason(format!(
+                    "`distance_metric` must be \"Cosine\" or \"Euclidean\", got {other}"
+                )));
+            }
         },
         explain: obj.get("explain").and_then(Value::as_bool).unwrap_or(false),
         // FIND-412: ADR-028 flag — hide records replaced by a newer one.
@@ -3535,5 +3551,49 @@ mod tests {
         );
 
         release_open_path(&path);
+    }
+
+    /// FIND-1160: `distance_metric` accepts case-insensitive Cosine/Euclidean
+    /// and rejects unknown strings explicitly instead of falling back silently.
+    #[test]
+    fn parse_search_request_distance_metric_case_insensitive_and_rejects_unknown() {
+        let make = |metric: Option<Value>| {
+            let mut obj = Map::new();
+            obj.insert("namespace".to_string(), json!("ns"));
+            obj.insert("query_vector".to_string(), json!([1.0, 0.0]));
+            if let Some(m) = metric {
+                obj.insert("distance_metric".to_string(), m);
+            }
+            parse_search_request(&Value::Object(obj))
+        };
+
+        assert!(matches!(
+            make(None).map(|r| r.distance_metric),
+            Ok(DistanceMetric::Cosine)
+        ));
+        assert!(matches!(
+            make(Some(json!("cosine"))).map(|r| r.distance_metric),
+            Ok(DistanceMetric::Cosine)
+        ));
+        assert!(matches!(
+            make(Some(json!("COSINE"))).map(|r| r.distance_metric),
+            Ok(DistanceMetric::Cosine)
+        ));
+        assert!(matches!(
+            make(Some(json!("Euclidean"))).map(|r| r.distance_metric),
+            Ok(DistanceMetric::Euclidean)
+        ));
+        assert!(matches!(
+            make(Some(json!("euclidean"))).map(|r| r.distance_metric),
+            Ok(DistanceMetric::Euclidean)
+        ));
+        assert!(matches!(
+            make(Some(json!("EUCLIDEAN"))).map(|r| r.distance_metric),
+            Ok(DistanceMetric::Euclidean)
+        ));
+        assert!(
+            make(Some(json!("Manhattan"))).is_err(),
+            "unknown distance_metric must fail explicitly"
+        );
     }
 }

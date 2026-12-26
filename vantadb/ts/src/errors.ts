@@ -8,6 +8,7 @@ export interface ErrorJSON {
   name: string;
   code: string;
   message: string;
+  hint?: string;
   details?: unknown;
   timestamp: string;
 }
@@ -42,6 +43,37 @@ export const ERROR_CODES = {
 
 /** Union of the canonical `VANTADB_*` code strings in {@link ERROR_CODES}. */
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
+
+/**
+ * Default actionable recovery hints keyed by canonical `VANTADB_*` code.
+ * Mirrors `Error::recovery_hint()` (`src/error.rs`) and `docs/api/ERROR_HANDLING.md` §3
+ * so cross-binding callers always get `{ code, message, hint }`.
+ */
+export const DEFAULT_RECOVERY_HINTS: Readonly<Record<ErrorCode, string>> = {
+  [ERROR_CODES.CLOSED]: "Open a new database handle before issuing operations",
+  [ERROR_CODES.WASM_ERROR]: "Inspect the error message and cause chain for details",
+  [ERROR_CODES.VALIDATION_ERROR]: "Check the input fields and types against the API contract",
+  [ERROR_CODES.NOT_FOUND]: "The node or namespace may have been deleted or never existed",
+  [ERROR_CODES.INVALID_ARGUMENT]: "Verify the argument format and retry",
+  [ERROR_CODES.CORRUPT]: "Reinitialize the database, run dump/restore, or restore from backup",
+  [ERROR_CODES.SERIALIZATION]: "Check that the payload matches the expected wire schema",
+  [ERROR_CODES.RESOURCE_LIMIT]: "Reduce memory pressure or increase configured limits",
+  [ERROR_CODES.QUOTA_EXCEEDED]: "Free storage space or increase the configured quota",
+  [ERROR_CODES.TIMEOUT]: "Increase the timeout or reduce system load",
+  [ERROR_CODES.BUSY]: "Wait for the lock to be released and retry",
+  [ERROR_CODES.IO_ERROR]: "Check filesystem permissions and available disk space",
+  [ERROR_CODES.NOT_SUPPORTED]: "Use a backend that supports this operation (native or WASM)",
+};
+
+function resolveErrorHint(code: string, details: unknown): string | undefined {
+  if (details !== null && typeof details === "object" && "hint" in details) {
+    const explicit = (details as Record<string, unknown>).hint;
+    if (typeof explicit === "string" && explicit.length > 0) {
+      return explicit;
+    }
+  }
+  return DEFAULT_RECOVERY_HINTS[code as ErrorCode];
+}
 
 /**
  * Canonical FFI error code constants (numerical and string variants).
@@ -101,6 +133,7 @@ export type VantaErrorCode =
  */
 export class DbError extends Error {
   readonly code: string;
+  readonly hint?: string;
   readonly details?: unknown;
   readonly timestamp: Date;
 
@@ -120,6 +153,7 @@ export class DbError extends Error {
     this.name = "VantaError";
     this.code = code;
     this.details = details;
+    this.hint = resolveErrorHint(code, details);
     this.timestamp = new Date();
   }
 
@@ -127,7 +161,7 @@ export class DbError extends Error {
    * Serialize this error to its {@link ErrorJSON} wire shape.
    *
    * @returns Plain JSON object (`name`/`code`/`message`/`timestamp`, plus
-   * `details` when defined) consumed by Python `error_to_dict`.
+   * `hint` and `details` when defined) consumed by Python `error_to_dict`.
    */
   toJSON(): ErrorJSON {
     const json: ErrorJSON = {
@@ -136,6 +170,9 @@ export class DbError extends Error {
       message: this.message,
       timestamp: this.timestamp.toISOString(),
     };
+    if (this.hint !== undefined) {
+      json.hint = this.hint;
+    }
     if (this.details !== undefined) {
       json.details = this.details;
     }
@@ -172,6 +209,8 @@ interface WasmErrorLike extends Error {
   line?: unknown;
   /** 1-based IQL parse column attached by `to_js_err` on `IqlParse` (FIND-722). */
   col?: unknown;
+  /** Optional recovery hint attached by a binding (`docs/api/ERROR_HANDLING.md` §3). */
+  hint?: unknown;
 }
 
 /** Map structured or raw code into canonical ERROR_CODES string. */
@@ -279,8 +318,10 @@ export function fromNativeError(e: unknown, context: string = "native"): DbError
   if (e instanceof Error) {
     const line = (e as WasmErrorLike).line;
     const col = (e as WasmErrorLike).col;
+    const hint = (e as WasmErrorLike).hint;
     if (typeof line === "number") details.line = line;
     if (typeof col === "number") details.col = col;
+    if (typeof hint === "string" && hint.length > 0) details.hint = hint;
   }
 
   let code: string | undefined;
