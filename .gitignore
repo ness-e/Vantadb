@@ -104,6 +104,9 @@ release_test/
 !skills/vantadb/
 !vantadb-python/vantadb/
 !vantadb/
+!docs/dev/extraccion/lancedb/
+!docs/dev/extraccion/surrealdb/
+!docs/dev/extraccion/tidb/
 # AMPLIO: cualquier dir tests_*/test_*
 # (ej. vantadb/ts/test_perf_15_16_db_*/)
 tests_*/
@@ -262,9 +265,8 @@ notion_backup_batches/
 .github/workflows-dl/
 
 # ── 11. Miscelaneos con flag ────────────────────────────────
-# FLAG: sin / inicial, tambien ignora docs/user/discord/todo.md
-# (quiza no intencional)
-todo.md
+# Raiz solamente: evita ignorar docs/user/discord/todo.md (FIND-1172, DISC-01)
+/todo.md
 quickstart_data/
 quickstart-agent-main.jsonl
 # FLAG: nombre generico ignorado globalmente
@@ -305,6 +307,9 @@ llama-index-vector-stores-vantadb/
 # tras el trabajo del 2026-11-24 - asi entraron tambien docs/.obsidian (16,5 MB)
 # y las bases de datos de test de 64 MB que hoy pesan en la historia.
 /web/
+
+# Obsidian vault config (FIND-1172 / B6-A2: preserved locally on disk, untracked from git)
+docs/.obsidian/
 
 # Graphify: cache AST y salidas del grafo (generadas; el escaneo de UA las tomaba como codigo)
 graphify-out/
