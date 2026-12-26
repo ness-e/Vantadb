@@ -217,3 +217,77 @@ fn same_ms_second_message_is_not_lost() {
     assert!(stored.iter().any(|m| m.content == "first"));
     assert!(stored.iter().any(|m| m.content == "second"));
 }
+
+// (g) FIND-1166: under the single-writer contract, neither the capture cursor
+// (`l0_cursor/<session>/__cursor`) nor the consolidation marker
+// (`l0_consolidated/<session>/__cursor`) ever regresses on out-of-order or
+// replay calls.
+#[test]
+fn cursor_and_consolidation_marker_never_regress() {
+    use vanta_memory::core::conversation::L0Capture;
+
+    let (db, _dir) = open_db();
+    let recorder = L0Recorder::new(db.clone());
+    let session = "sess-mono";
+
+    let r1 = recorder
+        .record_turn(
+            &L0Capture {
+                session_id: session.into(),
+                messages: vec![msg("m1", L0Role::User, "at 3000", 3000)],
+            },
+            None,
+        )
+        .expect("turn at 3000");
+    assert_eq!(r1.cursor_ms, 3000);
+
+    let r2 = recorder
+        .record_turn(
+            &L0Capture {
+                session_id: session.into(),
+                messages: vec![msg("m2", L0Role::User, "at 5000", 5000)],
+            },
+            None,
+        )
+        .expect("turn at 5000");
+    assert_eq!(r2.cursor_ms, 5000);
+
+    // Older message and replay at the cursor must not rewind the cursor.
+    let r3 = recorder
+        .record_turn(
+            &L0Capture {
+                session_id: session.into(),
+                messages: vec![
+                    msg("old", L0Role::User, "at 2000", 2000),
+                    msg("m2", L0Role::User, "at 5000", 5000),
+                ],
+            },
+            None,
+        )
+        .expect("older + replay");
+    assert_eq!(r3.recorded_count, 0);
+    assert_eq!(r3.cursor_ms, 5000);
+
+    let cursor_rec = db
+        .get(&format!("l0_cursor/{session}"), "__cursor")
+        .expect("get cursor")
+        .expect("cursor persisted");
+    let cursor_val: serde_json::Value =
+        serde_json::from_str(&cursor_rec.payload).expect("valid cursor json");
+    assert_eq!(cursor_val["after_timestamp_ms"], 5000);
+
+    // Consolidation marker monotonicity: advancing to 5000 then marking 3000
+    // keeps 5000.
+    recorder
+        .mark_consolidated(session, 5000)
+        .expect("mark 5000");
+    recorder
+        .mark_consolidated(session, 3000)
+        .expect("mark 3000");
+    assert_eq!(
+        recorder
+            .consolidated_ms(session)
+            .expect("read consolidated"),
+        Some(5000)
+    );
+}

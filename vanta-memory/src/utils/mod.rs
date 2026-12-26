@@ -34,6 +34,8 @@ pub use local_backend::{BackendSnapshot, LocalStateBackend, PipelineSessionState
 pub use managed_timer::{Clock, FakeClock, ManagedTimer, SystemClock};
 pub use pipeline_manager::{l1_idle_member, MemoryPipelineManager, PipelineConfig};
 pub use sanitize::{looks_like_prompt_injection, sanitize_text, should_capture_l0};
+// Retained for backwards compatibility and the legacy test (FIND-1166).
+#[allow(deprecated)]
 pub use stateful_pipeline_manager::StatefulPipelineManager;
 pub use task_checkpoint::{
     TaskCheckpoint, TaskCheckpointError, TaskCheckpointManager, TaskState, TASK_CHECKPOINT_VERSION,

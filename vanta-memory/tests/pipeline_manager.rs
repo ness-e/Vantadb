@@ -230,6 +230,7 @@ fn idle_timer_flushes_quiet_session_via_scanner() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn stateful_manager_persists_states_through_callback() {
     let backend = LocalStateBackend::new(FakeClock::new(0));
     let db = open_db();

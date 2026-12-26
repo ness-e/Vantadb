@@ -14,9 +14,18 @@
 //! - [`sanitize_text`] is for capture (L0) and recall (query cleaning); it is
 //!   NOT applied to content already persisted.
 
-// Consolidation surface: single import point for the sanitizer helpers
-// scattered across core/ (MEM-19). Some re-exports exist for callers that
-// have not migrated yet — hence `allow(unused_imports)`.
+// Consolidation facade: single import point for the sanitizer helpers
+// scattered across core/ (MEM-19). Re-measured in FIND-1166 (774 lines before
+// this comment: ~12-line facade, ~497 lines impl/helpers, ~244 lines tests;
+// "50% dead code" refuted — no dead implementation functions exist):
+// - 9 `pub(crate)` re-exports across 5 `use` statements below; 2
+//   (`sanitize_component`, `sanitize_key`) are imported via `utils::sanitize`
+//   in 7 files (`context_engine/{mmd,report_store,spill}.rs`,
+//   `services/pipeline_worker.rs`, `offload/{reclaimer,state_manager,storage}.rs`);
+//   the other 7 are retained as consolidation aliases (`is_framework_noise` is
+//   also used locally by `should_capture_l0`).
+// - 3 implemented public functions (`sanitize_text`, `should_capture_l0`,
+//   `looks_like_prompt_injection`), publicly re-exported by `utils/mod.rs`.
 #[allow(unused_imports)]
 pub(crate) use crate::core::conversation::l0_recorder::{now_ms, sanitize_component, sanitize_key};
 #[allow(unused_imports)]

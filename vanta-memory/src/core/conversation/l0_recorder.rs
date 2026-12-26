@@ -328,6 +328,24 @@ pub(crate) fn sanitize_key(s: &str) -> String {
 
 /// Persistent L0 recorder over the VantaDB SDK. Owns the [`Embedded`]
 /// handle; the host must keep the recorder alive for the DB lifetime.
+///
+/// ## Single-writer cursor contract (FIND-1166)
+///
+/// Both persisted cursors — the capture cursor (`l0_cursor/<session>/__cursor`)
+/// and the consolidation marker (`l0_consolidated/<session>/__cursor`) — assume
+/// a **single writer per session** as their strict concurrency precondition:
+///
+/// - Consolidation passes satisfy this via the worker's per-session lock
+///   (`pipeline_lock:<session_id>`, `services/pipeline_worker.rs:292-309,352-353`).
+/// - Capture callers should likewise serialize writes per session. Note the
+///   existing exception: `services/conversation_hook.rs::HttpCaptureBridge::trigger`
+///   runs without `pipeline_lock:<session_id>`; same-ms message content is
+///   preserved via `derived_key` + `tie_break`, and both `write_cursor` and
+///   `mark_consolidated` perform a defensive monotonic read-compare-write so an
+///   out-of-order call does not rewind the cursor. That guard is **not**
+///   atomic/lock-free (a narrow TOCTOU window remains between read and put
+///   without an external session lock); a race can at worst rewind a cursor and
+///   trigger replay/dedup work, never lose a captured message.
 pub struct L0Recorder {
     db: Embedded,
 }
@@ -341,6 +359,10 @@ impl L0Recorder {
     /// Capture a turn: filter by the persistent cursor, dedup in-batch by id,
     /// upsert each message under `l0/<session>`, then advance the cursor to
     /// the max recorded timestamp.
+    ///
+    /// Precondition: single writer per session for strict cursor monotonicity
+    /// (see [`L0Recorder`] contract; `write_cursor` also skips regressions via
+    /// a non-atomic read-compare-write guard).
     ///
     /// `plugin_start_timestamp_ms` is the floor when no cursor exists yet
     /// (avoids dumping the whole session on first capture).
@@ -668,7 +690,22 @@ impl L0Recorder {
         }
     }
 
+    /// Write the capture cursor monotonically.
+    ///
+    /// Single-writer precondition: callers should serialize per session (e.g.
+    /// `pipeline_lock:<session_id>` in `services/pipeline_worker.rs:292-309,352-353`).
+    /// The read-compare-write guard matches [`Self::mark_consolidated`]: it
+    /// prevents out-of-order/sequential regressions and skips redundant puts on
+    /// same-ms tie-break writes, but is not atomic under concurrent writers
+    /// without an external lock (a race can at worst rewind the cursor and
+    /// cause replay/dedup work, never lose a message).
     fn write_cursor(&self, cursor_ns: &str, after_timestamp_ms: u64) -> Result<(), L0Error> {
+        if self
+            .read_cursor(cursor_ns)?
+            .is_some_and(|prev| prev >= after_timestamp_ms)
+        {
+            return Ok(());
+        }
         let payload = serde_json::json!({ "after_timestamp_ms": after_timestamp_ms }).to_string();
         self.db.put(MemoryInput {
             namespace: cursor_ns.into(),
@@ -1087,6 +1124,38 @@ mod tests {
             .graph_bfs(&[record.node_id], 1, TraversalDirection::Forward)
             .expect("bfs")
             .contains(&symbol_id));
+    }
+
+    /// FIND-1166: `write_cursor` never regresses a persisted capture cursor
+    /// when called with an equal or lower timestamp (matching
+    /// `mark_consolidated`). Single-writer lock serialization remains the
+    /// strict precondition for concurrent callers.
+    #[test]
+    fn write_cursor_is_monotonic_and_never_regresses() {
+        let (db, _dir) = open_embedded();
+        let recorder = L0Recorder::new(db);
+        let ns = cursor_namespace("sess-cursor-mono");
+
+        recorder.write_cursor(&ns, 5_000).expect("advance to 5000");
+        assert_eq!(recorder.read_cursor(&ns).expect("read"), Some(5_000));
+
+        recorder.write_cursor(&ns, 3_000).expect("older ignored");
+        assert_eq!(
+            recorder.read_cursor(&ns).expect("read after older"),
+            Some(5_000)
+        );
+
+        recorder.write_cursor(&ns, 5_000).expect("equal ignored");
+        assert_eq!(
+            recorder.read_cursor(&ns).expect("read after equal"),
+            Some(5_000)
+        );
+
+        recorder.write_cursor(&ns, 7_500).expect("advance to 7500");
+        assert_eq!(
+            recorder.read_cursor(&ns).expect("read after advance"),
+            Some(7_500)
+        );
     }
 
     /// A `code_refs` list that does not line up with the messages is ignored,
