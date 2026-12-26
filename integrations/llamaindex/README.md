@@ -62,10 +62,11 @@ print(response)
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent vector & opt-in hybrid search:** persisted HNSW vector search
-  by default with hybrid RRF (`hybrid_mode=True` or `mode="hybrid"` with
-  `query_str`), where LlamaIndex's `SimpleVectorStore` covers only small
-  single-process sessions.
+- **Persistent vector & opt-in hybrid search (embedding required):**
+  persisted HNSW vector search by default with hybrid RRF (`hybrid_mode=True`
+  or `mode="hybrid"` with `query_str`). There is no BM25-only fallback:
+  `query()` returns an empty result when `query_embedding` is `None`.
+  LlamaIndex's `SimpleVectorStore` covers only small single-process sessions.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

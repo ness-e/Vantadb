@@ -41,9 +41,10 @@ for doc in results:
 ## API
 
 - `write_documents(documents, policy)` — store documents
-- `filter_documents(filters)` — retrieve by filter
+- `filter_documents(filters)` — retrieve by filter (raises `ValueError` on unsupported operators)
 - `delete_documents(document_ids=None)` — remove documents by id
-- `count_documents()` — count documents
+- `count_documents(filters=None)` — count documents (cursor-paginated when unfiltered; delegates to `filter_documents` when `filters` is provided)
+- `search(query, k=4, text_query=None)` — extra method outside the Haystack `DocumentStore` protocol (vector cosine, hybrid RRF with `text_query=`, or BM25 lexical when `embedding=None`)
 
 ## Why VantaDB?
 
@@ -51,9 +52,9 @@ for doc in results:
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
 - **Persistent vector, BM25 & hybrid search:** HNSW vector search with
-  embeddings, BM25 lexical search when `embedding=None`, and optional hybrid
-  RRF fusion via `text_query=`, where Haystack's `InMemoryDocumentStore`
-  covers only small single-process cases.
+  embeddings, BM25 lexical search via the extra `search()` method when
+  `embedding=None`, and optional hybrid RRF fusion via `text_query=`, where
+  Haystack's `InMemoryDocumentStore` covers only small single-process cases.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

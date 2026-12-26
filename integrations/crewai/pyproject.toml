@@ -25,6 +25,8 @@ classifiers = [
 dependencies = [
     "vantadb-py>=0.10.0,<0.11.0",
     "crewai>=1.14,<2",
+    # FIND-1170: vantadb_crewai.vectorstore imports pydantic.PrivateAttr directly.
+    "pydantic>=2,<3",
 ]
 
 [project.urls]

@@ -277,3 +277,39 @@ def test_add_documents_all_with_ids_preserved(store):
     from langchain_core.documents import Document
     docs = [Document(page_content="a", id="id-a"), Document(page_content="b", id="id-b")]
     assert store.add_documents(docs) == ["id-a", "id-b"]
+
+
+def test_all_exports_exclude_none():
+    """__all__ must never export names whose runtime value is None."""
+    import vantadb_langchain
+
+    for name in vantadb_langchain.__all__:
+        assert getattr(vantadb_langchain, name) is not None, f"{name} in __all__ is None"
+
+
+def test_all_exports_exclude_missing_optional_langgraph(monkeypatch):
+    """When langgraph-checkpoint is missing, optional classes are absent from __all__."""
+    import builtins
+    import importlib
+
+    import vantadb_langchain
+
+    real_import = builtins.__import__
+
+    def _block_langgraph(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in ("vantadb_langchain.store", "vantadb_langchain.checkpointer"):
+            raise ImportError("simulated missing langgraph-checkpoint")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _block_langgraph)
+    try:
+        reloaded = importlib.reload(vantadb_langchain)
+        assert "VantaDBVectorStore" in reloaded.__all__
+        assert "__version__" in reloaded.__all__
+        assert "VantaDBStore" not in reloaded.__all__
+        assert "VantaDBCheckpointer" not in reloaded.__all__
+        for name in reloaded.__all__:
+            assert getattr(reloaded, name) is not None
+    finally:
+        monkeypatch.setattr(builtins, "__import__", real_import)
+        importlib.reload(vantadb_langchain)

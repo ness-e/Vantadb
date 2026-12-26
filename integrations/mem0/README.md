@@ -56,8 +56,18 @@ for r in results:
   evaluated as a Python post-filter; unknown operators fail closed (never
   broaden the result set) — this is what enforces mem0's `user_id`/`agent_id`
   isolation
+- `create_col(name, vector_size=None, distance="cosine")` — no-op (VantaDB creates namespaces lazily on first write)
+- `insert(vectors, payloads=None, ids=None)` — batch insert with pre-computed vectors
+- `get(vector_id)` — retrieve a single record (`OutputData` or `None`)
+- `update(vector_id, vector=None, payload=None)` — upsert implemented via
+  `memory.get` + `put` (preserving the stored vector when `vector` is omitted);
+  `vantadb` SDK 0.5.0–0.10.0 does not expose `update_memory`
 - `delete(key)` — delete a memory by key
-- `list(filters=None, top_k=100)` — list memories
+- `delete_col()` / `reset()` — remove all records in the namespace via a
+  paginated `memory.list` + `memory.delete` loop with non-progress guards;
+  `vantadb` SDK 0.5.0–0.10.0 does not expose `delete_namespace`
+- `list_cols()` — list known namespaces · `col_info()` — return namespace metadata
+- `list(filters=None, top_k=100)` — list memories (same filter contract as `search`)
 
 ## Why VantaDB?
 

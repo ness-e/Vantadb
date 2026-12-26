@@ -30,6 +30,8 @@ def _post_filter_documents(
     # Simple field filter with comparison
     if "field" in filters:
         op = filters.get("operator", "==")
+        if op not in ("==", "!=", ">", ">=", "<", "<=", "in", "not in"):
+            raise ValueError(f"Unsupported filter operator: {op!r}")
         field = filters["field"]
         value = filters["value"]
 
@@ -61,13 +63,19 @@ def _post_filter_documents(
                 return doc_val in value if hasattr(value, "__contains__") else False
             elif op == "not in":
                 return doc_val not in value if hasattr(value, "__contains__") else True
-            return True
+            raise ValueError(f"Unsupported filter operator: {op!r}")
 
         return [d for d in docs if _match(d)]
 
     # Compound filter
-    if "operator" in filters and "conditions" in filters:
+    if "operator" in filters:
         op = filters["operator"]
+        if op not in ("AND", "OR", "NOT"):
+            raise ValueError(f"Unsupported compound filter operator: {op!r}")
+        if "conditions" not in filters:
+            raise ValueError(
+                f"Compound filter operator {op!r} requires a 'conditions' list"
+            )
         conditions = filters["conditions"]
 
         if op == "AND":
@@ -88,6 +96,7 @@ def _post_filter_documents(
             excluded = _post_filter_documents(docs, conditions[0])
             excluded_ids = {d.id for d in excluded}
             return [d for d in docs if d.id not in excluded_ids]
+        raise ValueError(f"Unsupported compound filter operator: {op!r}")
 
     return docs
 
@@ -321,10 +330,7 @@ class VantaDBDocumentStore:
         # Client-side post-filtering for filters VantaDB can't handle
         # natively (AND, OR, NOT, non-== operators, or compound conditions
         # that couldn't be fully flattened).
-        if filters and (
-            "field" in filters
-            or filters.get("operator") in ("AND", "OR", "NOT")
-        ):
+        if filters and ("field" in filters or "operator" in filters):
             docs = _post_filter_documents(docs, filters)
 
         return docs
@@ -381,17 +387,26 @@ class VantaDBDocumentStore:
         for key in keys:
             self._db.memory.delete(self.namespace, key)
 
-    def count_documents(self) -> int:
-        """Return the total number of documents in the store.
+    def count_documents(self, filters: Optional[Dict[str, Any]] = None) -> int:
+        """Return the number of documents in the store.
 
         Implements the Haystack ``DocumentStore.count_documents``
-        protocol. Counts by cursor-paginated pages (page size
-        ``_COUNT_PAGE_SIZE``) instead of materializing up to
-        ``_MAX_LIST_LIMIT`` records in memory.
+        protocol (``filters`` is optional, keeping compatibility with
+        the zero-argument ``(self) -> int`` protocol). Without filters,
+        counts by cursor-paginated pages (page size ``_COUNT_PAGE_SIZE``)
+        instead of materializing up to ``_MAX_LIST_LIMIT`` records in
+        memory. When ``filters`` is provided, delegates to
+        ``filter_documents(filters=filters)`` so filters are never
+        silently ignored.
+
+        Args:
+            filters: Optional Haystack filter dictionary.
 
         Returns:
             The document count as an integer.
         """
+        if filters:
+            return len(self.filter_documents(filters=filters))
         count = 0
         cursor = None
         while True:

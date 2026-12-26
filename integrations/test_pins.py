@@ -20,6 +20,7 @@ Corre offline: solo parsea TOML, sin resolver ni descargar nada.
 """
 from __future__ import annotations
 
+import ast
 import tomllib
 from pathlib import Path
 
@@ -136,3 +137,47 @@ def test_adapters_do_not_reuse_provider_distribution_names():
     assert len(set(names.values())) == len(names), (
         f"distribuciones duplicadas entre integraciones: {names}"
     )
+
+
+@pytest.mark.parametrize("adapter", EXPECTED)
+def test_adapter_exports_version_matching_distribution_name(adapter: str):
+    """FIND-1170: every adapter defines and exports `__version__` derived from
+    its own `[project].name` via `importlib.metadata.version(...)` (so the
+    source-only twins resolve `vantadb-ollama-adapter` / `vantadb-openai-adapter`,
+    not the Rust providers' PyPI names)."""
+    init_path = ROOT / adapter / f"vantadb_{adapter}" / "__init__.py"
+    source = init_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(init_path))
+    expected_dist = _project(adapter)["name"]
+
+    version_calls = [
+        node.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_version"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    ]
+    assert version_calls == [expected_dist], (
+        f"{adapter}: expected _version({expected_dist!r}) in {init_path}, got {version_calls}"
+    )
+
+    assigns_version = any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets)
+        for node in ast.walk(tree)
+    )
+    assert assigns_version, f"{adapter}: __version__ not assigned in {init_path}"
+
+    has_all_version = any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
+        and any(
+            isinstance(elt, ast.Constant) and elt.value == "__version__"
+            for elt in ast.walk(node.value)
+        )
+        for node in ast.walk(tree)
+    )
+    assert has_all_version, f"{adapter}: '__version__' missing from __all__ in {init_path}"

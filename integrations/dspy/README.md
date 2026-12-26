@@ -52,7 +52,8 @@ class RAG(dspy.Module):
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
 - **Persistent vector, BM25 & hybrid search:** HNSW vector search with
-  embeddings, BM25 lexical search when `embedding=None`, and optional hybrid
+  embeddings, BM25 lexical search when `embedding=None` (with substring
+  cursor-scan fallback if BM25 returns no token match), and optional hybrid
   RRF fusion via `text_query=`; DSPy has no built-in memory, so VantaDB adds
   retrievable context across program runs.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)

@@ -10,8 +10,8 @@ workflow `release-adapters.yml` (tag del core `v*.*.*` o tag manual
 
 Los 7 paquetes publicables estan en `Development Status :: 3 - Alpha`
 (classifier en cada `pyproject.toml`) y **los 7 estan publicados en PyPI**
-(verificado live 2026-10-20: `GET https://pypi.org/pypi/<nombre>/json` = 200
-×7, version 0.9.0 — la misma que el workspace; `vantadb-py` = 0.9.0).
+(ultimo check live 2026-10-20: `GET https://pypi.org/pypi/<nombre>/json` = 200
+×7, version `0.9.0`; el arbol local actual y `vantadb-py` estan en `0.10.0`).
 Instalacion: `pip install vantadb-<adapter>` (release publicada) o, para
 trabajar contra el arbol actual, `cd integrations/<adapter> && pip install .`
 
@@ -21,39 +21,54 @@ trabajar contra el arbol actual, `cd integrations/<adapter> && pip install .`
 > y quedan en repo como **source-only** (sus READMEs lo indican). Ver
 > [MKT-20 §F6-2](../docs/dev/tasks/MKT-20.md).
 
-## Pins (FIND-84)
+## Pins (FIND-84, FIND-644, FIND-1041, FIND-1170)
 
 Toda dependencia de framework declara upper-bound next-major. Gate:
-`python -m pytest integrations/test_pins.py` (19 tests: 1 de matriz + 9 de
-upper-bound + 9 de piso/techo de `vantadb-py` por adapter; ambas cotas del pin
-`vantadb-py` se derivan de la versión workspace y las exige
+`python -m pytest integrations/test_pins.py` (29 tests: 1 de matriz + 9 de
+upper-bound + 9 de piso/techo de `vantadb-py` + 1 de no-colision FIND-451 +
+9 de `__version__` derivado de `[project].name` FIND-1170; ambas cotas del pin
+`vantadb-py` se derivan de la version workspace y las exige
 `sync-workspace-version.mjs` a la vez que este test — FIND-1041).
 
-> Nota (2026-10-06): pin `vantadb-py` bumpeado a `>=0.6.1,<0.11.0` (decisión
-> owner) — piso real: 0.5.0 no tiene la API `Client`; el techo permite el
-> core live 0.9.0. Los 2 twins source-only (`ollama`/`openai`) declaran
-> `>=0.5.0,<0.11.0`. Evidencia en [MKT-20 §F6-3](../docs/dev/tasks/MKT-20.md).
-> Actualización (FIND-1041, 2026-12-13): pisos unificados a la versión
-> workspace en los 9 adapters; la nota de arriba describe su fecha.
+> Nota historica (2026-10-06): pin `vantadb-py` bumpeado a `>=0.6.1,<0.11.0`
+> (0.5.0 no tiene la API `Client`).
+> Actualizacion (FIND-1041, 2026-12-13): pisos y techos unificados a la
+> version workspace en los 9 adapters (`vantadb-py>=0.10.0,<0.11.0` hoy).
 
-| Adapter | Paquete | Framework pin |
-|---------|---------|---------------|
-| crewai | `vantadb-crewai` | `crewai>=1.14,<2` (ya tenia techo) |
-| dspy | `vantadb-dspy` | `dspy>=2.6,<3` |
-| haystack | `vantadb-haystack` | `haystack-ai>=2.0,<3` |
-| langchain | `vantadb-langchain` | `langchain-core>=0.3,<1`, `langgraph-checkpoint>=2,<5` (ya tenia techo) |
-| letta | `vantadb-letta` | `letta-client>=1.0.0,<2` |
-| llamaindex | `vantadb-llamaindex` | `llama-index-core>=0.12,<1` |
-| mem0 | `vantadb-mem0` | `mem0ai>=0.1.0,<1` |
-| ollama | `vantadb-ollama` | `ollama>=0.4,<1` |
-| openai | `vantadb-openai` | `openai>=1.0,<2` |
+| Adapter | Distribucion (`[project].name`) | Framework / deps pin (ademas de `vantadb-py>=0.10.0,<0.11.0`) |
+|---------|---------------------------------|---------------------------------------------------------------|
+| crewai | `vantadb-crewai` | `crewai>=1.14,<2`, `pydantic>=2,<3` |
+| dspy | `vantadb-dspy` | `dspy>=3.0.4,<4` |
+| haystack | `vantadb-haystack` | `haystack-ai>=2.3.1,<3` |
+| langchain | `vantadb-langchain` | `langchain-core>=1.3.3,<2`, `langgraph-checkpoint>=4.1.1,<5` |
+| letta | `vantadb-letta` | `letta-client>=1.0.0,<2` (no importada; retenida solo por `compat-matrix` `letta/latest` hasta `FIND-1169`) |
+| llamaindex | `vantadb-llamaindex` | `llama-index-core>=0.13.0,<1` |
+| mem0 | `vantadb-mem0` | `mem0ai>=2.0.18,<3` |
+| ollama | `vantadb-ollama-adapter` (twin source-only, FIND-451) | `ollama>=0.4,<1` |
+| openai | `vantadb-openai-adapter` (twin source-only, FIND-451) | `openai>=1.0,<2` |
 
-Techos elegidos contra la matriz de compatibilidad
-(job `compat-matrix` de `.github/workflows/ci-fleet.yml`, que fija minors:
-dspy 2.6, haystack 2.10, openai 1.40…): next-major es el techo seguro sin
-evidencia de breaking. NOTICED (fuera de scope, no fix): compat fija
-`ollama 0.3` < pin `>=0.4`, y `letta 0.2` (paquete `letta`) vs pin
-`letta-client>=1.0.0` (paquete distinto).
+Techos alineados con `compat-matrix` de `.github/workflows/ci-fleet.yml`
+(`schedule`/`workflow_dispatch`; FIND-791: **no** usar como required check
+directo — si alguna vez corre en PR, usar un agregador con nombre literal):
+`langchain-core >=1.3.3,<2` (1.3.3 / latest), `llama-index-core >=0.13.0,<1`
+(0.13.0 / latest), `mem0ai >=2.0.18,<3` (2.0.18 / latest), `crewai >=1.14,<2`
+(1.14 / latest), `dspy >=3.0.4,<4` (3.0.4 / latest), `haystack-ai >=2.3.1,<3`
+(2.3.1 / latest), `letta-client >=1.0.0,<2` (1.0.0 / latest),
+`openai >=1.0,<2` (1.0 / latest), `ollama >=0.4,<1` (0.4 / latest).
+
+## Matriz minima comun de capacidades (verificada en codigo, FIND-1170)
+
+| Adapter | `__version__` | BM25-only (sin embedding) | Vector + hibrido RRF (`text_query=`) | Lifecycle (`flush`/`close`/`__enter__`) | Filtros de metadata | Publicacion |
+|---------|---------------|---------------------------|--------------------------------------|-----------------------------------------|---------------------|-------------|
+| crewai | Si (`vantadb-crewai`) | Si en `VantaDBTool`; **No** en `VantaDBMemoryBackend` | Si (`VantaDBTool` y `VantaDBMemoryBackend` con vector) | Si | `VantaDBMemoryBackend`: scope/cat/meta post-filter; `VantaDBTool`: no en `_run` | PyPI |
+| dspy | Si (`vantadb-dspy`) | Si (+ fallback substring si BM25 vacio) | Si | Si | No en `forward` | PyPI |
+| haystack | Si (`vantadb-haystack`) | Si en metodo extra `search()` | Si en metodo extra `search()` | Si | `filter_documents` y `count_documents(filters=...)`: pushdown `==` + post-filter DSL (`ValueError` en operador desconocido) | PyPI |
+| langchain | Si (`vantadb-langchain`) | **No** (exige `Embeddings`) | Si (requiere vector; `text_query=` activa hibrido RRF) | Si (`VantaDBVectorStore`); no en `VantaDBStore`/`VantaDBCheckpointer` | `filter_key`/`filter_val` igualdad exacta | PyPI |
+| letta | Si (`vantadb-letta`) | Si | Si | Si | `list(filters=...)` igualdad exacta | PyPI (experimental) |
+| llamaindex | Si (`vantadb-llamaindex`) | **No** (`query_embedding=None` retorna vacio) | Si (`hybrid_mode=True` cliente o `mode="hybrid"` servidor) | Si | Pushdown `EQ` + post-filter `NE/GT/GTE/LT/LTE/IN` | PyPI |
+| mem0 | Si (`vantadb-mem0`) | Si (cuando no hay `vectors` ni `embedding`) | Si | Si | Pushdown flat/`$eq` + post-filter `$neq/$ne/$gt/$gte/$lt/$lte/$in/$nin`/`AND`/`OR`/`NOT` (fail-closed) | PyPI |
+| ollama | Si (`vantadb-ollama-adapter`) | **No** (siempre embebe la query) | Si (`vantadb_shared`) | Si (`vantadb_shared`) | No en `similarity_search` | Source-only (FIND-273) |
+| openai | Si (`vantadb-openai-adapter`) | **No** (siempre embebe la query) | Si (`vantadb_shared`) | Si (`vantadb_shared`) | No en `similarity_search` | Source-only (FIND-273) |
 
 ## Fixtures (FIND-84)
 
@@ -83,11 +98,20 @@ pre-0.5.0) a `Client`/`memory.*` y eliminó el shim in-memory
 el backend real (`tmp_path`). Cubren los 9 dirs (7 publicables + 2 twins
 source-only).
 
-Estado verificado 2026-09-15 (pre-migración, mocks — histórico): crewai 11 passed/2 skipped,
+Estado verificado local 2026-12-26 (`.venv\Scripts\python.exe`, Python 3.11.9,
+`vantadb` 0.10.0 editable en `vantadb-python/`): `pins` 29 passed; `crewai` 11
+passed / 2 skipped (sin SDK `crewai`); `dspy` 8 passed (fallback sin SDK
+`dspy`); `haystack` 21 passed (`haystack-ai 2.31.0`); `langchain` 29 passed /
+2 skipped (`langchain-core 1.4.0`, sin `langgraph-checkpoint`); `letta` 17
+passed (sin import de SDK); `llamaindex` 23 passed (`llama-index-core 0.14.22`);
+`mem0` 44 passed (`mem0ai 2.2.1`); `ollama` 9 passed (`ollama 0.6.2`); `openai`
+9 passed (`openai 2.54.0`). Skips = `importorskip` por SDK de framework ausente
+(salida valida, no rojo).
+
+Estado historico 2026-09-15 (pre-migracion, mocks): crewai 11 passed/2 skipped,
 dspy 8 passed, haystack skipped (sin SDK), langchain 47 passed, letta 17
 passed, llamaindex skipped (sin SDK), mem0 skipped (sin SDK), ollama 9
-passed, openai 9 passed, pins 10 passed. Skips = `importorskip` por SDK de
-framework ausente (salida valida, no rojo).
+passed, openai 9 passed, pins 10 passed.
 
 `twine check` verificado 2026-09-15 sobre `dist/` locales (twine 7.0.0,
 offline): 12/12 PASSED en crewai/dspy/langchain/llamaindex/mem0/openai.
