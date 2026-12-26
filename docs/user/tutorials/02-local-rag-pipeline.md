@@ -116,8 +116,9 @@ ingest_pdf("manual.pdf")
 ```
 
 > **Batch loading:** for thousands of chunks, use `put_batch()` with a list of
-> record dicts — it is up to ~5x faster than sequential `put()` calls (Rayon
-> parallelism):
+> record dicts — it parallelizes work with Rayon and amortizes WAL flush and
+> index updates (no fixed speedup ratio over sequential `put()` is certified in
+> `docs/user/operations/BENCHMARKS.md`):
 >
 > ```python
 > db.put_batch([

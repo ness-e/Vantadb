@@ -386,7 +386,7 @@ VantaDB is embedded-first, but includes an **optional axum HTTP server** (`vanta
 
 ### What's the difference between `put_batch()` and iterating `put()`?
 
-`put_batch()` uses **Rayon parallel iteration** and amortizes WAL flush and index update costs across the batch. For 10K+ records, `put_batch()` is **5x faster** than individual `put()` calls. Use `put_batch()` for migration and bulk loading; use `put()` for incremental inserts during agent operation.
+`put_batch()` uses **Rayon parallel iteration** and amortizes WAL flush and index update costs across the batch (no fixed speedup ratio over individual `put()` calls is certified in `docs/user/operations/BENCHMARKS.md`). Use `put_batch()` for migration and bulk loading; use `put()` for incremental inserts during agent operation.
 
 ## Rollback plan
 

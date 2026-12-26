@@ -275,7 +275,7 @@ putBatch(inputs: Array<{
 }>): MemoryRecord[]
 ```
 
-Insert or update multiple records in parallel. Up to 5x faster than sequential `put()` calls.
+Insert or update multiple records in parallel (amortizes WAL flush and index updates; no fixed speedup ratio over sequential `put()` is certified in `docs/user/operations/BENCHMARKS.md`).
 
 #### `get()`
 

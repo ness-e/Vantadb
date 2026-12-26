@@ -139,7 +139,7 @@ VANTADB_LOCAL_MODEL=embeddings/models/multilingual-e5-small/onnx
 
 > The legacy `VANTA_EMBEDDING_PROVIDER` / `VANTA_LOCAL_MODEL` names are **no longer
 > read** — the `VANTADB_*` names above are the only ones the code consults (see
-> `docs/user/operations/CONFIGURATION.md` § Environment Variables Outside `VantaConfig`).
+> `docs/user/operations/CONFIGURATION.md` § Environment Variables Outside `Config`).
 
 ## Model matrix — 10 models (9 ONNX + 1 HF-only GPU exception)
 

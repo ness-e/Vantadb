@@ -97,7 +97,7 @@ unset VANTADB_ALT_API_KEY
 Configure per-namespace read/write in `token_role_map` (via config file or env):
 
 ```toml
-# VantaConfig.rbac_config.token_role_map
+# Config.rbac_config.token_role_map
 [rbac_config.token_role_map]
 "sk-reader-team-a" = "team_a_reader"
 "sk-writer-team-a" = "team_a_writer"

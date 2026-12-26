@@ -337,16 +337,20 @@ for turn in conversation_turns:
 
 ## 7. Performance Expectations
 
-| Workload | SQLite | VantaDB | Improvement |
-|----------|--------|---------|-------------|
-| Write throughput (1KB records) | ~50K inserts/s | ~200K inserts/s | 4x |
-| Single-record lookup by key | ~500K QPS | ~500K QPS | ~1x |
-| Full-text search (1M records) | ~500 QPS (FTS5) | ~2,000 QPS (BM25) | 4x |
-| Vector search (100K, 768-dim) | N/A (app-level) | ~1,000 QPS (HNSW) | — |
-| Hybrid search | Manual (slow) | ~800 QPS (RRF) | — |
-| Binary size | ~1 MB | ~3 MB | 3x larger |
+> **Unmeasured illustrative estimates:** the table below is directional only and
+> is **not** a certified head-to-head benchmark. Measured VantaDB numbers live
+> in [BENCHMARKS.md](BENCHMARKS.md).
 
-VantaDB trades ~3x binary size for significant gains in write throughput and native vector/hybrid search capability.
+| Workload | SQLite | VantaDB | Notes |
+|----------|--------|---------|-------|
+| Write throughput (1KB records) | ~50K inserts/s | ~200K inserts/s | illustrative; not certified in `BENCHMARKS.md` |
+| Single-record lookup by key | ~500K QPS | ~500K QPS | illustrative; not certified in `BENCHMARKS.md` |
+| Full-text search (1M records) | ~500 QPS (FTS5) | ~2,000 QPS (BM25) | illustrative; not certified in `BENCHMARKS.md` |
+| Vector search (100K, 768-dim) | N/A (app-level) | ~1,000 QPS (HNSW) | illustrative; not certified in `BENCHMARKS.md` |
+| Hybrid search | Manual (slow) | ~800 QPS (RRF) | illustrative; not certified in `BENCHMARKS.md` |
+| Binary size | ~1 MB | ~3 MB | illustrative; depends on enabled features |
+
+VantaDB trades a larger binary for native vector/hybrid search and an append-only WAL; benchmark your target workload rather than relying on the directional figures above.
 
 ---
 
@@ -364,7 +368,7 @@ VantaDB trades ~3x binary size for significant gains in write throughput and nat
 
 - **Vector search**: Native HNSW with cosine similarity
 - **Hybrid search**: BM25 + vector fusion out of the box
-- **Write throughput**: 4x faster for continuous logging workloads
+- **Append-only WAL**: designed for batched/append-only logging workloads (no fixed speedup ratio vs SQLite is certified in [BENCHMARKS.md](BENCHMARKS.md))
 - **Memory efficiency**: Memory-mapped HNSW index (OS manages page cache)
 - **Zero SQL**: Python/Rust/CLI API with no query language to learn
 - **MCP support**: Built-in Model Context Protocol server for AI agent integration

@@ -72,7 +72,7 @@ CRUD operations for persistent memory records identified by `(namespace, key)` p
 | Method | Description |
 |--------|-------------|
 | `put(input: MemoryInput)` | Insert or update a memory record. Returns `MemoryRecord` |
-| `put_batch(inputs: Vec<MemoryInput>)` | Batch insert/update (parallel, up to 5x faster). Returns `Vec<MemoryRecord>` |
+| `put_batch(inputs: Vec<MemoryInput>)` | Batch insert/update (parallel via Rayon; amortizes WAL flush and index updates; see `docs/user/operations/BENCHMARKS.md` for measured `put_batch_1000` latency). Returns `Vec<MemoryRecord>` |
 | `merge_record(record: MemoryRecord)` | Multi-writer merge (MEMG-05, [ADR-0055](../dev/architecture/adr/ADR-0055-multi-writer-merge-lww.md)): resolve an incoming writer's record deterministically - explicit LWW over `(updated_at_ms, canonical content bytes)` with conflict detection at equal time. Returns `MergeResult { outcome, conflict, winner_updated_at_ms }` (`Inserted`/`Updated`/`StaleRejected`/`AlreadyCurrent`); never silent. See [Multi-writer merge](#multi-writer-merge-memg-05--adr-0055) |
 | `get(namespace, key)` | Retrieve a record by namespace+key. Returns `Option<MemoryRecord>` |
 | `get_version(namespace, key, version)` | Retrieve the record as it was at the given version (VS-CORE-07). Returns `Option<MemoryRecord>` — `None` if that version was never persisted (unknown key, purged by the retention cap, or deleted). Snapshot durability is best-effort post-commit, so a crash window can leave a version gap — degraded but never corrupt |

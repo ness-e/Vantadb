@@ -52,7 +52,7 @@ export VANTADB_HOST=0.0.0.0
 vantadb-server
 ```
 
-For embedded use, set `port` and `host` on `VantaConfig`:
+For embedded use, set `port` and `host` on `Config`:
 
 ```rust
 config.port = 9090;

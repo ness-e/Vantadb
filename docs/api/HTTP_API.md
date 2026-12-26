@@ -615,7 +615,7 @@ namespaces (merged by score).
 {
   "records": [
     {
-      "record": { "...record wire shape (incl. v2 bitemporal/confidence/quarantine fields)..." : "" },
+      "record": { "...record wire shape (incl. v2 valid-time/confidence/quarantine fields)..." : "" },
       "score": 0.57536423,
       "explanation": null
     }
