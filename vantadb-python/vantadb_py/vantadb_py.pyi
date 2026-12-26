@@ -22,7 +22,7 @@ compiled module (method set, parameter names and requiredness via
 ``inspect.signature``).
 """
 
-from typing import Any
+from typing import Any, Self
 
 class Error(RuntimeError):
     """Base class for every VantaDB error raised by this binding.
@@ -173,6 +173,13 @@ class Client:
         memory_limit_bytes: int | None = None,
         read_only: bool = False,
         backend: str | None = None,
+    ) -> None: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self,
+        exc_type: object = None,
+        exc_val: object = None,
+        exc_tb: object = None,
     ) -> None: ...
     @staticmethod
     def memory_node_id(namespace: str, key: str) -> int: ...

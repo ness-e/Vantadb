@@ -68,3 +68,14 @@ markers = [
     "slow: long-running load/stress tests (bulk inserts, sustained throughput). Excluded from the default unit run; use `pytest -m slow`.",
 ]
 addopts = "-m 'not slow'"
+
+[tool.mypy]
+# Baseline no-strict until mypy is installed in CI and bare dict/list signatures
+# plus legacy untyped wrappers in vantadb_py/__init__.py are tightened.
+python_version = "3.11"
+packages = ["vantadb", "vantadb_py"]
+strict = false
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+ignore_missing_imports = false

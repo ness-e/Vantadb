@@ -670,6 +670,38 @@ class AsyncClient:
 
     # ── Passthrough for sync methods ──
 
+    @staticmethod
+    def memory_node_id(namespace: str, key: str) -> int:
+        """Compute the deterministic 128-bit node ID for ``(namespace, key)``.
+
+        Intentionally synchronous: pure CPU hash with no engine handle or I/O,
+        so it can be called as ``AsyncClient.memory_node_id(ns, key)`` too.
+        """
+        return memory_node_id(namespace, key)
+
+    async def forget(
+        self, namespace: str, target: str | dict, mode: str = "soft"
+    ) -> dict:
+        return await self._run(self._sync.forget, namespace, target, mode)
+
+    async def code_index(self, namespace: str, path: str, max_files: int = 200) -> dict:
+        return await self._run(self._sync.code_index, namespace, path, max_files)
+
+    async def parse(self, query: str) -> dict:
+        return await self._run(self._sync.parse, query)
+
+    async def verify_export_integrity(self, path: str) -> dict:
+        return await self._run(self._sync.verify_export_integrity, path)
+
+    async def embed_texts(self, texts: list[str]) -> dict:
+        return await self._run(self._sync.embed_texts, texts)
+
+    async def embedding_health(self) -> dict:
+        return await self._run(self._sync.embedding_health)
+
+    async def recover_archived_nodes(self, summary_id: str) -> list:
+        return await self._run(self._sync.recover_archived_nodes, summary_id)
+
     async def hardware_profile(self):
         return await self._run(self._sync.hardware_profile)
 

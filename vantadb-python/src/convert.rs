@@ -1,12 +1,9 @@
 //! Conversion helpers between internal VantaDB types and Python objects.
 #![allow(deprecated)]
 
-use lru::LruCache;
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyListMethods};
-use std::cell::RefCell;
-use std::num::NonZeroUsize;
 use vantadb::graph::TraversalDirection;
 use vantadb::sdk::{
     Bm25TermContribution, Capabilities, ExportIntegrityVerification, ExportReport, FilterAny,
@@ -45,19 +42,6 @@ create_exception!(vantadb_py, ResourceLimitError, Error);
 create_exception!(vantadb_py, BusyError, Error);
 create_exception!(vantadb_py, NoVectorError, Error);
 create_exception!(vantadb_py, TimeoutError, Error);
-
-thread_local! {
-    static LRU_CACHE: RefCell<LruCache<String, std::collections::BTreeMap<String, Value>>> =
-        RefCell::new(LruCache::new(CACHE_CAPACITY));
-}
-
-/// Cache capacity for small-dict metadata reuse in `py_dict_to_metadata` (CODE-014).
-/// 64 is a compile-time constant — the match cannot fail.
-const CACHE_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
-    Some(cap) => cap,
-    // 64 is a compile-time constant; unreachable!() without args is const-compatible.
-    None => unreachable!(),
-};
 
 pub(crate) fn py_any_to_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if value.is_none() {
@@ -764,70 +748,21 @@ pub(crate) fn operational_metrics_to_pydict(
     )
 }
 
+/// Convert an optional Python metadata dict directly into a `BTreeMap<String, Value>`.
+///
+/// Historically (CODE-014) this used a thread-local 64-entry LRU cache keyed by
+/// unescaped `"{k}={repr(v)}\n"`. That caused silent key collisions (e.g.
+/// `{"a": 1, "b": 2}` vs `{"a=1\nb": 2}` both hashed to `"a=1\nb=2\n"`),
+/// invoked arbitrary `value.repr()` on every call, retained unbounded memory
+/// per thread, and produced no speedup in micro-benchmarks (FIND-1161).
 pub(crate) fn py_dict_to_metadata(
     fields: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<std::collections::BTreeMap<String, Value>> {
     let mut metadata = std::collections::BTreeMap::new();
     if let Some(extra) = fields {
-        if extra.is_empty() {
-            return Ok(metadata);
-        }
-
-        // Build value-aware cache key for small/common dicts (1..=4 entries)
-        let mut use_cache = extra.len() <= 4;
-        let cache_key = if use_cache {
-            let mut entries: Vec<(String, String)> = Vec::with_capacity(extra.len());
-            for (key, value) in extra.iter() {
-                if let (Ok(k), Ok(repr)) = (key.extract::<String>(), value.repr()) {
-                    if let Ok(v) = repr.to_str() {
-                        entries.push((k, v.to_string()));
-                        continue;
-                    }
-                }
-                use_cache = false;
-                break;
-            }
-            if use_cache {
-                entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                let mut buf = String::with_capacity(64);
-                for (k, v) in entries {
-                    buf.push_str(&k);
-                    buf.push('=');
-                    buf.push_str(&v);
-                    buf.push('\n');
-                }
-                buf
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-
-        // Check cache first (CODE-014)
-        if use_cache {
-            let cached = LRU_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                cache.get(&cache_key).cloned()
-            });
-            if let Some(meta) = cached {
-                return Ok(meta);
-            }
-        }
-
         for (key, value) in extra.iter() {
             let k: String = key.extract()?;
             metadata.insert(k, py_any_to_value(&value)?);
-        }
-
-        // Cache the result for small dicts
-        if use_cache && metadata.len() <= 4 {
-            LRU_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                // O(1) eviction: lru evicts the least-recently-used entry at capacity
-                // (AUD-039) — the old hand-rolled cache scanned with min_by_key (O(n)).
-                let _ = cache.put(cache_key, metadata.clone());
-            });
         }
     }
     Ok(metadata)

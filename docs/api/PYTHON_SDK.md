@@ -792,6 +792,8 @@ db.add_edge(source_id=42, target_id=17, label="references", weight=0.95)
 db.add_edge(source_id=42, target_id=17, label="references", created_at_ms=1700000000000)
 ```
 
+> **Note (`remove_edge`):** The Rust core exposes `Embedded::remove_edge` (`src/sdk/api/graph.rs`), and the Node/WASM/MCP bindings expose it, but `remove_edge` is **not currently exposed in the Python SDK**. See [BINDINGS_PARITY.md](./BINDINGS_PARITY.md) and [BINDINGS_NAMESPACES.md](./BINDINGS_NAMESPACES.md) for the current binding matrix.
+
 #### `graph_bfs()`
 
 ```python
@@ -1484,7 +1486,7 @@ async with AsyncClient("./my_brain") as db:
 # db.close() awaited automatically
 ```
 
-All Client methods are available on `AsyncClient` with `async/await`, including `put()`, `put_batch()`, `insert_node()`, `memory.get()`, `memory.list()`, `memory.delete()`, `query()`, `flush()`, `compact_wal()`, `purge_expired()`, `rebuild_index()`, `export_namespace()`, `export_all()`, `import_file()`, `audit_text_index()`, `repair_text_index()`, `operational_metrics()`, `capabilities()`, `hardware_profile()`, `get_node()`, `delete_node()`, `search()`, `search_multi()`, `search_batch()`, `add_edge()`, `graph_bfs()`, `graph_dfs()`, `graph_topological_sort()`, `graph_is_dag()`, `compact_layout()`, `list_namespaces()`, `generate_snippet()`, `explain_memory_search()`, `count()`, `delete_by_filter()`, and `similar_to_key()`.
+All public `Client` methods are available on `AsyncClient` with `async/await` (except `memory_node_id`, which is a pure synchronous `@staticmethod` mirroring `Client.memory_node_id`). This includes `put()`, `put_batch()`, `insert_node()`, `memory.get()`, `memory.list()`, `memory.delete()`, `query()`, `query_structured()`, `parse()`, `forget()`, `code_index()`, `embed_texts()`, `embedding_health()`, `verify_export_integrity()`, `recover_archived_nodes()`, `flush()`, `compact_wal()`, `purge_expired()`, `rebuild_index()`, `export_namespace()`, `export_all()`, `import_file()`, `audit_text_index()`, `repair_text_index()`, `operational_metrics()`, `capabilities()`, `hardware_profile()`, `get_node()`, `delete_node()`, `search()`, `search_multi()`, `search_batch()`, `add_edge()`, `graph_bfs()`, `graph_dfs()`, `graph_topological_sort()`, `graph_is_dag()`, `compact_layout()`, `list_namespaces()`, `generate_snippet()`, `explain_memory_search()`, `count()`, `delete_by_filter()`, and `similar_to_key()`.
 
 ## ID limits
 

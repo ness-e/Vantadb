@@ -1015,6 +1015,22 @@ class TestNumPyIntegration:
         with pytest.raises(ValueError):
             db.search_multi([], [1.0, 0.0, 0.0])
 
+    def test_metadata_cache_collision_regression(self):
+        """FIND-1161: py_dict_to_metadata must never collide dicts whose old
+        unescaped '{k}={repr(v)}\\n' LRU cache key matched."""
+        db = vanta.Client(":memory:", backend="memory")
+        try:
+            r1 = db.put("ns", "k1", "p1", metadata={"a": 1, "b": 2})
+            r2 = db.put("ns", "k2", "p2", metadata={"a=1\nb": 2})
+            r3 = db.put("ns", "k3", "p3", metadata={"a": 1, "b": 2})
+            r4 = db.put("ns", "k4", "p4", metadata={"a=1\nb": 2, "c": "x\ny=3"})
+            assert dict(r1.metadata) == {"a": 1, "b": 2}
+            assert dict(r2.metadata) == {"a=1\nb": 2}
+            assert dict(r3.metadata) == {"a": 1, "b": 2}
+            assert dict(r4.metadata) == {"a=1\nb": 2, "c": "x\ny=3"}
+        finally:
+            db.close()
+
     def test_memory_search_with_numpy_vector(self):
         """Memory search with numpy array should work."""
         import numpy as np

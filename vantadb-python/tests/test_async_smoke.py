@@ -152,3 +152,54 @@ def test_async_smoke_export():
             asyncio.run(run())
     finally:
         _rm(path)
+
+
+def test_async_smoke_find1161_parity_methods():
+    """Exercise the 8 AsyncClient methods added for Client parity (FIND-1161)."""
+    path = _tmp_db()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = os.path.join(tmp, "sample.py")
+            with open(sample, "w", encoding="utf-8") as fh:
+                fh.write("def hello():\n    return 1\n")
+
+            async def run():
+                assert vanta.AsyncClient.memory_node_id("ns", "k") == (
+                    vanta.memory_node_id("ns", "k")
+                )
+                async with vanta.AsyncClient(
+                    path, memory_limit_bytes=128 * 1024 * 1024
+                ) as db:
+                    ast_json = await db.parse("FROM Person p WHERE n == 1")
+                    assert "Query" in ast_json
+
+                    await db.put("ns", "gone", "temp", vector=[1.0, 0.0, 0.0])
+                    forgot = await db.forget("ns", "gone", mode="soft")
+                    assert forgot["forgotten_count"] == 1
+
+                    health = await db.embedding_health()
+                    assert isinstance(health, dict) and "status" in health
+
+                    recovered = await db.recover_archived_nodes("42")
+                    assert isinstance(recovered, list)
+
+                    export_path = os.path.join(tmp, "all.jsonl")
+                    await db.export_all(export_path)
+                    verification = await db.verify_export_integrity(export_path)
+                    assert verification["status"] == "ok"
+
+                    indexed = await db.code_index("code", tmp, max_files=10)
+                    assert indexed["indexed_files"] >= 1
+
+                    try:
+                        await db.embed_texts([])
+                    except vanta.ValidationError:
+                        pass
+                    else:
+                        raise AssertionError(
+                            "embed_texts([]) must raise ValidationError"
+                        )
+
+            asyncio.run(run())
+    finally:
+        _rm(path)

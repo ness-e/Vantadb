@@ -348,3 +348,41 @@ def test_wrapper_stub_declares_search_request():
         f"SearchRequest.__init__ stub params {stub['methods']['__init__']} != real {sorted(real['members'])}"
     )
     assert "asdict" in stub["methods"]
+
+
+@needs_native
+def test_async_client_has_full_client_method_parity():
+    """Every public callable on Client must exist on AsyncClient (FIND-1161)."""
+    sync_only_allowlist: set[str] = set()
+    client_methods = _public_callables(native.Client)
+    async_methods = _public_callables(vanta.AsyncClient)
+    missing = client_methods - async_methods - sync_only_allowlist
+    assert not missing, (
+        f"Métodos públicos de Client ausentes en AsyncClient: {sorted(missing)}"
+    )
+    # memory_node_id is intentionally a pure sync staticmethod on both classes.
+    assert vanta.AsyncClient.memory_node_id("ns", "k") == native.Client.memory_node_id(
+        "ns", "k"
+    )
+
+
+@needs_native
+def test_client_sync_context_manager_stub_and_runtime():
+    """Client.__enter__/__exit__ must be declared in vantadb_py.pyi and work at runtime."""
+    stub_methods = _parse_stub(PKG / "vantadb_py.pyi")["Client"]["methods"]
+    assert "__enter__" in stub_methods
+    assert "__exit__" in stub_methods
+    assert hasattr(native.Client, "__enter__")
+    assert hasattr(native.Client, "__exit__")
+
+    with native.Client(":memory:", backend="memory") as db:
+        db.put("ns", "ctx", "value")
+        rec = db.memory.get("ns", "ctx")
+        assert rec is not None and rec["payload"] == "value"
+
+    with (
+        pytest.raises(RuntimeError, match="boom"),
+        native.Client(":memory:", backend="memory") as db,
+    ):
+        db.put("ns", "ctx2", "value2")
+        raise RuntimeError("boom")
