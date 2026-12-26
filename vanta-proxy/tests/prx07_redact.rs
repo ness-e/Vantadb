@@ -212,6 +212,7 @@ fn state_with_redact(upstream: &str, redact: RedactConfig) -> server::AppState {
             api_key: String::new(),
             forward_timeout_secs: 600,
             models: Vec::new(),
+            retry_post_on_429: false,
         },
         upstreams: Vec::new(),
         auth: AuthConfig::default(),

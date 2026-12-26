@@ -19,6 +19,8 @@ pub const FAILOVER_MAX_BACKOFF_MS: u64 = 2000;
 /// Consecutive failures after which an upstream is skipped (decisión 5 —
 /// mirrors `DEGRADED_ENTER_FAILURES` in rate_limit.rs).
 pub const FAILOVER_SKIP_AFTER_FAILURES: u32 = 3;
+/// Maximum `Retry-After` delay honored on HTTP `429` failover (RFC 9110 §10.2.3).
+pub const FAILOVER_MAX_RETRY_AFTER_SECS: u64 = 30;
 
 /// True when an upstream HTTP status should trigger failover to the next
 /// upstream: 429 (quota) or 5xx (broken). Same partition as
@@ -30,7 +32,8 @@ pub fn is_retryable_status(status: u16) -> bool {
 
 /// RFC 9110 §9.2.2 idempotent HTTP methods safe to retry after an upstream
 /// HTTP 429/5xx response or post-send transport error. Non-idempotent methods
-/// (`POST`, `PATCH`) are deliberately excluded so requests that may already
+/// (`POST`, `PATCH`) are deliberately excluded unless the request carries a
+/// valid `Idempotency-Key` header (decisión A3) so requests that may already
 /// have reached the upstream are never replayed (avoiding duplicate side
 /// effects or billing).
 pub fn is_idempotent_method(method: &Method) -> bool {
@@ -38,6 +41,52 @@ pub fn is_idempotent_method(method: &Method) -> bool {
         *method,
         Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
     )
+}
+
+/// True when the request carries **exactly one** `Idempotency-Key` header
+/// whose value is valid UTF-8, non-empty, not whitespace-only, and free of
+/// control characters (`char::is_control`). Fail-closed: if the header is
+/// absent, duplicated (even with valid or identical values, since
+/// `filter_headers` collapses duplicates via `insert`), malformed, empty,
+/// whitespace-only, non-UTF-8, or contains control characters, returns
+/// `false`.
+pub fn has_idempotency_key(headers: &HeaderMap) -> bool {
+    let mut seen = false;
+    for value in headers.get_all("idempotency-key") {
+        if seen {
+            return false;
+        }
+        seen = true;
+        let Ok(s) = value.to_str() else {
+            return false;
+        };
+        if s.trim().is_empty() || s.chars().any(char::is_control) {
+            return false;
+        }
+    }
+    seen
+}
+
+/// Parse RFC 9110 §10.2.3 `Retry-After` delta-seconds (trimmed non-negative
+/// ASCII decimal integer) capped to `max_secs`. Returns `None` when
+/// `max_secs == 0`, or when absent, empty, negative, non-numeric (including
+/// HTTP-dates or leading `+`), or non-UTF-8. Digit-only strings that overflow
+/// `u64` saturate to `max_secs`.
+pub fn parse_retry_after(headers: &reqwest::header::HeaderMap, max_secs: u64) -> Option<Duration> {
+    if max_secs == 0 {
+        return None;
+    }
+    let value = headers.get(reqwest::header::RETRY_AFTER)?;
+    let raw = value.to_str().ok()?.trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = match raw.parse::<u64>() {
+        Ok(v) => v,
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => max_secs,
+        Err(_) => return None,
+    };
+    Some(Duration::from_secs(secs.min(max_secs)))
 }
 
 /// Deterministic exponential base backoff for failover attempt `attempt`
@@ -268,13 +317,17 @@ impl Forwarder {
     /// PRX-02 failover: try `upstreams` in config order with jittered
     /// exponential backoff between attempts.
     ///
-    /// Retry safety (FIND-1165):
-    /// - Idempotent methods (`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`) retry on
+    /// Retry safety (FIND-1165 + decisión A3):
+    /// - Idempotent methods (`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`) and
+    ///   `POST`/`PATCH` carrying a valid `Idempotency-Key` header retry on
     ///   429/5xx responses and transport errors.
-    /// - Non-idempotent methods (`POST`/`PATCH`) retry **only** on pre-send
-    ///   connect errors (`is_connect()`); HTTP 429/5xx or post-send errors
-    ///   return immediately verbatim so requests that may have reached the
-    ///   upstream are never duplicated.
+    /// - Non-idempotent methods (`POST`/`PATCH`) without a valid
+    ///   `Idempotency-Key` retry on pre-send connect errors (`is_connect()`)
+    ///   and, only when `cfg.retry_post_on_429` is `true`, exclusively on
+    ///   HTTP `429` (never on `5xx` or post-send errors).
+    /// - On retried HTTP `429` responses, a valid RFC 9110 `Retry-After`
+    ///   delta-seconds header overrides the jittered backoff, capped to
+    ///   `min(FAILOVER_MAX_RETRY_AFTER_SECS, cfg.forward_timeout_secs.max(1))`.
     ///
     /// Unhealthy upstreams (≥3 consecutive failures) are skipped unless all are
     /// skipped (fail-open). Streaming starts only on the winning response
@@ -297,7 +350,7 @@ impl Forwarder {
                 "forward_with_failover: no upstreams configured".to_string(),
             ));
         }
-        let method_is_idempotent = is_idempotent_method(&method);
+        let request_is_retryable = is_idempotent_method(&method) || has_idempotency_key(headers);
         let fail_open = self
             .failover_health
             .lock()
@@ -315,18 +368,29 @@ impl Forwarder {
                 .await
             {
                 Ok(resp) => {
-                    let retryable = is_retryable_status(resp.status().as_u16());
-                    // Only idempotent methods retry after an HTTP response;
-                    // non-idempotent POST/PATCH return verbatim so side effects
-                    // or billing cannot be duplicated.
-                    if retryable
-                        && method_is_idempotent
+                    let status = resp.status().as_u16();
+                    let retryable = is_retryable_status(status);
+                    let can_retry_status = retryable
+                        && (request_is_retryable || (status == 429 && cfg.retry_post_on_429));
+                    if can_retry_status
                         && Self::has_viable_later(upstreams, i, fail_open, &self.failover_health)
                     {
                         self.note_failover_failure(i);
+                        let retry_after = if status == 429 {
+                            parse_retry_after(
+                                resp.headers(),
+                                FAILOVER_MAX_RETRY_AFTER_SECS.min(cfg.forward_timeout_secs.max(1)),
+                            )
+                        } else {
+                            None
+                        };
                         drop(resp);
                         failed_attempts = failed_attempts.saturating_add(1);
-                        Self::sleep_backoff(failed_attempts).await;
+                        if let Some(delay) = retry_after {
+                            tokio::time::sleep(delay).await;
+                        } else {
+                            Self::sleep_backoff(failed_attempts).await;
+                        }
                         continue;
                     }
                     if retryable {
@@ -338,7 +402,7 @@ impl Forwarder {
                 }
                 Err((e, is_connect)) => {
                     self.note_failover_failure(i);
-                    let can_retry = method_is_idempotent || is_connect;
+                    let can_retry = request_is_retryable || is_connect;
                     if !can_retry
                         || !Self::has_viable_later(upstreams, i, fail_open, &self.failover_health)
                     {
@@ -545,5 +609,319 @@ mod tests {
     fn backoff_with_jitter_saturates_without_overflow() {
         let d = backoff_delay_with_jitter(u32::MAX, u64::MAX, u64::MAX, u64::MAX);
         assert!(d <= Duration::from_millis(u64::MAX));
+    }
+
+    #[test]
+    fn has_idempotency_key_validates_strictly_and_fails_closed() {
+        // Absent → false.
+        assert!(!has_idempotency_key(&HeaderMap::new()));
+
+        // Valid (case-insensitive header name).
+        let mut h = HeaderMap::new();
+        h.insert("Idempotency-Key", HeaderValue::from_static("req-123"));
+        assert!(has_idempotency_key(&h));
+
+        // Empty / whitespace-only → false.
+        for bad in ["", "   ", "\t"] {
+            let mut h = HeaderMap::new();
+            h.insert("idempotency-key", HeaderValue::from_static(bad));
+            assert!(!has_idempotency_key(&h), "must reject {bad:?}");
+        }
+
+        // Control char allowed by HeaderValue (HTAB) → false.
+        let mut h = HeaderMap::new();
+        h.insert(
+            "idempotency-key",
+            HeaderValue::from_bytes(b"req\t123").expect("valid header bytes"),
+        );
+        assert!(!has_idempotency_key(&h));
+
+        // Non-UTF-8 opaque bytes → false.
+        let mut h = HeaderMap::new();
+        h.insert(
+            "idempotency-key",
+            HeaderValue::from_bytes(b"req-\x80").expect("valid header bytes"),
+        );
+        assert!(!has_idempotency_key(&h));
+
+        // Multiple headers where one is invalid → fail-closed false.
+        let mut h = HeaderMap::new();
+        h.append("idempotency-key", HeaderValue::from_static("req-123"));
+        h.append("idempotency-key", HeaderValue::from_static(""));
+        assert!(!has_idempotency_key(&h));
+
+        let mut h = HeaderMap::new();
+        h.append("idempotency-key", HeaderValue::from_static("req-123"));
+        h.append(
+            "idempotency-key",
+            HeaderValue::from_bytes(b"bad\tval").expect("valid header bytes"),
+        );
+        assert!(!has_idempotency_key(&h));
+
+        // Multiple headers even when all are valid (distinct or identical) → fail-closed false.
+        let mut h = HeaderMap::new();
+        h.append("idempotency-key", HeaderValue::from_static("req-1"));
+        h.append("idempotency-key", HeaderValue::from_static("req-2"));
+        assert!(!has_idempotency_key(&h));
+
+        let mut h = HeaderMap::new();
+        h.append("idempotency-key", HeaderValue::from_static("req-1"));
+        h.append("idempotency-key", HeaderValue::from_static("req-1"));
+        assert!(!has_idempotency_key(&h));
+    }
+
+    #[test]
+    fn parse_retry_after_parses_delta_seconds_and_caps() {
+        assert_eq!(
+            parse_retry_after(&reqwest::header::HeaderMap::new(), 30),
+            None
+        );
+
+        for (raw, cap, expected) in [
+            ("2", 30, Some(Duration::from_secs(2))),
+            ("  2  ", 30, Some(Duration::from_secs(2))),
+            ("0", 30, Some(Duration::from_secs(0))),
+            ("999999", 30, Some(Duration::from_secs(30))),
+            (
+                "99999999999999999999999999",
+                30,
+                Some(Duration::from_secs(30)),
+            ),
+            ("5", 0, None),
+            ("0", 0, None),
+            ("Wed, 21 Oct 2015 07:28:00 GMT", 30, None),
+            ("not-a-number", 30, None),
+            ("-5", 30, None),
+            ("+5", 30, None),
+            ("", 30, None),
+            ("   ", 30, None),
+        ] {
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(
+                reqwest::header::RETRY_AFTER,
+                reqwest::header::HeaderValue::from_static(raw),
+            );
+            assert_eq!(
+                parse_retry_after(&h, cap),
+                expected,
+                "Retry-After={raw:?} cap={cap}"
+            );
+        }
+    }
+
+    async fn spawn_mock_status(
+        status: u16,
+        retry_after: Option<&'static str>,
+        marker: &'static str,
+        hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                hits.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                let extra = retry_after
+                    .map(|v| format!("Retry-After: {v}\r\n"))
+                    .unwrap_or_default();
+                let body = format!("{{\"from\":\"{marker}\"}}");
+                let resp = format!(
+                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn upstream(url: String, retry_post_on_429: bool) -> UpstreamConfig {
+        UpstreamConfig {
+            url,
+            retry_post_on_429,
+            ..UpstreamConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn failover_post_default_does_not_retry_429_or_500() {
+        for status in [429u16, 500u16] {
+            let a_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let b_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let a = spawn_mock_status(status, None, "a", a_hits.clone()).await;
+            let b = spawn_mock_status(200, None, "b", b_hits.clone()).await;
+            let upstreams = vec![upstream(a, false), upstream(b, false)];
+            let forwarder = Forwarder::new(&upstreams[0]).expect("forwarder");
+
+            let resp = forwarder
+                .forward_with_failover(
+                    &upstreams,
+                    Method::POST,
+                    "/v1/messages",
+                    &HeaderMap::new(),
+                    Bytes::from_static(b"{}"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(resp.status().as_u16(), status);
+            assert_eq!(a_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                b_hits.load(Ordering::SeqCst),
+                0,
+                "POST without Idempotency-Key or opt-in must not retry {status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failover_post_with_valid_idempotency_key_retries_429_and_503() {
+        for status in [429u16, 503u16] {
+            let a_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let b_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let a = spawn_mock_status(status, None, "a", a_hits.clone()).await;
+            let b = spawn_mock_status(200, None, "b", b_hits.clone()).await;
+            let upstreams = vec![upstream(a, false), upstream(b, false)];
+            let forwarder = Forwarder::new(&upstreams[0]).expect("forwarder");
+
+            let mut headers = HeaderMap::new();
+            headers.insert("idempotency-key", HeaderValue::from_static("req-123"));
+            let resp = forwarder
+                .forward_with_failover(
+                    &upstreams,
+                    Method::POST,
+                    "/v1/messages",
+                    &headers,
+                    Bytes::from_static(b"{}"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(resp.status().as_u16(), 200);
+            assert_eq!(a_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                b_hits.load(Ordering::SeqCst),
+                1,
+                "POST with valid Idempotency-Key must retry {status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failover_post_with_invalid_idempotency_key_does_not_retry() {
+        for bad in [
+            HeaderValue::from_static(""),
+            HeaderValue::from_static("   "),
+            HeaderValue::from_bytes(b"req\t123").expect("valid header bytes"),
+        ] {
+            let a_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let b_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let a = spawn_mock_status(429, None, "a", a_hits.clone()).await;
+            let b = spawn_mock_status(200, None, "b", b_hits.clone()).await;
+            let upstreams = vec![upstream(a, false), upstream(b, false)];
+            let forwarder = Forwarder::new(&upstreams[0]).expect("forwarder");
+
+            let mut headers = HeaderMap::new();
+            headers.insert("idempotency-key", bad);
+            let resp = forwarder
+                .forward_with_failover(
+                    &upstreams,
+                    Method::POST,
+                    "/v1/messages",
+                    &headers,
+                    Bytes::from_static(b"{}"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(resp.status().as_u16(), 429);
+            assert_eq!(a_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(b_hits.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn failover_post_opt_in_retries_429_only_not_500() {
+        // 429 with opt-in → retries to upstream 2 (200).
+        let a_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = spawn_mock_status(429, None, "a", a_hits.clone()).await;
+        let b = spawn_mock_status(200, None, "b", b_hits.clone()).await;
+        let upstreams = vec![upstream(a, true), upstream(b, false)];
+        let forwarder = Forwarder::new(&upstreams[0]).expect("forwarder");
+
+        let resp = forwarder
+            .forward_with_failover(
+                &upstreams,
+                Method::POST,
+                "/v1/messages",
+                &HeaderMap::new(),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(a_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(b_hits.load(Ordering::SeqCst), 1);
+
+        // 500 with opt-in → must NOT retry.
+        let a_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = spawn_mock_status(500, None, "a", a_hits.clone()).await;
+        let b = spawn_mock_status(200, None, "b", b_hits.clone()).await;
+        let upstreams = vec![upstream(a, true), upstream(b, false)];
+        let forwarder = Forwarder::new(&upstreams[0]).expect("forwarder");
+
+        let resp = forwarder
+            .forward_with_failover(
+                &upstreams,
+                Method::POST,
+                "/v1/messages",
+                &HeaderMap::new(),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(resp.status().as_u16(), 500);
+        assert_eq!(a_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            b_hits.load(Ordering::SeqCst),
+            0,
+            "retry_post_on_429 must never retry 5xx"
+        );
+    }
+
+    #[tokio::test]
+    async fn failover_429_honors_retry_after_zero_without_backoff_delay() {
+        let a_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = spawn_mock_status(429, Some("0"), "a", a_hits.clone()).await;
+        let b = spawn_mock_status(200, None, "b", b_hits.clone()).await;
+        let upstreams = vec![upstream(a, true), upstream(b, false)];
+        let forwarder = Forwarder::new(&upstreams[0]).expect("forwarder");
+
+        let started = std::time::Instant::now();
+        let resp = forwarder
+            .forward_with_failover(
+                &upstreams,
+                Method::POST,
+                "/v1/messages",
+                &HeaderMap::new(),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .expect("response");
+        let elapsed = started.elapsed();
+
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(a_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(b_hits.load(Ordering::SeqCst), 1);
+        assert!(
+            elapsed < Duration::from_millis(70),
+            "Retry-After: 0 should bypass the [75, 125]ms backoff, took {elapsed:?}"
+        );
     }
 }

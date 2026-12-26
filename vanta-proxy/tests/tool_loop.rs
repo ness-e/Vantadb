@@ -102,6 +102,7 @@ async fn setup(path: &'static str, responses: Vec<String>) -> Env {
             api_key: String::new(),
             forward_timeout_secs: 600,
             models: Vec::new(),
+            retry_post_on_429: false,
         },
         upstreams: Vec::new(),
         auth: AuthConfig::default(),
@@ -579,6 +580,7 @@ async fn sse_over_capture_cap_streams_verbatim_without_tool_loop() {
             api_key: String::new(),
             forward_timeout_secs: 600,
             models: Vec::new(),
+            retry_post_on_429: false,
         },
         writeback: vanta_proxy::config::WritebackConfig {
             persist_path: String::new(),

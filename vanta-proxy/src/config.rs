@@ -462,6 +462,11 @@ pub struct UpstreamConfig {
     /// never hardcoded — a stale list breaks the Claude Code picker).
     /// Empty (default) → `{"object":"list","data":[]}`.
     pub models: Vec<String>,
+    /// Opt-in (decisión A3): retry non-idempotent requests (`POST`/`PATCH`)
+    /// without an `Idempotency-Key` header **exclusively** on HTTP `429`
+    /// responses (never on `5xx` or post-send transport errors). Default
+    /// `false` preserves the strict FIND-1165 no-replay behavior.
+    pub retry_post_on_429: bool,
 }
 
 impl UpstreamConfig {
@@ -518,6 +523,7 @@ impl Default for UpstreamConfig {
             api_key: String::new(),
             forward_timeout_secs: DEFAULT_FORWARD_TIMEOUT_SECS,
             models: Vec::new(),
+            retry_post_on_429: false,
         }
     }
 }
@@ -652,6 +658,22 @@ mod tests {
         let list = cfg.upstreams_resolved();
         assert_eq!(list.len(), 2);
         assert_eq!(list[1].api_key, "b");
+        assert!(!list[0].retry_post_on_429);
+        assert!(!list[1].retry_post_on_429);
+    }
+
+    #[test]
+    fn toml_with_retry_post_on_429_defaults_false_and_opts_in() {
+        let cfg: ProxyConfig = toml::from_str(
+            "[upstream]\nurl = \"http://127.0.0.1:9001\"\n\
+             [[upstreams]]\nurl = \"http://127.0.0.1:9001\"\nretry_post_on_429 = true\n\
+             [[upstreams]]\nurl = \"http://127.0.0.1:9002\"\n",
+        )
+        .expect("retry_post_on_429 TOML must parse");
+        assert!(!cfg.upstream.retry_post_on_429);
+        let list = cfg.upstreams_resolved();
+        assert!(list[0].retry_post_on_429);
+        assert!(!list[1].retry_post_on_429);
     }
 
     // ─── WIRE-09: refuse-to-start (FIND-07 parity) ──────────────

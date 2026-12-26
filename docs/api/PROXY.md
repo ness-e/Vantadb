@@ -77,7 +77,7 @@ Related but **not** opt-in (documented here to avoid confusion):
 | `[cost]` | **tracking ON, enforcement OFF** by default (`enabled = true`, `default_budget_usd = None`, `enforce = false` — log-first: over budget warns + allows unless `enforce = true` → 429) | `config.rs:157-184` |
 | `[auth]` | local VantaDB store path for auth/sessions; every route (incl. `/snapshot`) resolves `x-vanta-user-key` against its `user` collection | `db_path = "vantadb_data"` (`config.rs:434-446`) |
 | `[writeback]` | L0 write-back crash-audit file | `persist_path = "vanta-proxy-writeback-pending.json"` (`config.rs:154-166`) |
-| `[[upstreams]]` | PRX-02 failover list, tried in order (replaces `upstream` when non-empty); empty (default) → legacy single-upstream behavior. **Retry safety (FIND-1165):** HTTP `429`/`5xx` and post-send errors retry only for idempotent methods (`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`); non-idempotent methods (`POST`/`PATCH`) retry **only** on pre-send `is_connect()` failures. Backoff uses bounded ±25% jitter (`FAILOVER_BASE_BACKOFF_MS = 100`, `FAILOVER_MAX_BACKOFF_MS = 2000`). | `config.rs:23-32,81-87`, `forward.rs:16-67` |
+| `[[upstreams]]` | PRX-02 failover list, tried in order (replaces `upstream` when non-empty); empty (default) → legacy single-upstream behavior. **Retry safety (FIND-1165 + A3):** HTTP `429`/`5xx` and transport errors retry for idempotent methods (`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`) and for `POST`/`PATCH` carrying **exactly one** valid `Idempotency-Key` header (UTF-8, non-empty, non-whitespace-only, no control chars; fail-closed if duplicated or invalid). Without `Idempotency-Key`, `POST`/`PATCH` retry on pre-send `is_connect()` failures and, only when `retry_post_on_429 = true` (default `false`, evaluated **per upstream** on the upstream `i` that returned `429`), exclusively on HTTP `429` (never `5xx` or post-send errors). On retried `429` responses, RFC 9110 §10.2.3 `Retry-After` delta-seconds overrides the jittered backoff (`FAILOVER_BASE_BACKOFF_MS = 100`, `FAILOVER_MAX_BACKOFF_MS = 2000`), capped to `min(FAILOVER_MAX_RETRY_AFTER_SECS, forward_timeout_secs.max(1))` (`FAILOVER_MAX_RETRY_AFTER_SECS = 30`). | `config.rs:23-32,81-87,451-475`, `forward.rs:16-95` |
 | `[injection]` | `<vanta-memory>` block budget is **on by default** (`max_tokens = 2000`, `0` disables injection); the VER-04 ACL + audit sub-keys are opt-in — see § Injection governance | `config.rs` (`InjectionConfig`) |
 
 ## Redaction-on-write & encrypted namespaces (VER-03)
@@ -272,17 +272,18 @@ These are the only two sections present in the shipped
 | `server.port` | `8096` (`DEFAULT_PORT`) | `config.rs:18,257` |
 | `server.rate_limit_per_minute` | `60` (single enforcement point: the in-process sliding window in `process_inner` step 2; `/snapshot` only reports telemetry) | `config.rs:261`, `config.toml:9` |
 | Request body cap | `16 MiB` (`DEFAULT_MAX_REQUEST_BODY_BYTES`, explicit axum `DefaultBodyLimit` layer — replaces axum 0.8's 2 MiB default; does not affect SSE response streaming). Note: `[redact]` and `[context]` still cap scans at `2 MiB` (fail open above cap). | `config.rs:16`, `server.rs:936` |
-| `upstream.url` | `""` — **no default**: `validate_startup` refuses to start without an explicit URL (API-05; the old default self-looped into this proxy). Shipped TOML sets `"https://api.anthropic.com"`. Non-`https://` remote URLs (loopback exempt) emit a `tracing::warn!` at startup (userinfo, query and fragment redacted). | `config.rs:289-390,517`, `config.toml:14` |
+| `upstream.url` | `""` — **no default**: `validate_startup` refuses to start without an explicit URL (API-05; the old default self-looped into this proxy). Shipped TOML sets `"https://api.anthropic.com"`. Non-`https://` remote URLs (loopback exempt) emit a `tracing::warn!` at startup (userinfo, query and fragment redacted). | `config.rs:289-390,522`, `config.toml:14` |
 | `upstream.api_key` | `""` (empty → incoming `Authorization` header passes through verbatim) | `config.rs:457` |
-| `upstream.forward_timeout_secs` | `600` (`DEFAULT_FORWARD_TIMEOUT_SECS`, TDAM parity) — applied as per-read idle `read_timeout` (not total request timeout) so active long SSE streams are not terminated mid-generation. | `config.rs:11,460`, `forward.rs:199-206` |
-| Upstream connect timeout | `10 s` (`DEFAULT_CONNECT_TIMEOUT_SECS`, clamped to `forward_timeout_secs.max(1)`) — separated from `read_timeout` so dead hosts fail fast. | `config.rs:13`, `forward.rs:200-202` |
+| `upstream.forward_timeout_secs` | `600` (`DEFAULT_FORWARD_TIMEOUT_SECS`, TDAM parity) — applied as per-read idle `read_timeout` (not total request timeout) so active long SSE streams are not terminated mid-generation. | `config.rs:11,460`, `forward.rs:248-258` |
+| Upstream connect timeout | `10 s` (`DEFAULT_CONNECT_TIMEOUT_SECS`, clamped to `forward_timeout_secs.max(1)`) — separated from `read_timeout` so dead hosts fail fast. | `config.rs:13`, `forward.rs:249-252` |
 | `upstream.models` | `[]` (empty → `GET /v1/models` returns `{"object":"list","data":[]}`) | `config.rs:464` |
+| `upstream.retry_post_on_429` | `false` — opt-in (A3), evaluated per upstream, to retry `POST`/`PATCH` without `Idempotency-Key` exclusively on HTTP `429` (never `5xx` or post-send errors) | `config.rs:469` |
 
 > Note: the code default `upstream.url` is empty and refuses to start
 > (`validate_startup`, `config.rs:289-321`); **every** resolved upstream
 > (`[[upstreams]]` when set, else `upstream`) pointing back at the proxy's own
 > listen port (including `0.0.0.0`, `::`, IPv4-mapped loopback, trailing `.`,
-> and implicit `80`/`443`) is refused by `points_at_self` (`config.rs:472-507`,
+> and implicit `80`/`443`) is refused by `points_at_self` (`config.rs:472-514`,
 > checked in `server.rs:132-141` with `redact_url_for_log`).
 
 ### Feature tuning defaults

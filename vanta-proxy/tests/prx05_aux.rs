@@ -89,6 +89,7 @@ async fn setup_with_capture() -> (String, Shared) {
             api_key: String::new(),
             forward_timeout_secs: 600,
             models: vec!["claude-opus-4-6".to_string(), "gpt-test".to_string()],
+            retry_post_on_429: false,
         },
         upstreams: Vec::new(),
         auth: vanta_proxy::config::AuthConfig::default(),
