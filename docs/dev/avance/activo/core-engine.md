@@ -3164,3 +3164,21 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** hacer reversible `swap_and_reopen` con fsync de directorio y rollback ante error/panic, eliminar errores aplanados `io::Error::other` preservando `source`, propagar errores de `read_dir` y documentar la copia en `get()`.
 - **Resultado:** OK `SwapProgress` + backup hermano `.{db}.fjall_compaction_bak_{pid}` + `sync_dir` POSIX (no-op Windows) + rollback pre-`reopen` en `catch_unwind` + `warn!` sobre backups previos/otros PIDs + limpieza de `tmp_path` tras rollback completo; 22 sitios de producción migrados a `Error::Backend(ChainedError::with_source(...))` (0 `io::Error::other` en prod; `read_only`/`DatabaseBusy` intactos); `get()` documentado (`src/backend.rs:284`). Tests: `backends::fjall` default **18/18**, `--features failpoints` **22/22** (incl. rollback y panic mid-swap), `clippy -D warnings` 0. Review P2-01 adversarial: ronda 1 `REQUEST_CHANGES` (1H/2M/3L) → ronda 2 **`APPROVE`**.
 - **Commit:** fa6dc38de (local, sin push)
+
+## FIND-1151: log warn-once y métrica en recuperación de poison locks (2026-12-26)
+
+- **Objetivo:** eliminar la recuperación silenciosa en `src/sync_ext.rs` preservando el contrato B2b sin pánicos ni overhead en el camino sano.
+- **Resultado:** OK `#[cold] fn record_poison_recovery` con `POISON_RECOVERY_COUNT: AtomicU64`, `POISON_WARNED: AtomicBool` (warn una sola vez por proceso) y `POISON_RECOVERIES_PROM` bajo `#[cfg(feature = "prometheus")]`. Tests `recovers_from_poison`/`sync_ext` **9/9**, `clippy -D warnings` 0, `cargo check --features prometheus` OK, API pública intacta. P2-01 `APPROVE`.
+- **Commit:** 0db801616 (local, sin push)
+
+## FIND-1152: paginación real por cursor keyset en `Scannable` y `PhysicalScan` (2026-12-26)
+
+- **Objetivo:** eliminar la materialización completa de la partición `Default` en `FjallBackend::scan` y `PhysicalScan`, sin romper los 6 impls ni `FIND-567`/`FIND-524`.
+- **Resultado:** OK método default `Scannable::scan_page` (`pub(crate)`) + overrides nativos en `FjallBackend` (`Keyspace::range(Bound::Excluded(cursor))`, snapshot fresco por página, `RwLock::read` liberado antes de materializar), `EncryptedBackend` (evita regresión `O(N²/1024)`), `InMemoryBackend` y `RocksDbBackend`; guardia `first <= prev || last <= prev` en `PhysicalScan::fill_batch` + `ensure_materialization_cap`. Tests **38/38**, `clippy -D warnings` 0. Review P2-01: ronda 1 `REQUEST_CHANGES` (1H/2M/3L) → ronda 2 **`APPROVE`**.
+- **Commit:** bae8af127 (local, sin push)
+
+## FIND-1153: split de `StorageEngine` (`snapshot.rs` + `GovernorsState`) y diagnóstico `cargo-modules` (2026-12-26)
+
+- **Objetivo:** continuar el split de `StorageEngine` sin mover locks (orden `concurrency-async.md:54`) y diagnosticar `cargo modules dependencies -p vantadb --lib --acyclic`.
+- **Resultado:** OK `src/storage/engine/mod.rs` **2417 → 931 L** (extraído `snapshot.rs`, 1525 L, sin cambios de lógica ni API pública); god files `src/**/*.rs` >2000L **18 → 17** totales (**16 → 15** no vacías); campos directos de `StorageEngine` **21 → 20** (`GovernorsState`, 7/7 locks intactos). Documentado `BND-03X2` en `BOUNDARIES.md` (self-edges no deterministas de `cargo-modules 0.27.0` sin distorsionar `crypto.rs` y sin encubrir el ciclo real `sdk <-> executor`). Tests `storage::engine` **467/467**, `clippy -D warnings` 0. Review P2-01 adversarial: **`APPROVE`**.
+- **Commit:** ae05b6095 (local, sin push)

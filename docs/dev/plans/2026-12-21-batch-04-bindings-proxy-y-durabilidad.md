@@ -1,14 +1,14 @@
 ---
 title: "Plan de ejecución: Batch 4/6 — bindings, proxy y durabilidad"
 kind: plan
-status: active
+status: completed
 description: "Cuarto lote (18 tareas) del plan-batch: paridad de bindings (FIND-1136/37/38/39/40/41/42/43), vanta-proxy (FIND-1144/45/46), CI/bench (FIND-1147/48), docs (FIND-1149), Fjall/durabilidad (FIND-1150/52), sync_ext (FIND-1151) y god files (FIND-1153). Paso 0 verificado por subagente read-only por tarea."
 ---
 
 # Plan de Ejecución: Batch 4/6 — bindings, proxy y durabilidad
 
 > **Inicio:** 2026-12-21
-> **Estado:** ⏳ EN PROGRESO
+> **Estado:** ✅ COMPLETED (18/18 — 2026-12-26)
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
 > **Regla del lote:** `todas se ejecutan` (sobre las seleccionadas) — **Fuente del lote:** `usuario`
 > **Exclusiones del usuario (2026-12-21):** «excluir las bloqueadas y las que no sean de codigo» → fuera del batch: `NOT-06`, `MKT-19`, `FIND-334`, `FIND-654`, `OLD-01`, `FIND-272`, `FIND-333`.
@@ -25,7 +25,7 @@ description: "Cuarto lote (18 tareas) del plan-batch: paridad de bindings (FIND-
 | ❌ SKIP | 0 |
 | 🔴 BLOQUEADO | 0 |
 
-Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
+Status: ⬇️ downhill = 0 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
 
 > **Premisas re-definidas por el Paso 0:** `FIND-1137` (ADR-0068 ya rechazó paquetes por plataforma; el defecto real es win32-arm64 sin binario), `FIND-1139` (12 fallos, no 2, y 10 vienen de un `.pyd` stale), `FIND-1141` (la skill ya está validada por el gate; las copias stale son `config.rs` y `test-mcp.py`), `FIND-1148` (el guard citado no cierra ningún candado hoy), `FIND-1149` (budget 0 ya es el default: 38 ficheros / 39 defectos), `FIND-1153` (StorageEngine tiene 21 campos, no 29; el gate acyclic NO está verde).
 
@@ -47,12 +47,12 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 | FIND-1145 | 1 | `vanta-proxy/src/cache.rs`, `vanta-proxy/src/server.rs` | — | `cargo nextest run --profile audit -p vanta-proxy --test prx09_cache` | `docs/dev/tasks/complete/FIND-1145.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1147 | 1 | `.github/workflows/nightly.yml`, `scripts/bench_regression.py` | FIND-1115 (Plan 1) | `python scripts/bench_regression.py compare <report> --fail-on-regression` (sintético, exit 1 esperado) + `actionlint .github/workflows/nightly.yml` | `docs/dev/tasks/complete/FIND-1147.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
 | FIND-1150 | 1 | `src/backends/fjall_backend.rs` | FIND-1123 (Plan 3) | `cargo nextest run --profile audit -p vantadb --lib -E 'test(backends::fjall)'` + `--features failpoints` | `docs/dev/tasks/complete/FIND-1150.md` | 2d | 🟡 | 🟠 Media | 🟥 | ✅ COMPLETED |
-| FIND-1143 | 2 | `vantadb-mcp/src/handlers/tools.rs`, `vantadb-mcp/tests/mcp_tests.rs` | FIND-1142 | `cargo nextest run --profile audit -p vantadb-mcp -E 'test(test_mcp_tool_annotations_coverage)'` + test brain-profile nuevo | `docs/dev/tasks/FIND-1143.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |
-| FIND-1146 | 2 | `vanta-proxy/src/rate_limit.rs`, `vanta-proxy/src/server.rs` | FIND-1145 | `cargo nextest run --profile audit -p vanta-proxy` (focalizado `rate_limit` + `--test prx01_wiring`) | `docs/dev/tasks/FIND-1146.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1148 | 2 | `.github/workflows/ci-gate.yml`, `dev-tools/check-harness-contract.mjs` | FIND-1147 | `node dev-tools/check-harness-contract.mjs --root .` + `--self-test` + `actionlint .github/workflows/ci-gate.yml` | `docs/dev/tasks/FIND-1148.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-1151 | 2 | `src/sync_ext.rs` | — | `cargo nextest run --profile audit -p vantadb -E 'test(recovers_from_poison)'` + `cargo clippy -p vantadb --lib --tests -- -D warnings` + `cargo check -p vantadb --features prometheus` | `docs/dev/tasks/FIND-1151.md` | 1d | 🟢 | 🟠 Media | 🟩 | ⬜ PENDING |
-| FIND-1152 | 2 | `src/backends/fjall_backend.rs`, `src/backend.rs`, `src/physical_plan/scan.rs` | FIND-1150 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(backends::fjall) or test(physical_plan::scan)'` | `docs/dev/tasks/FIND-1152.md` | 3d | 🟠 | 🟠 Media | 🟥 | ⬜ PENDING |
-| FIND-1153 | 2 | `src/storage/engine/mod.rs` (+ sub-structs del engine) | FIND-1124 (Plan 3) | `cargo modules dependencies -p vantadb --lib --acyclic` + `cargo nextest run --profile audit -p vantadb -E 'test(storage::engine)'` | `docs/dev/tasks/FIND-1153.md` | 4d | 🟠 | 🟠 Media | 🟥 | ⬜ PENDING |
+| FIND-1143 | 2 | `vantadb-mcp/src/handlers/tools.rs`, `vantadb-mcp/tests/mcp_tests.rs` | FIND-1142 | `cargo nextest run --profile audit -p vantadb-mcp -E 'test(test_mcp_tool_annotations_coverage)'` + test brain-profile nuevo | `docs/dev/tasks/complete/FIND-1143.md` | 1d | 🟡 | 🟠 Media | 🟩 | ✅ COMPLETED |
+| FIND-1146 | 2 | `vanta-proxy/src/rate_limit.rs`, `vanta-proxy/src/server.rs` | FIND-1145 | `cargo nextest run --profile audit -p vanta-proxy` (focalizado `rate_limit` + `--test prx01_wiring`) | `docs/dev/tasks/complete/FIND-1146.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| FIND-1148 | 2 | `.github/workflows/ci-gate.yml`, `dev-tools/check-harness-contract.mjs` | FIND-1147 | `node dev-tools/check-harness-contract.mjs --root .` + `--self-test` + `actionlint .github/workflows/ci-gate.yml` | `docs/dev/tasks/complete/FIND-1148.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ COMPLETED |
+| FIND-1151 | 2 | `src/sync_ext.rs` | — | `cargo nextest run --profile audit -p vantadb -E 'test(recovers_from_poison)'` + `cargo clippy -p vantadb --lib --tests -- -D warnings` + `cargo check -p vantadb --features prometheus` | `docs/dev/tasks/complete/FIND-1151.md` | 1d | 🟢 | 🟠 Media | 🟩 | ✅ COMPLETED |
+| FIND-1152 | 2 | `src/backends/fjall_backend.rs`, `src/backend.rs`, `src/physical_plan/scan.rs` | FIND-1150 | `cargo nextest run --profile audit -p vantadb --lib -E 'test(backends::fjall) or test(physical_plan::scan)'` | `docs/dev/tasks/complete/FIND-1152.md` | 3d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED |
+| FIND-1153 | 2 | `src/storage/engine/mod.rs` (+ sub-structs del engine) | FIND-1124 (Plan 3) | `cargo modules dependencies -p vantadb --lib --acyclic` + `cargo nextest run --profile audit -p vantadb -E 'test(storage::engine)'` | `docs/dev/tasks/complete/FIND-1153.md` | 4d | 🟠 | 🟠 Media | 🟥 | ✅ COMPLETED |
 
 ### Task 1: FIND-1136 — Paridad de superficie Python/WASM vs Node
 
@@ -422,3 +422,11 @@ Status: ⬇️ downhill = 18 steps pendientes · ⬆️ uphill = 0 incógnitas a
 - **Plan 4/6** de la serie `2026-12-21-batch-0N-*`.
 - **Review 5/5: OK** (2026-12-25) — Wave 0 completa (6/18 ✅): `FIND-1136` (`6931191ab`), `FIND-1137` (`281527f5d`), `FIND-1141` (`9160b6973`), `FIND-1149` (`d0df857ae`), `FIND-1138` (`62602f587`), `FIND-1144` (`7594b7c63`). Estados consistentes, sin duplicados en progreso. Carriles Rust bajados a 1 por espacio libre en `C:` (~7.18 GiB).
 - **Review 10/10: OK** (2026-12-26) — Wave 1 completa (12/18 ✅): `FIND-1147` (`ecd4a4d32`), `FIND-1139` (`1e9c9fe30`), `FIND-1142` (`acce88477`), `FIND-1145` (`9a0ff7e3c`), `FIND-1140` (`66d673086`), `FIND-1150` (`fa6dc38de`). `target-cleanup.ps1 -AutoSafe` liberó 18.98 GB (`23.42 GB` libres en `C:`).
+- **Review 15/15: OK** (2026-12-26) — Wave 2 completa (18/18 ✅): `FIND-1148` (`a7e87f0ad`), `FIND-1143` (`1fe995f74`), `FIND-1146` (`8b56c8415`), `FIND-1151` (`0db801616`), `FIND-1152` (`bae8af127`), `FIND-1153` (`ae05b6095`).
+
+## Retrospectiva de cierre (Batch 4/6)
+
+- **Start (mantener):** ejecutar `dev-tools/target-cleanup.ps1 -AutoSafe` como gate automático antes de waves Rust con `--features` distintos; hacer P2-01 adversarial en tareas de almacenamiento/seguridad/paginación (cazó bugs reales High en `FIND-1150` y `FIND-1152` y Medium en `FIND-1137`/`FIND-1141`).
+- **Stop (eliminar):** correr `actionlint` con shellcheck embebido en hooks locales Windows (se cuelga >60s; usar `actionlint -shellcheck=""` local + CI Linux) y paralelizar >1 carril Rust cuando el espacio libre en `C:` cae por debajo de 10 GB.
+- **Continue (seguir igual):** commits aislados por tarea con `dev-tools/git-commit-isolated.ps1` + verificación de contenido (`-ExpectPresent`/`-ExpectAbsent`), 1 commit de cierre por wave para `Backlog.md`/`avance/` y reutilizar `.pyd` recién compilado entre tareas hermanas (`FIND-1138` → `FIND-1139`).
+- **Acción medible:** mantener **0** regresiones de disco (`< 4 GB`) y **0** commits fallidos por `.git/index.lock` / reversión de WIP ajeno en Batch 5/6 (baseline Batch 4: 0 colisiones de índice, 0 reversiones, 1 limpieza AutoSafe de 18.98 GB, 18/18 aprobadas en P2-01, 4 de 18 en 2ª vuelta tras hallazgos reales).

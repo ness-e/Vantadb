@@ -78,3 +78,9 @@ tags: [vantadb, avance, vanta-proxy, proxy, gateway, knowledge, wiki, rate-limit
 - **Objetivo:** incluir identidad autenticada (`user_id` sin credenciales crudas), `space_id` y upstream en `cache::Key`, `lookup`, `lookup_similar` (embed + léxico) y `store`.
 - **Resultado:** ✅ `CacheScope<'a>` + deduplicación de `authenticate(headers)` en `process_inner` + 5 unit tests y 3 tests integración (`prx09_cache` 9/9, lib `cache` 24/24, `clippy -D warnings` 0). P2-01 `APPROVE`.
 - **Commit:** 9a0ff7e3c (local, sin push)
+
+### FIND-1146: rate-limit por identidad autenticada y sin fail-open por `429`
+- **Fecha:** 2026-12-26
+- **Objetivo:** aislar buckets de `RateLimiter` por `user_id` autenticado y evitar que `429` del upstream degrade el limiter a allow-all (manteniendo fail-open solo para `5xx`).
+- **Resultado:** ✅ `BucketKey { user_id, space_id, model }` + `status == 429` neutral en `UpstreamHealth::observe`; 4 unit tests + 2 E2E nuevos (`rate_limit` 17/17, `prx01_wiring` 7/7, `clippy -D warnings` 0). P2-01 `APPROVE`.
+- **Commit:** 8b56c8415 (local, sin push)

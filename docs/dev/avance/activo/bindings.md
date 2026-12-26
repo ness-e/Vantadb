@@ -3903,3 +3903,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** impedir que `vanta_scene`, `vanta_dream`, `vanta_graph` y `vanta_dispatch` escalen `config.profile = Full` al re-despachar, preservando el default `strict_profile: false`.
 - **Resultado:** ✅ los 4 re-despachos pasan `config` sin mutar `profile`; 2 tests unitarios `find1142_*` verdes (`nextest` 5/5, `clippy -D warnings` 0). P2-01 `APPROVE`.
 - **Commit:** acce88477 (local, sin push)
+
+### FIND-1143: `vanta_dispatch` con `destructiveHint: true` y conteos alineados
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir `annotations.destructiveHint` de `vanta_dispatch`, alinear conteos entre `tools.rs` y `MCP.md`, y cubrir el perfil `Brain` en `mcp_tests.rs`.
+- **Resultado:** ✅ `vanta_dispatch` → `destructiveHint: true` (`tools.rs:1319`), conteo alineado a `18 = 14 full + 4 brain-exclusive` (`tools.rs:31`, `MCP.md:296`), test `test_mcp_tool_annotations_coverage_brain_vanta_dispatch` (`nextest` 2/2, `check_mcp_parity` OK, `clippy -D warnings` 0). P2-01 `APPROVE`.
+- **Commit:** 1fe995f74 (local, sin push)

@@ -2018,3 +2018,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** eliminar `continue-on-error: true` de `Compare against baseline` para que `--fail-on-regression` falle realmente en schedule/dispatch sin mover el bench de 240 min a PR (`FIND-317`).
 - **Resultado:** ✅ `--baseline metricas/benchmarks/baseline/criterion_baseline.json` + cold-start `::notice::` + exit 3 en reporte faltante (`scripts/bench_regression.py`); 7/7 pruebas sintéticas y `actionlint nightly.yml` exit 0. P2-01 `APPROVE`.
 - **Commit:** ecd4a4d32 (local, sin push)
+
+### FIND-1148: skips por actor-guard y conclusiones desconocidas en required checks
+- **Fecha:** 2026-12-26
+- **Objetivo:** impedir que actor-guards o conclusiones desconocidas satisfagan un required check preservando EST-03 para `success|skipped|neutral` y `<missing>`.
+- **Resultado:** ✅ quitado `github.actor != 'dependabot[bot]' &&` de `ci-fleet.yml` (`parity`); `ci-gate.yml` separa `<missing>`, falla `startup_failure|stale` y hace `*)` fail-closed; `check-harness-contract.mjs` extiende `required-actor-guard` y añade `ci-gate-verdict` (`140/140` self-test, matriz bash `13/13`, `actionlint -shellcheck=""` exit 0). P2-01 `APPROVE`.
+- **Commit:** a7e87f0ad (local, sin push)
