@@ -1,5 +1,6 @@
 ---
 source: tests/query_result_basic.rs
+assertion_line: 113
 expression: hit
 ---
 MemorySearchHit {
@@ -33,6 +34,7 @@ MemorySearchHit {
         quarantine_reason: None,
         quarantined_by: None,
         quarantine_review_due_ms: None,
+        property_sources: {},
     },
     score: 0.95,
     explanation: None,

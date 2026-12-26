@@ -45,6 +45,8 @@ pub const FIELD_QUARANTINE_REASON: &str = "__vanta_quarantine_reason";
 pub const FIELD_QUARANTINED_BY: &str = "__vanta_quarantined_by";
 /// v2 (ADR-046 §D5): quarantine review deadline signal.
 pub const FIELD_QUARANTINE_REVIEW_DUE_MS: &str = "__vanta_quarantine_review_due_ms";
+/// v2 (MEMG-22): JSON-encoded map of field-level provenance (`field -> source`).
+pub const FIELD_PROPERTY_SOURCES: &str = "__vanta_property_sources";
 /// Internal `ext_metadata` key storing the sparse vector on a memory record
 /// node as interleaved `ListFloat` pairs (ADR-019). Kept out of the
 /// bincode-graph so old databases read missing keys as `None`.
@@ -241,6 +243,70 @@ pub(crate) fn validate_metadata(metadata: &MemoryMetadata) -> Result<()> {
     Ok(())
 }
 
+/// Hard caps for `property_sources` (MEMG-22 adversarial hardening).
+const MAX_PROPERTY_SOURCES_ENTRIES: usize = 256;
+const MAX_PROPERTY_SOURCE_KEY_BYTES: usize = 256;
+const MAX_PROPERTY_SOURCE_VALUE_BYTES: usize = 1024;
+
+/// Validate field-level provenance entries (`property_sources`, MEMG-22).
+/// Rejects unbounded maps, empty or oversized keys/values, and embedded NUL
+/// bytes using the same `Error::Validation` variant as [`validate_metadata`].
+pub(crate) fn validate_property_sources(
+    map: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    if map.len() > MAX_PROPERTY_SOURCES_ENTRIES {
+        return Err(Error::Validation {
+            field: "property_sources".into(),
+            reason: format!(
+                "property_sources has {} entries; maximum is {MAX_PROPERTY_SOURCES_ENTRIES}",
+                map.len()
+            ),
+        });
+    }
+    for (key, value) in map {
+        if key.is_empty() {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: "property_sources key must not be empty".into(),
+            });
+        }
+        if key.len() > MAX_PROPERTY_SOURCE_KEY_BYTES {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: format!(
+                    "property_sources key '{}' exceeds {MAX_PROPERTY_SOURCE_KEY_BYTES} bytes",
+                    key.chars().take(32).collect::<String>()
+                ),
+            });
+        }
+        if key.as_bytes().contains(&0) {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: "property_sources key must not contain NUL bytes".into(),
+            });
+        }
+        if value.len() > MAX_PROPERTY_SOURCE_VALUE_BYTES {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: format!(
+                    "property_sources value for key '{}' exceeds {MAX_PROPERTY_SOURCE_VALUE_BYTES} bytes",
+                    key
+                ),
+            });
+        }
+        if value.as_bytes().contains(&0) {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: format!(
+                    "property_sources value for key '{}' must not contain NUL bytes",
+                    key
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate a **filter** metadata map (FIND-180).
 ///
 /// Same checks as [`validate_metadata`], plus: `$`-prefixed keys are reserved
@@ -433,6 +499,35 @@ pub(crate) fn get_string_list_field(fields: &Fields, key: &str) -> Option<Vec<St
     }
 }
 
+fn get_property_sources_field(
+    fields: &Fields,
+    key: &str,
+    node_id: u128,
+) -> std::collections::BTreeMap<String, String> {
+    match fields.get(key) {
+        None => std::collections::BTreeMap::new(),
+        Some(Value::String(json)) => match serde_json::from_str(json) {
+            Ok(map) => map,
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %node_id,
+                    error = %err,
+                    "corrupt property_sources payload ignored during read"
+                );
+                std::collections::BTreeMap::new()
+            }
+        },
+        Some(other) => {
+            tracing::warn!(
+                node_id = %node_id,
+                value_type = ?other,
+                "corrupt property_sources payload (expected string) ignored during read"
+            );
+            std::collections::BTreeMap::new()
+        }
+    }
+}
+
 /// Encode a `SparseVector` into the persisted `ListFloat` field format:
 /// interleaved `[dim_0, val_0, dim_1, val_1, ...]` (ADR-019). Both `u32` dims
 /// and `f32` weights are exactly representable in `f64`, so the round-trip is
@@ -547,6 +642,7 @@ pub(crate) const RESERVED_FIELDS: &[&str] = &[
     FIELD_QUARANTINE_REASON,
     FIELD_QUARANTINED_BY,
     FIELD_QUARANTINE_REVIEW_DUE_MS,
+    FIELD_PROPERTY_SOURCES,
     SPARSE_VECTOR_EXT_KEY,
     FIELD_EMBED_STATUS,
 ];
@@ -618,6 +714,7 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
     let quarantine_reason = get_string_field(&fields, FIELD_QUARANTINE_REASON);
     let quarantined_by = get_string_field(&fields, FIELD_QUARANTINED_BY);
     let quarantine_review_due_ms = get_u64_field(&fields, FIELD_QUARANTINE_REVIEW_DUE_MS);
+    let property_sources = get_property_sources_field(&fields, FIELD_PROPERTY_SOURCES, node.id);
 
     let reserved_started = crate::storage::engine::probe::start(probe_on);
     for reserved in RESERVED_FIELDS {
@@ -679,6 +776,7 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
         quarantine_reason,
         quarantined_by,
         quarantine_review_due_ms,
+        property_sources,
     })
 }
 
@@ -692,6 +790,7 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
     let metadata = std::mem::take(&mut record.metadata);
     let vector = record.vector.take();
     let sparse_vector = std::mem::take(&mut record.sparse_vector);
+    let property_sources = std::mem::take(&mut record.property_sources);
 
     let mut node = UnifiedNode::new(record.node_id);
     node.set_field(FIELD_NAMESPACE, FieldValue::String(namespace.clone()));
@@ -766,6 +865,20 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
             FieldValue::Int(review_due as i64),
         );
     }
+    if !property_sources.is_empty() {
+        match serde_json::to_string(&property_sources) {
+            Ok(json) => {
+                node.set_field(FIELD_PROPERTY_SOURCES, FieldValue::String(json));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %record.node_id,
+                    error = %err,
+                    "failed to serialize property_sources map"
+                );
+            }
+        }
+    }
 
     // Populate Bloom-like FilterBitset for multi-tenant and equality filtering
     node.bitset.set_bit(metadata_hash_bit("__ns__", &namespace));
@@ -796,6 +909,7 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
     record.metadata = metadata;
     record.vector = vector;
     record.sparse_vector = sparse_vector;
+    record.property_sources = property_sources;
 
     (node, record)
 }
@@ -826,6 +940,7 @@ pub fn export_line_from_record(record: MemoryRecord) -> MemoryExportLine {
         quarantine_reason: record.quarantine_reason,
         quarantined_by: record.quarantined_by,
         quarantine_review_due_ms: record.quarantine_review_due_ms,
+        property_sources: record.property_sources,
     }
 }
 
@@ -930,6 +1045,12 @@ pub fn record_from_export_line(line: MemoryExportLine) -> Result<MemoryRecord> {
             line.quarantine_review_due_ms,
         )
     };
+    let property_sources = if is_v1 {
+        std::collections::BTreeMap::new()
+    } else {
+        line.property_sources
+    };
+    validate_property_sources(&property_sources)?;
 
     validate_confidence_fields(confidence_class, &derived_from, confidence)?;
     if let Some(invalid_at) = invalid_at_ms {
@@ -973,6 +1094,7 @@ pub fn record_from_export_line(line: MemoryExportLine) -> Result<MemoryRecord> {
         quarantine_reason,
         quarantined_by,
         quarantine_review_due_ms,
+        property_sources,
     })
 }
 
@@ -1983,6 +2105,7 @@ mod tests {
             quarantine_reason: Some("unreviewed_import".into()),
             quarantined_by: Some("system:test".into()),
             quarantine_review_due_ms: Some(9999),
+            property_sources: std::collections::BTreeMap::new(),
         };
         let record = record_from_export_line(line).expect("v2 line imports");
         assert_eq!(record.valid_at_ms, 1200);
@@ -2091,6 +2214,7 @@ mod tests {
             quarantine_reason: Some("explicit_write".into()),
             quarantined_by: Some("system:dream_promote".into()),
             quarantine_review_due_ms: Some(9999),
+            property_sources: std::collections::BTreeMap::new(),
         };
         let (node, _) = memory_record_to_node_owned(record.clone());
         assert_eq!(

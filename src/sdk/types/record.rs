@@ -520,6 +520,12 @@ pub struct MemoryRecord {
     /// Review-deadline signal (never auto-promotes; ADR-046 §D5d).
     #[serde(default)]
     pub quarantine_review_due_ms: Option<u64>,
+    /// Multi-source field-level provenance mapping (`field_name -> source_id`,
+    /// MEMG-22). Preserved across storage round-trips, JSONL v2 export/import,
+    /// and deterministic LWW merges (`merge_record` unions keys without
+    /// altering the `payload + metadata` conflict fingerprint).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub property_sources: BTreeMap<String, String>,
 }
 
 impl Default for MemoryRecord {
@@ -552,6 +558,7 @@ impl Default for MemoryRecord {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: BTreeMap::new(),
         }
     }
 }
@@ -634,6 +641,28 @@ impl MemoryRecord {
             Value::String(s) => Some(s.as_str()),
             _ => None,
         })
+    }
+
+    /// Record the provenance source for a specific field (MEMG-22).
+    /// Overwrites any previous source recorded for `field`.
+    pub fn track_property_source(&mut self, field: impl Into<String>, source: impl Into<String>) {
+        self.property_sources.insert(field.into(), source.into());
+    }
+
+    /// Builder-style helper that records the provenance source for a specific
+    /// field and returns `self` (MEMG-22).
+    pub fn with_property_source(
+        mut self,
+        field: impl Into<String>,
+        source: impl Into<String>,
+    ) -> Self {
+        self.track_property_source(field, source);
+        self
+    }
+
+    /// Returns the recorded provenance source for `field`, if any (MEMG-22).
+    pub fn property_source(&self, field: &str) -> Option<&str> {
+        self.property_sources.get(field).map(String::as_str)
     }
 }
 
@@ -887,6 +916,11 @@ pub struct MemoryExportLine {
     /// Review-deadline signal (v2).
     #[serde(default)]
     pub quarantine_review_due_ms: Option<u64>,
+    /// Multi-source field-level provenance mapping (`field_name -> source_id`,
+    /// MEMG-22). Absent in v1 lines ⇒ empty map; omitted on serialization when
+    /// empty so existing v2 exports remain byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub property_sources: BTreeMap<String, String>,
 }
 
 impl Default for MemoryExportLine {
@@ -917,6 +951,7 @@ impl Default for MemoryExportLine {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: BTreeMap::new(),
         }
     }
 }

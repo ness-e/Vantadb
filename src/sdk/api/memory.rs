@@ -13,9 +13,9 @@ use super::super::builder::Embedded;
 use super::super::serialization::{
     memory_node_id, memory_record_from_node_include_expired, memory_record_to_node_owned, now_ms,
     record_from_node, validate_confidence_fields, validate_filter_metadata, validate_key,
-    validate_metadata, validate_namespace, validate_vector_dimension, FIELD_CONFIDENCE_CLASS,
-    FIELD_CREATED_AT_MS, FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE, FIELD_PAYLOAD,
-    FIELD_QUARANTINED_AT_MS, FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON,
+    validate_metadata, validate_namespace, validate_property_sources, validate_vector_dimension,
+    FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS, FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE,
+    FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS, FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON,
     FIELD_QUARANTINE_REVIEW_DUE_MS, FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION,
     SPARSE_VECTOR_EXT_KEY,
 };
@@ -1827,6 +1827,7 @@ impl Embedded {
             quarantine_reason: quarantine.reason,
             quarantined_by: quarantine.by,
             quarantine_review_due_ms: quarantine.review_due_ms,
+            property_sources: BTreeMap::new(),
         };
         let (mut node, record) = memory_record_to_node_owned(record);
 
@@ -2379,6 +2380,7 @@ impl Embedded {
                 quarantine_reason: quarantine.reason,
                 quarantined_by: quarantine.by,
                 quarantine_review_due_ms: quarantine.review_due_ms,
+                property_sources: BTreeMap::new(),
             };
             let (mut node, record) = memory_record_to_node_owned(record);
             // MEMG-03: a rewrite must not wipe node-resident graph state
@@ -3166,6 +3168,7 @@ impl Embedded {
         validate_namespace(&record.namespace)?;
         validate_key(&record.key)?;
         validate_metadata(&record.metadata)?;
+        validate_property_sources(&record.property_sources)?;
         validate_input_vectors_finiteness(
             record.vector.as_deref(),
             record.sparse_vector.as_ref(),
@@ -3366,6 +3369,7 @@ impl Embedded {
         validate_namespace(&record.namespace)?;
         validate_key(&record.key)?;
         validate_metadata(&record.metadata)?;
+        validate_property_sources(&record.property_sources)?;
         validate_input_vectors_finiteness(
             record.vector.as_deref(),
             record.sparse_vector.as_ref(),
@@ -3413,6 +3417,11 @@ impl Embedded {
             .resolve_existing_for_write(&engine, &record.namespace, &record.key)?
             .0;
 
+        // Strict no-write contract (`src/sdk/merge.rs`): `AlreadyCurrent` and
+        // `StaleRejected` MUST NOT mutate the stored record — including its
+        // `property_sources` — preventing provenance spoofing by stale writers
+        // and avoiding spurious WAL/quota/HNSW writes. Multi-source union runs
+        // strictly in `MergeDecision::Store`.
         match resolve_merge(existing.as_ref(), &record)? {
             MergeDecision::Unchanged => Ok(MergeResult {
                 outcome: MergeOutcome::AlreadyCurrent,
@@ -3436,6 +3445,12 @@ impl Embedded {
                     // version counter advances past the record it replaces.
                     record.created_at_ms = prev.created_at_ms;
                     record.version = prev.version.saturating_add(1).max(record.version);
+                    // MEMG-22: union field-level provenance strictly on `Store`
+                    // so the winning writer prevails on conflicting keys while
+                    // inheriting non-conflicting lineage from `prev`.
+                    let mut merged_sources = prev.property_sources.clone();
+                    merged_sources.extend(record.property_sources);
+                    record.property_sources = merged_sources;
                 }
                 // Deterministic identity is derived, not trusted from the
                 // transport (unlike the raw import path, which validates it).

@@ -7357,6 +7357,7 @@ pub vantadb::sdk::MemoryExportLine::last_validated_at_ms: core::option::Option<u
 pub vantadb::sdk::MemoryExportLine::metadata: vantadb::MemoryMetadata
 pub vantadb::sdk::MemoryExportLine::namespace: alloc::string::String
 pub vantadb::sdk::MemoryExportLine::payload: alloc::string::String
+pub vantadb::sdk::MemoryExportLine::property_sources: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub vantadb::sdk::MemoryExportLine::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::sdk::MemoryExportLine::quarantine_review_due_ms: core::option::Option<u64>
 pub vantadb::sdk::MemoryExportLine::quarantined_at_ms: core::option::Option<u64>
@@ -7516,6 +7517,7 @@ pub vantadb::sdk::MemoryRecord::metadata: vantadb::MemoryMetadata
 pub vantadb::sdk::MemoryRecord::namespace: alloc::string::String
 pub vantadb::sdk::MemoryRecord::node_id: u128
 pub vantadb::sdk::MemoryRecord::payload: alloc::string::String
+pub vantadb::sdk::MemoryRecord::property_sources: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub vantadb::sdk::MemoryRecord::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::sdk::MemoryRecord::quarantine_review_due_ms: core::option::Option<u64>
 pub vantadb::sdk::MemoryRecord::quarantined_at_ms: core::option::Option<u64>
@@ -7534,8 +7536,11 @@ pub fn vantadb::MemoryRecord::is_ai_generated(&self) -> bool
 pub fn vantadb::MemoryRecord::is_valid_at(&self, u64) -> bool
 pub fn vantadb::MemoryRecord::origin(&self) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::prompt_hash(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::property_source(&self, &str) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::synthesizer_model(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::track_property_source(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
 pub fn vantadb::MemoryRecord::validity_overlaps(&self, u64, u64) -> bool
+pub fn vantadb::MemoryRecord::with_property_source(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for vantadb::MemoryRecord
 pub fn vantadb::MemoryRecord::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::MemoryRecord
@@ -11630,6 +11635,7 @@ pub vantadb::MemoryRecord::metadata: vantadb::MemoryMetadata
 pub vantadb::MemoryRecord::namespace: alloc::string::String
 pub vantadb::MemoryRecord::node_id: u128
 pub vantadb::MemoryRecord::payload: alloc::string::String
+pub vantadb::MemoryRecord::property_sources: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub vantadb::MemoryRecord::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::MemoryRecord::quarantine_review_due_ms: core::option::Option<u64>
 pub vantadb::MemoryRecord::quarantined_at_ms: core::option::Option<u64>
@@ -11648,8 +11654,11 @@ pub fn vantadb::MemoryRecord::is_ai_generated(&self) -> bool
 pub fn vantadb::MemoryRecord::is_valid_at(&self, u64) -> bool
 pub fn vantadb::MemoryRecord::origin(&self) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::prompt_hash(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::property_source(&self, &str) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::synthesizer_model(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::track_property_source(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
 pub fn vantadb::MemoryRecord::validity_overlaps(&self, u64, u64) -> bool
+pub fn vantadb::MemoryRecord::with_property_source(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for vantadb::MemoryRecord
 pub fn vantadb::MemoryRecord::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::MemoryRecord

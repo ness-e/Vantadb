@@ -1,5 +1,6 @@
 ---
 source: tests/query_result_basic.rs
+assertion_line: 173
 expression: page
 ---
 MemoryListPage {
@@ -28,6 +29,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "ns1",
@@ -53,6 +55,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
     ],
     next_cursor: Some(

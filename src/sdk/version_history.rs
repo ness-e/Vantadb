@@ -228,6 +228,12 @@ impl From<SnapshotRecord> for MemoryRecord {
             quarantine_reason: s.quarantine_reason,
             quarantined_by: s.quarantined_by,
             quarantine_review_due_ms: s.quarantine_review_due_ms,
+            // `SnapshotRecord` V2 postcard layout is frozen (postcard decodes
+            // structs as fixed-length tuples; adding a field would break reads
+            // of existing on-disk V2 snapshots). `property_sources` survives on
+            // the live record across `supersede`, not in historical snapshots
+            // until a future versioned snapshot format.
+            property_sources: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -260,6 +266,7 @@ impl From<SnapshotRecordV1> for MemoryRecord {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -654,6 +661,7 @@ mod tests {
             quarantine_reason: Some("unreviewed_import".into()),
             quarantined_by: Some("system:test".into()),
             quarantine_review_due_ms: Some(1_700_000_000_003),
+            property_sources: BTreeMap::new(),
         };
         let bytes = encode_snapshot(&rec).expect("serialize");
         let back = decode_snapshot(&bytes).expect("deserialize");

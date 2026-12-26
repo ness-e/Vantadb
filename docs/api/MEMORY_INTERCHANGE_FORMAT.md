@@ -40,6 +40,7 @@ backfill defaults below) and rejects anything newer with
 | `last_validated_at_ms` | u64? | Last successful re-validation. |
 | `derived_from` | `[string]` | Parent **keys** (same namespace). Non-empty iff `Derived`. |
 | `quarantined_at_ms`, `quarantine_reason`, `quarantined_by`, `quarantine_review_due_ms` | ? | Quarantine state (MGR-13); import with `quarantine: true` marks records that arrive without state. |
+| `property_sources` | `{string → string}` | Optional field-level provenance map (`field_name → source_id`, MEMG-22). Persisted in node storage under the reserved `__vanta_property_sources` JSON-string field only when non-empty. Backward-compatible (`#[serde(default)]`; omitted on serialization when empty so existing v2 exports stay byte-identical). Absent in v1 lines ⇒ empty map. |
 
 ## Semantics
 
@@ -52,7 +53,7 @@ backfill defaults below) and rejects anything newer with
 - v1 normalization on import: `valid_at = created_at`,
   `invalid_at = superseded_at` when superseded, `confidence_class = Asserted`,
   `confidence = 1.0`, `last_validated = None`, `derived_from = []`, no
-  quarantine. Export always writes v2.
+  quarantine, `property_sources = {}`. Export always writes v2.
 - `valid_at > invalid_at` is rejected. The transport deliberately tolerates
   `invalid_at != superseded_at` (the future retroactive setter may diverge
   them) and preserves both verbatim.
