@@ -12,7 +12,7 @@ description: "Canonical index of the VantaDB documentation corpus."
      Grouped by kind, then by status, then by title.
      Source of truth: the frontmatter of the files listed below. -->
 
-1393 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
+1392 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
 
 ## Top level (3)
 
@@ -89,7 +89,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | ------------------------------- | ----- | -------------- |
 | [business](./business/index.md) | index | Section index. |
 
-## Internal / contributor (1251)
+## Internal / contributor (1250)
 
 ### Architecture decision records — 73
 
@@ -275,13 +275,12 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [weaviate/weaviate - dossier de extracción](./dev/extraccion/weaviate/README.md)                                   | index | Seis fichas del informe Weaviate (recibo por ítem, leases de recursos, capabilities de búsqueda, matriz índice/compresión, publicación revisionada y diagnóstico de recuperación) como filas del esquema canónico de 10 columnas                                                                                                                                                                         |
 | [Reviews archivados (2026-08-26) — migrados a Notion](./dev/reviews/README.md)                                     | index | Los 45 reports archivados se conservan en Notion (página "Reviews 2026"), con el análisis de vigencia de cada uno _(archived)_                                                                                                                                                                                                                                                                           |
 
-### Plans — 14
+### Plans — 13
 
 | Document                                                                                                                        | Kind | Summary                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [BND-08 — Checklist de publicación `vantadb-node` (para el humano)](./dev/plans/artifacts/bnd-08-publish-checklist.md)          | plan | Nota local vs CI: el tarball local incluye UN solo .node (win32-x64-msvc, el build de                                                                                                                                                                                                                                                                                 |
 | [Baseline EGO v1: huecos declarados y matriz Ego↔VantaDB](./dev/plans/2026-12-22-baseline-ego.md)                               | plan | Baseline EGO v1: matriz Ego↔VantaDB por fases A–G con filas reales del Backlog, huecos declarados re-medidos y contrato fijado en develop (0.10.0), no en el 0.8.0 publicado.                                                                                                                                                                                         |
-| [Plan de ejecución: Batch 4/6 — bindings, proxy y durabilidad](./dev/plans/2026-12-21-batch-04-bindings-proxy-y-durabilidad.md) | plan | Cuarto lote (18 tareas) del plan-batch: paridad de bindings (FIND-1136/37/38/39/40/41/42/43), vanta-proxy (FIND-1144/45/46), CI/bench (FIND-1147/48), docs (FIND-1149), Fjall/durabilidad (FIND-1150/52), sync_ext (FIND-1151) y god files (FIND-1153). Paso 0 verificado por subagente read-only por tarea. _(completed)_                                            |
 | [Plan de ejecución: Batch 5/6 — seguridad, docs y performance](./dev/plans/2026-12-21-batch-05-seguridad-docs-y-performance.md) | plan | Quinto lote (18 tareas): durabilidad (FIND-1154), HNSW (FIND-1155), docs/IQL (FIND-1156/57/58/59), bindings TS/Py (FIND-1160/61), MSRV (FIND-1162), WASM (FIND-1163), MCP (FIND-1164), proxy (FIND-1165), vanta-memory (FIND-1166), benches (FIND-1167), métricas (FIND-1168), CI (FIND-1169), adaptadores/providers (FIND-1170/71). Paso 0 verificado por subagente. |
 | [Plan de ejecución: Batch 6/6 — residuales, repo y harness](./dev/plans/2026-12-21-batch-06-residuales-y-docs.md)               | plan | Sexto y último lote (14 tareas) del plan-batch: repo/docs (FIND-1172/73), evals (FIND-207, MEMG-23), secretos (FIND-1065), harness H3-03/04/06/07, memoria MEMG-22, benchmarks FIND-314, MGR-15/18/20. Paso 0 verificado por subagente read-only por tarea.                                                                                                           |
 | [Plan de ejecución: estabilización CI/CD y deuda del harness](./dev/plans/2026-12-03-estabilizacion-ci.md)                      | plan | Las cinco tareas que quedaron abiertas tras la auditoría CI/CD del 2026-12-03: FIND-955, FIND-941, FIND-926, las métricas de clippy/caché y el comentario de release-plz.toml. _(completed)_                                                                                                                                                                          |

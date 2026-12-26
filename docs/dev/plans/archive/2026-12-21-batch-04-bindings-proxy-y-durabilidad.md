@@ -9,7 +9,8 @@ description: "Cuarto lote (18 tareas) del plan-batch: paridad de bindings (FIND-
 
 > **Campaign ID:** 7485c8a6-e3f3-4a56-a00a-413d816d099f
 > **Inicio:** 2026-12-21
-> **Estado:** ✅ COMPLETED (18/18 — 2026-12-26)
+> **Estado:** ✅ COMPLETED (18/18 — 2026-12-25)
+> **Post-cierre (2026-12-25):** hotfix `589c10410` (visibilidad `is_pending_restore_tmp` bajo `encryption`) + 4 fixes de riesgos vivos (`1b2e0f906` SSE tail > 4 MiB, `5d9653fa6` recovery Fjall swap state, `8757b96d3` ciclo `sdk <-> executor`, `6ec8f40a8` Prometheus live + test RocksDB) + avance `891d27636`; fix externo `cca6f3fcc` (`FIND-1140` pipe en tabla).
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
 > **Regla del lote:** `todas se ejecutan` (sobre las seleccionadas) — **Fuente del lote:** `usuario`
 > **Exclusiones del usuario (2026-12-21):** «excluir las bloqueadas y las que no sean de codigo» → fuera del batch: `NOT-06`, `MKT-19`, `FIND-334`, `FIND-654`, `OLD-01`, `FIND-272`, `FIND-333`.
