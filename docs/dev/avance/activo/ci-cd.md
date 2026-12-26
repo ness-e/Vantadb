@@ -2024,3 +2024,9 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** impedir que actor-guards o conclusiones desconocidas satisfagan un required check preservando EST-03 para `success|skipped|neutral` y `<missing>`.
 - **Resultado:** ✅ quitado `github.actor != 'dependabot[bot]' &&` de `ci-fleet.yml` (`parity`); `ci-gate.yml` separa `<missing>`, falla `startup_failure|stale` y hace `*)` fail-closed; `check-harness-contract.mjs` extiende `required-actor-guard` y añade `ci-gate-verdict` (`140/140` self-test, matriz bash `13/13`, `actionlint -shellcheck=""` exit 0). P2-01 `APPROVE`.
 - **Commit:** a7e87f0ad (local, sin push)
+
+### FIND-1162: MSRV alineado a `1.95.0` en 5 manifests standalone y sync offline de `vantadb/native/Cargo.lock`
+- **Fecha:** 2026-12-26
+- **Objetivo:** alinear `rust-version` de los 5 `Cargo.toml` standalone a `1.95.0` (paridad con `Cargo.toml:755` y `rust-toolchain.toml:2`), actualizar citas normativas stale de CI y reparar el drift preexistente de `vantadb/native/Cargo.lock` que bloqueaba `--locked`.
+- **Resultado:** ✅ los 5 manifests standalone (`vantadb/native`, `providers/{openai,ollama,litellm}`, `vantadb/wasm/threads-kernel`) en `"1.95.0"`, `CI_POLICY.md:71`, `ci-gate.md:31`, `ci-rust.md:31,57` actualizados (`CI_POLICY.md:576` preservado como snapshot histórico), y `vantadb/native/Cargo.lock` sincronizado en modo `--offline` (`017d60165` `FIND-1108`: 43 nombres nuevos + 4 versiones + `log 0.4.33 → 0.4.35`; 0 cambios en otros lockfiles). `cargo +1.95.0 check --locked --manifest-path vantadb/native/Cargo.toml` exit **0** (`0.33s`), `threads-kernel` wasm32 `--locked` exit **0**, `rg -n 'rust-version' --glob Cargo.toml .` 6/6 `"1.95.0"`, `check-links`/`check-docs` exit 0. Handoff job `msrv` para `FIND-1169`. Review P2-01 (`fresh`): **`APPROVE`**.
+- **Commit:** `026547061` (local, sin push)

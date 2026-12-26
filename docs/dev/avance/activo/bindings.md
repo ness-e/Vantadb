@@ -3933,3 +3933,9 @@ similitud). Eso es lo que hace que un agente no pueda confiar en el resultado au
 - **Objetivo:** cerrar paridad de 8 métodos en `AsyncClient`, tipar `__enter__`/`__exit__` en `.pyi`, documentar `remove_edge`, auditar `LRU_CACHE` por `repr()` y añadir `[tool.mypy]`.
 - **Resultado:** ✅ reproducida y eliminada corrupción silenciosa en `LRU_CACHE` (`{'a': 1, 'b': 2}` vs `{'a=1\nb': 2}` → `COLLISION = False`, micro-bench `78.7 → 75.1 ms`), paridad `Client - AsyncClient` **8 → 0**, `__enter__`/`__exit__` en `vantadb_py.pyi`, `remove_edge` documentado en `PYTHON_SDK.md`, `query_structured` refutado (ya documentado), `[tool.mypy]` baseline no-strict. `maturin develop --offline` en `.venv`, `pytest` **13/13** / **15/15**, `ruff`/`rustfmt`/`check-links` 0. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
 - **Commit:** `8aa30f296` (local, sin push)
+
+### FIND-1170: lote de adaptadores (`integrations/`) — `__version__`, `haystack`, `langchain`, `crewai` y `test_pins`
+- **Fecha:** 2026-12-26
+- **Objetivo:** alinear `__version__` 9/9, endurecer validación de filtros en `haystack` (incluyendo `count_documents`), excluir `None` de `langchain.__all__`, declarar `pydantic` en `crewai`, documentar `letta-client`/`mem0` SDK 0.10.0 y sincronizar `integrations/README.md`.
+- **Resultado:** ✅ `__version__` **1/9 → 9/9**, `haystack` fail-closed en stores vacíos y `conditions` ausentes + `count_documents(filters=None)`, `langchain.__all__` sin `None`, `crewai` declara `pydantic>=2,<3`, `letta-client` retenido y documentado (`ci-fleet.yml:423-430`), `mem0` README honesto para SDK 0.10.0. `test_pins` **29/29**, 9 suites **171 passed / 4 skipped** (`.venv` Python 3.11.9 editable `vantadb 0.10.0`), `test_pins+haystack` **50/50** post-R1, `check-docs` `GATING: all clear`. Handoffs `ci-fleet.yml`/`demo-acceptance.yml` para `FIND-1169`. Review P2-01 R2: **`APPROVE`**.
+- **Commit:** `bf3f54486` (local, sin push)

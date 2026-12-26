@@ -291,3 +291,9 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** alcanzar `--budget=0` sin relajar `MALFORMED_HEADING` (`#Fjall`), filtrando falsos positivos `#<digits>`/hashtags y reparando los defectos reales.
 - **Resultado:** ✅ 38 archivos dañados / 39 defectos → **0/0** (`files scanned: 1451`, exit 0); `--budget=0` cableado en `.github/workflows/docs-gates.yml:531` y `docs/dev/workflow/docs-gates.md:32`; P2-01 `APPROVE`.
 - **Commit:** d0df857ae (local, sin push)
+
+### FIND-1157: doc drift de contratos core y gate `check-storage-versions.mjs`
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir los 11 sub-hallazgos de drift en `docs/api/` y `docs/user/` (versiones WAL/VantaFile, AAD, `rate_limit_rpm`, `VantaConfig`, `COMPATIBILITY.md`, bloque OpenCode `mcp`, `UPGRADE.md`, claims no certificados) y crear el gate doc↔constantes.
+- **Resultado:** ✅ `STORAGE_FORMATS.md` actualizado a WAL v5 / VantaFile v4 + orden AAD, `CONFIGURATION.md:83,267` (`WAL v5`/`VantaFile v4`, `rate_limit_rpm: 600`), 4 hits activos de `VantaConfig` limpiados, `COMPATIBILITY.md:29-33`, bloque OpenCode `mcp`, `UPGRADE.md:96` (`ADR-0046:105,114`), claims `5x`/`~50x`/`4x` retirados, nuevo `scripts/docs/check-storage-versions.mjs` (`--self-test` **10/10**, 8 constantes OK). `check-links` 0, `gen-index --check` 0, `check-packaging-versions` OK. Handoff wiring `docs-gates.yml` para `FIND-1169`. Review P2-01 adversarial R2 (waiver A1): **`APPROVE`**.
+- **Commit:** `9c9a597ee` (local, sin push)
