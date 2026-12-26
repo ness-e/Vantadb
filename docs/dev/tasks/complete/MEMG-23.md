@@ -77,4 +77,5 @@ description: "Extiende evals/memory_harness.py de forma aditiva y opt-in con com
 - **Estado:** ✅ APPROVE
 - **Revisor:** subagente `research` independiente (`07e53e52-7ae0-4cca-aa4e-37efba87ced7`)
 - **Veredicto:** APPROVE
+- **Commit:** `c8b3b9b63` (local, sin push)
 - **Hallazgos:** 0 Critical / 0 High / 0 Medium. Ruta stale de `FIND-207.md` corregida; observaciones Low/Info no bloqueantes documentadas (`int()` sobre `None`/float en helper y límite del probe de olvido por `top_k`).

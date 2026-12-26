@@ -25,7 +25,7 @@ description: "Sexto y último lote (14 tareas) del plan-batch: repo/docs (FIND-1
 | ❌ SKIP | 0 |
 | 🔴 BLOQUEADO | 0 |
 
-Status: ⬇️ downhill = 14 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas
+Status: ⬇️ downhill = 8 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas · **Wave 0:** 6/6 ✅ (`d2a1e2508`, `e3343f422`, `395c2e751`/`e33d388`, `7883d69ce`, `c8b3b9b63`, `c300a7be5`; drift `public-api.txt` aislado en `c8b5b720f`) · **Review 5/14: OK**
 
 > **Premisas re-definidas por el Paso 0:** `FIND-1065` (token Discord ya redactado; quedan 7 tokens en claro fuera del repo), `FIND-207` (self-test de `head_to_head.py` rojo hoy), `H3-03` (rotación no aplicada desde 2026-12-07), `H3-06` (la ruta del plan de acción está borrada; doble listado en 3 agentes), `H3-07` (`instructions` no es no-op en v2.6.6), `MEMG-22` (`record.rs` mide 59 667 B), `MGR-15` (refs de snapshot/export refutadas), `MGR-18` (`heat` es popularidad, no fiabilidad).
 
@@ -35,12 +35,12 @@ Status: ⬇️ downhill = 14 steps pendientes · ⬆️ uphill = 0 incógnitas a
 
 | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |
 |----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|
-| FIND-1173 | 0 | `.opencode/` (`commands/harness.md`, `agents/*.md`) | H3-07 (adyacente) | `node dev-tools/check-harness-contract.mjs --root .` + `pwsh dev-tools/check-closure.ps1 -Diff` | `docs/dev/tasks/FIND-1173.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| FIND-207 | 0 | `evals/runners/adapters.py`, `evals/runners/head_to_head.py` | contrato write-quality reconciliado | `python evals/runners/head_to_head.py --self-test` (verde) + `--check` + `python evals/memory_harness.py --self-test` | `docs/dev/tasks/FIND-207.md` | 2d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
-| MEMG-22 | 0 | `src/sdk/types/record.rs`, `src/sdk/serialization/mod.rs` | MEMG-05 (Plan 1), MEMG-12, SCH-02 (cerradas) | `cargo nextest run --profile audit -p vantadb --test memory_api --test memory_export_import --test memory_graph_lineage --build-jobs 2` | `docs/dev/tasks/MEMG-22.md` | 2d | 🟡 | 🟡 P3 | 🟥 | ⬜ PENDING |
-| MEMG-23 | 0 | `evals/memory_harness.py` | VER-08 (cerrada) | `python evals/memory_harness.py --self-test` + `python evals/calibration.py --selftest` | `docs/dev/tasks/MEMG-23.md` | 3d | 🟡 | 🟡 P3 | 🟨 | ⬜ PENDING |
-| FIND-314 | 0 | `benchmarks/competitive_bench.py`, `benchmarks/beir_recall_bench.py` | BENCH-02 (cerrada) | `.venv/Scripts/python benchmarks/competitive_bench.py --self-test` + `benchmarks/beir_recall_bench.py --self-test` | `docs/dev/tasks/FIND-314.md` | 4h | 🟢 | ⚪ Nice | 🟩 | ⬜ PENDING |
-| MGR-18 | 0 | `docs/dev/research/mgr-18-meta-memory.md` | MGR-12/13 (contexto) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/MGR-18.md` | 3d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| FIND-1173 | 0 | `.opencode/` (`commands/harness.md`, `agents/*.md`) | H3-07 (adyacente) | `node dev-tools/check-harness-contract.mjs --root .` + `pwsh dev-tools/check-closure.ps1 -Diff` | `docs/dev/tasks/complete/FIND-1173.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ DONE (`395c2e751` / `e33d388`) |
+| FIND-207 | 0 | `evals/runners/adapters.py`, `evals/runners/head_to_head.py` | contrato write-quality reconciliado | `python evals/runners/head_to_head.py --self-test` (verde) + `--check` + `python evals/memory_harness.py --self-test` | `docs/dev/tasks/complete/FIND-207.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ DONE (`d2a1e2508`) |
+| MEMG-22 | 0 | `src/sdk/types/record.rs`, `src/sdk/serialization/mod.rs` | MEMG-05 (Plan 1), MEMG-12, SCH-02 (cerradas) | `cargo nextest run --profile audit -p vantadb --test memory_api --test memory_export_import --test memory_graph_lineage --build-jobs 2` | `docs/dev/tasks/complete/MEMG-22.md` | 2d | 🟡 | 🟡 P3 | 🟥 | ✅ DONE (`c300a7be5`) |
+| MEMG-23 | 0 | `evals/memory_harness.py` | VER-08 (cerrada) | `python evals/memory_harness.py --self-test` + `python evals/calibration.py --selftest` | `docs/dev/tasks/complete/MEMG-23.md` | 3d | 🟡 | 🟡 P3 | 🟨 | ✅ DONE (`c8b3b9b63`) |
+| FIND-314 | 0 | `benchmarks/competitive_bench.py`, `benchmarks/beir_recall_bench.py` | BENCH-02 (cerrada) | `.venv/Scripts/python benchmarks/competitive_bench.py --self-test` + `benchmarks/beir_recall_bench.py --self-test` | `docs/dev/tasks/complete/FIND-314.md` | 4h | 🟢 | ⚪ Nice | 🟩 | ✅ DONE (`e3343f422`) |
+| MGR-18 | 0 | `docs/dev/research/mgr-18-meta-memory.md` | MGR-12/13 (contexto) | `node scripts/docs/check-links.mjs && node scripts/docs/check-docs.mjs` + `pwsh scripts/validate-docs-coverage.ps1` | `docs/dev/tasks/complete/MGR-18.md` | 3d | 🟡 | 🟠 Media | 🟨 | ✅ DONE (`7883d69ce`) |
 | FIND-1172 | 1 | `docs/.obsidian/`, `.gitignore`, `.agents/skills`, `docs/user/discord/todo.md` | FIND-1173 | `git ls-files | Select-String '\.obsidian' | Measure-Object -Line` → 0 + `git ls-files -ci --exclude-standard` → 0 + docs gates | `docs/dev/tasks/FIND-1172.md` | 1d | 🟢 | 🟠 Media | 🟩 | ⬜ PENDING |
 | H3-04 | 1 | `.opencode/rules/` | H3-02 (Plan 2) | `rg -n "0\.7\.0|1\.94\.1|0\.1\.5|0\.4\.0|query_lisp|metadata\.rs|vantadb-wasm/" .opencode/rules` → vacío + Gate H | `docs/dev/tasks/H3-04.md` | 1d | 🟢 | 🟠 Media | 🟩 | ⬜ PENDING |
 | H3-03 | 1 | `.opencode/task-system/memory/` | — | `pwsh .opencode/task-system/memory/rotate-memory.ps1 -WhatIf` + Gate H | `docs/dev/tasks/H3-03.md` | 1d | 🟡 | 🟠 Media | 🟩 | ⬜ PENDING |

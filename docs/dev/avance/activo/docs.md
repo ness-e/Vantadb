@@ -309,3 +309,9 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** reconciliar `docs/_schema/frontmatter.schema.json` con `kind: task` (`in-progress`, `completed`), normalizar `docs/dev/tasks/**` sin romper `FIND-274` ni `check-links.mjs` y recalcular el censo en `docs/dev/Backlog.md:18`.
 - **Resultado:** ✅ `in-progress` y `completed` añadidos a `docs/_schema/frontmatter.schema.json` (`scripts/docs/lib.mjs` intacto); warnings de `status` en `check-docs.mjs` **`665 → 11` (`-98.3%`)** y `unknownKeys` **`1045 → 391`**; `0` doble frontmatter, `0` `in_progress`, `0` sin `status:`, `0` `in-progress` en `complete/`/`closed/`; `FIND-513`, `FIND-753-760` y `FIND-812` movidos a `complete/` (`FIND-830`, `WIRE-19`, `WIRE-20`, `WIRE-21` preservados por links entrantes); 11 task files en raíz normalizados con `**Estado:** ✅ COMPLETED` (hook `H-04`, `status: active` preservado); censo de `Backlog.md:18` actualizado a `44` filas tras retirar `FIND-1159`. Excluidas anomalías heredadas `FASE-A` (`H-08`) y `FIND-1123.md` (`FIND-274`). Review P2-01 (`fresh`): **`APPROVE`**.
 - **Commit:** `883b6f38e` (local, sin push)
+
+### FIND-1173: harness reproducible — 17 checks, mapa de gates, doble repo y monolitos
+- **Fecha:** 2026-12-26
+- **Objetivo:** consolidar en `.opencode/commands/harness.md` el conteo real de 17 checks, el mapa único de gates, la nota de repositorio git separado `.opencode/`, el mapa `vanta-*` vs `vantadb-*` sin renombres breaking y las líneas totales reales de monolitos.
+- **Resultado:** ✅ `harness.md` actualizado (`13 → 17 checks`, `dev-tools/` `41` raíz / `59` recursivos, `scripts/docs/` `27`, `vantadb-code/src/lib.rs` `6548`/`6067` L, `tools.rs` `6882`/`6555` L, `HEAD` `c8d9c34e4`), `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico dispensado). Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `395c2e751` (repo padre) · `e33d388` (repo `.opencode`, sin push)

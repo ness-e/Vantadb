@@ -88,4 +88,5 @@ description: "Reconcilia Mem0Store.get con el contrato rec['source']=='db' de me
 - **Revisor:** `P2-01 Reviewer FIND-207` (`53f3eb8d-5efe-43c3-abda-19b1cdedb3c3`).
 - **Ronda 1 (2026-12-26):** `APPROVE` (0 Critical/High; nota de staging selectivo para excluir `Backlog-negocio.md` y `docs/pipeline-state.json`).
 - **Veredicto:** `APPROVE`
+- **Commit:** `d2a1e2508` (local, sin push)
 - **Commit:** pendiente de registro en el cierre de wave (`git log --grep=FIND-207`).

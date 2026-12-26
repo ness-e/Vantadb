@@ -117,6 +117,7 @@ Nota sobre `profile.audit` y `.config/nextest.toml`: `memory_api` y `memory_expo
 - **Revisor:** `P2-01 Adversarial Reviewer MEMG-22` (`e7fa4520-dc67-4dc7-9973-16cfb5a5bdb4`)
 - **Estado:** ✅ APPROVE (Ronda 2)
 - **Veredicto:** APPROVE
+- **Commit:** `c300a7be5` (local, sin push) · drift previo `public-api.txt` aislado en `c8b5b720f`
 - **Hallazgos:**
   - **Ronda 2 — todos cerrados:** (1) unión movida estrictamente a `MergeDecision::Store` y `merge_missing_property_sources` eliminado; (2) `validate_property_sources` añadido con cotas e invocado en `record_from_export_line`, `put_record_exact_admitted` y `merge_record_inner`; (3) comentario de `SnapshotRecord` V2 postcard congelado en `src/sdk/version_history.rs`; (4) `get_property_sources_field` distingue `None` de `Some(other)` con warning; (5) tests borde completos y salidas literales + filtro exacto registrados.
   - **Residuales no bloqueantes (BAJA/INFO):** overflow cerrado cuando `|prev ∪ incoming| > 256` en `Store`; `value_type = ?other` en warning; precisión menor en doc comment de `record.rs:525-526`.

@@ -98,4 +98,5 @@ Entregar `docs/dev/research/mgr-18-meta-memory.md` (`kind: research`, `status: a
 - **Estado:** ✅ APPROVE (Ronda 2)
 - **Revisor:** subagente `research` independiente (`0958d574-d4b9-46db-bd42-47e8cb44bca0`)
 - **Veredicto:** APPROVE
+- **Commit:** `7883d69ce` (local, sin push)
 - **Notas:** Ronda 1 detectó 3 ajustes factuales (`vanta-memory/Cargo.toml:73` `[dev-dependencies]`, `TagVisitor::visit_str`, `snapshot.rs:79-84,102-107`). Ronda 2 verificó los 3 cambios, `check-links` (exit 0) y `check-docs` (`GATING: all clear`), y aprobó sin bloqueantes.

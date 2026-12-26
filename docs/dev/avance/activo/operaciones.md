@@ -3216,3 +3216,15 @@ podian curar con codigo y el resto no:
 - **Objetivo:** Política de destino externo/sincronizado en `scripts/git-backup.ps1`: el default mismo-volumen se rechaza (exit 1, mensaje accionable), `-Dest` explícito se mantiene (solo advierte) y el bundle sigue verificado fail-closed con `git bundle verify`; harness `dev-tools/tests/git-backup.tests.ps1` (11 aserciones, RED contra HEAD).
 - **Resultado:** ✅ `RULES.md` §8 sincronizado; contrato ejecutado en el repo real (corrida a `C:\Users\Eros\AppData\Local\Temp` exit 0 + bundle verify «is okay» · destino interno exit 1 · sin `-Dest` exit 1); review P2-01 `vanta-review` ✅ approve.
 - **Commit:** 279e93db3
+
+### FIND-207: reconciliar contrato `write-quality` de `Mem0Store.get` (`--mem0-mode native` owner-gated)
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir el self-test rojo de `head_to_head.py` reconciliando `Mem0Store.get` con el contrato `rec["source"] == "db"` de `memory_harness.py:568` sin forkear el harness.
+- **Resultado:** ✅ `Mem0Store.get` devuelve `"source": "db"`, check 2 en `head_to_head.py` lo afirma, teardown best-effort documentado; `head_to_head.py --self-test` **10/10** exit `0`, `--check` exit `0`, `memory_harness.py --self-test` exit `0`. Corrida viva `--mem0-mode native` queda owner-gated (`OPENAI_API_KEY` + USD 10–50 estimados). Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `d2a1e2508` (local, sin push)
+
+### FIND-314: adapter opcional `pgvector` en `competitive_bench.py` y `beir_recall_bench.py`
+- **Fecha:** 2026-12-26
+- **Objetivo:** añadir `pgvector` como engine opt-in (`PGVECTOR_DSN` + `psycopg`/`pgvector`) manteniendo defaults no-docker y timers separados `FIND-253` sin inventar mediciones.
+- **Resultado:** ✅ `bench_pgvector`, validación SQL/literal, skip explícito `[SKIP]` sin driver/DSN, teardown `DROP TABLE` + `close()` en `finally` y cobertura offline (`24/24 PASS` en `competitive_bench.py --self-test`, `54/54 PASS` en `beir_recall_bench.py --self-test`). Corrida real condicionada a entorno con PostgreSQL + `pgvector`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `e3343f422` (local, sin push)

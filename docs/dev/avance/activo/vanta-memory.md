@@ -757,3 +757,15 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Objetivo:** designar `MemoryPipelineManager` como canónico, documentar y reforzar cursor L0 single-writer, aclarar `_llm_cap` (`D1 sync`) y medir `sanitize.rs`.
 - **Resultado:** ✅ `StatefulPipelineManager` y `PipelineFactory`/`PipelineComponents` marcados `#[deprecated]` (0 callers prod), `write_cursor` monótono con TOCTOU de `HttpCaptureBridge::trigger` documentado, `_llm_cap` documentado sin bench inventado + test `max_concurrent == 1`, claim «50 % muerto» en `sanitize.rs` refutado (`774 → 783 L`, 9 re-exports activos). `nextest` **44/44** + `write_cursor_is_monotonic` **1/1** (`conversation_hook` exige `--features http-server`), `clippy -D warnings` 0. Review P2-01 (waiver A1): **`APPROVE`**.
 - **Commit:** `e9d96ed19` (local, sin push)
+
+### MEMG-23: evaluación aditiva de mejora con experiencia y olvido selectivo
+- **Fecha:** 2026-12-26
+- **Objetivo:** extender `evals/memory_harness.py` de forma estrictamente aditiva/opt-in con `compute_experience_gain`, `compute_selective_forgetting` y `run_experience_eval` sin alterar el default path de `run_harness`.
+- **Resultado:** ✅ helpers puros con guardas contra división por cero y conjuntos vacíos (`None`), `run_experience_eval` separado de `run_harness`, `forget_supported=False` explícito en `VantaStore`, cero números inventados de STATE-Bench/MemoryAgentBench, y casos deterministas añadidos en `_selftest()`. `memory_harness.py --self-test`, `calibration.py --selftest` y `head_to_head.py --self-test` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `c8b3b9b63` (local, sin push)
+
+### MGR-18: meta-memoria (D8) — fiabilidad calibrada, lagunas y revalidación (spec)
+- **Fecha:** 2026-12-26
+- **Objetivo:** diagnosticar estado real de meta-memoria (D8) en código y redactar spec Nelson-Narens con `reliability_score` determinista vs LLM opt-in, lagunas, revalidación proactiva, protocolo ECE/Brier pendiente de dataset/owner y Cierre MGR.
+- **Resultado:** ✅ creado `docs/dev/research/mgr-18-meta-memory.md` y `MGR-18.md`; corregida premisa (`SceneMeta.heat` es popularidad, no fiabilidad), cita `src/sdk/types.rs:544-649` (`TagVisitor::visit_str`), `snapshot.rs:79-84,102-107` y `vanta-memory/Cargo.toml:24,73,96` (`remote-inference` en `[dev-dependencies]` y opt-in en feature `embeddings`). `check-links` y `check-docs` exit `0`. Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `7883d69ce` (local, sin push)

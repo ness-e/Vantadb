@@ -67,4 +67,5 @@ Ambos harnesses registran `pgvector` como engine opcional opt-in (nunca en `--en
 - **Estado:** ✅ APPROVE
 - **Revisor:** subagente `research` independiente (`276eb5c0-9c0a-41c5-a7f5-b94d16d4e1ba`)
 - **Veredicto:** APPROVE
+- **Commit:** `e3343f422` (local, sin push)
 - **Notas:** Separación de timers `FIND-253`, teardown en `finally`, defaults no-docker preservados y cero números fabricados verificados. Para la corrida real: instalar `pip install "psycopg[binary]" pgvector`, exportar `PGVECTOR_DSN`, y ejecutar con `--engines ...,pgvector`.
