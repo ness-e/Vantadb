@@ -77,7 +77,7 @@ Los 60 segundos se cronometran del entorno ya instalado al primer resultado híb
 - [x] Unitarios en operaciones críticas + suite de integración en verde (`cargo nextest run -p vantadb --lib`).
 - [x] CI en verde en limpio (Fast Gate, checks de linaje y compatibilidad).
 - [x] Escaneo estricto de secretos en CI (`gitleaks` + `secretlint` integrados en workflow).
-- [x] Licencia Apache-2.0 verificada + `docs/CHANGELOG.md` generado vía release-plz alineado a `v0.10.0`.
+- [x] Licencia Apache-2.0 verificada + `CHANGELOG.md` generado vía release-plz alineado a `v0.10.0`.
 
 ### Documentación
 - [x] `README.md` y `README_ES.md` con paridad 1:1, quickstart de 60s, límites declarados, demo visual animada (VHS tape) sobre el fold y guía clara de reporte/contribución.

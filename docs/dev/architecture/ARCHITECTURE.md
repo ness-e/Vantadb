@@ -314,8 +314,8 @@ Client: db.search(namespace, query_vector, text_query, top_k=10)
 | **VantaFile** | `src/storage/vfile.rs` | Memory-mapped vector storage |
 | **TextIndexSpec** | `src/text_index.rs` | Text (BM25) index: schema/tokenizer spec and posting layout; postings live under `BackendPartition::TextIndex` |
 | **FjallBackend** | `src/backends/fjall_backend.rs` | LSM-tree backend |
-| **UnifiedNode** | `src/node.rs` | Unified data model |
-| **FilterBitset** | `src/node.rs` | Dynamic bitset for filtering |
+| **UnifiedNode** | `src/node/unified.rs` | Unified data model |
+| **FilterBitset** | `src/node/bitset.rs` | Dynamic bitset for filtering |
 | **Metrics** | `src/metrics/mod.rs` | Operational metrics + snapshots |
 
 ---
@@ -359,7 +359,7 @@ Inverted Index:
 
 ## Unified Data Model
 
-The `UnifiedNode` in `src/node.rs` is the canonical internal representation:
+The `UnifiedNode` in `src/node/unified.rs` is the canonical internal representation:
 
 ```rust
 pub struct UnifiedNode {
@@ -410,7 +410,7 @@ The current release should not be read as a universal multimodel platform, an en
 
 ## 2. Record Model
 
-The internal core data model is `UnifiedNode` in `src/node.rs`. Each node can hold:
+The internal core data model is `UnifiedNode` in `src/node/unified.rs`. Each node can hold:
 
 - a unique `u128` identifier (XxHash3_128 over namespace + key)
 - a vector payload

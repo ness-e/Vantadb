@@ -460,7 +460,7 @@ Publishable crates for context (they complete the release-plz invariant):
   release-plz ignores the package entirely (no update/changelog/tag/publish); a `publish = false`
   manifest is a hard `cargo publish` block.
 - Empirically (0.8.0 Release PR `ef2e33bd`): the release touched only the workspace version
-  (`Cargo.toml`), `Cargo.lock`, `docs/CHANGELOG.md` (single `vantadb` changelog), two API docs
+  (`Cargo.toml`), `Cargo.lock`, `CHANGELOG.md` (single `vantadb` changelog), two API docs
   (`MCP.md`, `openapi.yaml`) and this document — no `publish = false` crate got its own version
   bump, changelog file or tag.
 - Channel-change protocol: manifest + `release-plz.toml` + this table change in the same PR (the
