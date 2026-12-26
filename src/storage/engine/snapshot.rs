@@ -304,7 +304,7 @@ fn validate_backend_entry(
 }
 
 #[cfg(any(feature = "fs2", feature = "encryption"))]
-fn is_pending_restore_tmp(name: &str) -> bool {
+pub(super) fn is_pending_restore_tmp(name: &str) -> bool {
     name.starts_with(".restore_pending.") && name.ends_with(".tmp")
 }
 

@@ -24,6 +24,8 @@ pub use self::coordinators::IndexReader;
 // FIND-655: crate-internal facades (mutating methods bypass `insert_lock` by
 // design) — not re-exported at the crate-public boundary.
 pub(crate) use self::coordinators::{IndexCoordinator, VectorStoreService, WalCoordinator};
+#[cfg(any(feature = "fs2", feature = "encryption"))]
+use self::snapshot::is_pending_restore_tmp;
 use self::snapshot::restore_requires_fs2;
 
 #[cfg(test)]
