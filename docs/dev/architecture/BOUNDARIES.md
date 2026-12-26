@@ -126,13 +126,18 @@ false positive:
 Production crypto implementations (`impl Zeroize for Vec<u8>`, `Zeroizing::new`) are
 **deliberately preserved unchanged** rather than distorted to silence an
 item-granularity analyzer artefact. **No exception is signed for genuine
-inter-module cycles:** static source scanning during FIND-1153 confirmed a
-pre-existing bidirectional dependency between `sdk` and `executor`
-(`src/sdk/api/graph.rs:16` → `crate::executor::Executor`; `src/executor.rs:17,19,580,…`
-→ `crate::sdk::serialization::*`), outside FIND-1153's exclusive zone and tracked
-as separate debt. `index -> storage` touches only `vfile`/`vfile_mmap` leaves
-(allowed layering); `storage/engine/init.rs` reaches `index::port_impl` and
-`index::serialize::crypto` as composition root.
+inter-module cycles:** the bidirectional dependency between `sdk` and `executor`
+flagged during FIND-1153 (`src/sdk/api/graph.rs:16` → `crate::executor::Executor`;
+`src/executor.rs:17,19,580,…` → `crate::sdk::serialization::*`) is **now resolved**
+by moving the pure node-schema constants and helpers into the dependency leaf
+`src/node/memory_schema.rs` (plus `src/node/tsfmt.rs` for the pure RFC 3339
+timestamp formatter previously shared with `src/node/field.rs`), re-exported
+verbatim from `crate::sdk::serialization` to keep all existing paths and the public
+API untouched. Verified static edges: 0 hits for `rg -n "crate::sdk" src/executor.rs`
+and 0 code references to `crate::sdk` / `crate::executor` in `src/node/` (only doc
+comments remain in `src/node/memory_schema.rs`). `index -> storage` touches
+only `vfile`/`vfile_mmap` leaves (allowed layering); `storage/engine/init.rs` reaches
+`index::port_impl` and `index::serialize::crypto` as composition root.
 
 **Rule BND-04 (`pub use` re-export convention):** when a symbol moves
 between modules, keep the old path alive with a `pub use` re-export for

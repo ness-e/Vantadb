@@ -14,9 +14,9 @@ use crate::storage::StorageEngine;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(feature = "remote-inference")]
-use crate::sdk::serialization::{EMBED_STATUS_FAILED, EMBED_STATUS_SYNTHETIC, FIELD_EMBED_STATUS};
+use crate::node::memory_schema::{EMBED_STATUS_FAILED, EMBED_STATUS_SYNTHETIC, FIELD_EMBED_STATUS};
 #[cfg(not(feature = "remote-inference"))]
-use crate::sdk::serialization::{EMBED_STATUS_UNAVAILABLE, FIELD_EMBED_STATUS};
+use crate::node::memory_schema::{EMBED_STATUS_UNAVAILABLE, FIELD_EMBED_STATUS};
 
 const GIB: usize = 1024 * 1024 * 1024;
 
@@ -577,13 +577,13 @@ impl<'a> Executor<'a> {
                 _ => None,
             }
         }
-        let valid_at = u64_field(node, crate::sdk::serialization::FIELD_VALID_AT_MS)
+        let valid_at = u64_field(node, crate::node::memory_schema::FIELD_VALID_AT_MS)
             .filter(|value| *value > 0)
-            .or_else(|| u64_field(node, crate::sdk::serialization::FIELD_CREATED_AT_MS));
+            .or_else(|| u64_field(node, crate::node::memory_schema::FIELD_CREATED_AT_MS));
         let Some(valid_at) = valid_at else {
             return true;
         };
-        let invalid_at = u64_field(node, crate::sdk::serialization::FIELD_INVALID_AT_MS);
+        let invalid_at = u64_field(node, crate::node::memory_schema::FIELD_INVALID_AT_MS);
         valid_at <= t_ms && invalid_at.is_none_or(|invalid| invalid > t_ms)
     }
 
@@ -598,7 +598,7 @@ impl<'a> Executor<'a> {
         // The supersession predicate compares the record's window end against
         // "now": read ONCE per query, exactly like the SDK assembly does.
         let supersession_ref_ms =
-            (filters.exclude_superseded == Some(true)).then(crate::sdk::serialization::now_ms);
+            (filters.exclude_superseded == Some(true)).then(crate::node::memory_schema::now_ms);
         nodes
             .into_iter()
             .filter(|node| Self::memory_view_keeps(node, &filters, supersession_ref_ms))
@@ -628,8 +628,8 @@ impl<'a> Executor<'a> {
         filters: &MemoryFilters,
         supersession_ref_ms: Option<u64>,
     ) -> bool {
+        use crate::node::memory_schema as ser;
         use crate::node::AccessStats;
-        use crate::sdk::serialization as ser;
 
         let u64_field = |field: &str| match node.relational.get(field) {
             Some(crate::node::FieldValue::Int(value)) if *value >= 0 => Some(*value as u64),
@@ -826,7 +826,7 @@ impl<'a> Executor<'a> {
     /// field = auto-embedding never ran or succeeded.
     fn mark_embed_status(node: &mut UnifiedNode, status: &str) {
         node.set_field(
-            crate::sdk::serialization::FIELD_EMBED_STATUS,
+            crate::node::memory_schema::FIELD_EMBED_STATUS,
             crate::node::FieldValue::String(status.to_string()),
         );
     }
@@ -863,7 +863,7 @@ impl<'a> Executor<'a> {
                 "{context}: dense vector contains non-finite component at index {index} ({value})"
             )));
         }
-        crate::sdk::serialization::validate_vector_dimension(expected_dimension, vector.len())
+        crate::node::memory_schema::validate_vector_dimension(expected_dimension, vector.len())
     }
 
     /// UPDATE path: merges fields (+ optional vector) into the stored node.
@@ -888,7 +888,7 @@ impl<'a> Executor<'a> {
             // with its old Bloom projection. A field merged here must set its
             // bit, or a query mask over the new value rejects the node before
             // its payload is read (lost hit on the cold path).
-            crate::sdk::serialization::project_relational_field(&mut node, &k, &v);
+            crate::node::memory_schema::project_relational_field(&mut node, &k, &v);
             node.set_field(k, v);
         }
         if let Some(vector) = update.vector {
@@ -1491,13 +1491,13 @@ mod tests {
         node.set_field("type", FieldValue::String(node_type.to_string()));
         if let Some(valid) = valid_at_ms {
             node.set_field(
-                crate::sdk::serialization::FIELD_VALID_AT_MS,
+                crate::node::memory_schema::FIELD_VALID_AT_MS,
                 FieldValue::Int(valid as i64),
             );
         }
         if let Some(invalid) = invalid_at_ms {
             node.set_field(
-                crate::sdk::serialization::FIELD_INVALID_AT_MS,
+                crate::node::memory_schema::FIELD_INVALID_AT_MS,
                 FieldValue::Int(invalid as i64),
             );
         }
@@ -1559,11 +1559,11 @@ mod tests {
         // v1 memory-shaped node: no `__vanta_valid_at_ms`, created_at fallback.
         let mut v1 = UnifiedNode::new(7);
         v1.set_field(
-            crate::sdk::serialization::FIELD_NAMESPACE,
+            crate::node::memory_schema::FIELD_NAMESPACE,
             FieldValue::String("Ns".to_string()),
         );
         v1.set_field(
-            crate::sdk::serialization::FIELD_CREATED_AT_MS,
+            crate::node::memory_schema::FIELD_CREATED_AT_MS,
             FieldValue::Int(500),
         );
         storage.insert(&v1).expect("insert v1 node");
@@ -1598,7 +1598,7 @@ mod tests {
         quarantined: bool,
         superseded_by: Option<&str>,
     ) {
-        use crate::sdk::serialization as ser;
+        use crate::node::memory_schema as ser;
         let mut node = UnifiedNode::new(id);
         node.set_field("type", FieldValue::String(node_type.to_string()));
         node.set_field(ser::FIELD_NAMESPACE, FieldValue::String("Ns".into()));
@@ -1889,11 +1889,11 @@ mod tests {
         let mut summary = UnifiedNode::new(1);
         summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
         summary.set_field(
-            crate::sdk::serialization::FIELD_VALID_AT_MS,
+            crate::node::memory_schema::FIELD_VALID_AT_MS,
             FieldValue::Int(1000),
         );
         summary.set_field(
-            crate::sdk::serialization::FIELD_INVALID_AT_MS,
+            crate::node::memory_schema::FIELD_INVALID_AT_MS,
             FieldValue::Int(2000),
         );
         summary.confidence_score = 0.1;
@@ -2344,11 +2344,11 @@ mod tests {
             n2.set_field("type", FieldValue::String("Doc".to_string()));
             n2.set_field("n", FieldValue::Int(2));
             n2.set_field(
-                crate::sdk::serialization::FIELD_VALID_AT_MS,
+                crate::node::memory_schema::FIELD_VALID_AT_MS,
                 FieldValue::Int(1000),
             );
             n2.set_field(
-                crate::sdk::serialization::FIELD_INVALID_AT_MS,
+                crate::node::memory_schema::FIELD_INVALID_AT_MS,
                 FieldValue::Int(1200),
             );
             storage.insert(&n2).expect("re-insert node 2 with window");
@@ -2612,7 +2612,7 @@ mod tests {
         );
         assert!(node.vector.is_none(), "a failed provider invents no vector");
         assert_eq!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("failed".into())),
             "the degraded write must be marked, not just logged"
         );
@@ -2639,7 +2639,7 @@ mod tests {
         let node = storage.get(486).unwrap().expect("node persisted");
         assert!(!node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
         assert_eq!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("unavailable".into())),
             "a build without a provider must still say so on the record"
         );
@@ -2683,7 +2683,7 @@ mod tests {
         let node = storage.get(msg_id).unwrap().expect("message persisted");
         assert!(!node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
         assert_eq!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("failed".into())),
             "the message must say it was stored without a vector"
         );
@@ -2766,7 +2766,7 @@ mod tests {
                 "{label}: no vector may be stored for a synthetic embed"
             );
             assert_eq!(
-                node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+                node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
                 Some(&FieldValue::String("synthetic".into())),
                 "{label}: the record must say why it has no vector"
             );
@@ -2809,7 +2809,7 @@ mod tests {
                 .get(711)
                 .unwrap()
                 .expect("node persisted")
-                .get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+                .get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("failed".into())),
             "precondition: the degraded write is marked"
         );
@@ -2827,7 +2827,7 @@ mod tests {
         assert!(node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
         assert_eq!(node.vector.dimensions(), 3);
         assert!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS)
                 .is_none(),
             "a valid vector invalidates a stale degradation mark"
         );
@@ -2895,7 +2895,7 @@ mod tests {
 
         let mut fields = BTreeMap::new();
         fields.insert(
-            crate::sdk::serialization::FIELD_EMBED_STATUS.into(),
+            crate::node::memory_schema::FIELD_EMBED_STATUS.into(),
             FieldValue::String("failed".into()),
         );
         let result = ex
@@ -2913,7 +2913,7 @@ mod tests {
 
         let node = storage.get(714).unwrap().expect("node persisted");
         assert!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS)
                 .is_none(),
             "the reserved mark must never come from caller fields"
         );
@@ -3183,7 +3183,7 @@ mod tests {
         // FIND-485 (review #5): an explicit VECTOR must never carry the
         // degraded-write mark — absence is the documented "auto-embed skipped".
         assert!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS)
                 .is_none(),
             "explicit-VECTOR inserts must not be marked"
         );

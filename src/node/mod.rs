@@ -11,6 +11,8 @@ mod edge;
 mod field;
 mod flags;
 mod label;
+pub(crate) mod memory_schema;
+pub(crate) mod tsfmt;
 mod unified;
 mod vector_data;
 
