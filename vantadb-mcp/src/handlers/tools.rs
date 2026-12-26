@@ -28,8 +28,8 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // stay dispatchable through their canonical listed tool):
 // - readOnlyHint true (52 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, wal_verify, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
 // - readOnlyHint false (44 tools): memory_put, memory_put_batch, memory_merge, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
-// - destructiveHint true (14 tools): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote
-// - destructiveHint false (81 tools): all others — additive or read-only
+// - destructiveHint true (18 tools: 14 in full + 4 brain-exclusive): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote; brain-exclusive: memory_forget, vanta_dream, vanta_graph, vanta_dispatch
+// - destructiveHint false (75 in full, 86 of 104 defined): all others — additive or read-only
 // - idempotentHint true (72 tools): all readOnly true (52) plus safe-retry writes (memory_delete, memory_delete_by_filter, memory_merge, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
 // - openWorldHint true (5 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index, code_watch — host filesystem path
 // - openWorldHint false (91 tools): closed embedded DB
@@ -81,7 +81,7 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // vanta_scene: readOnlyHint false, destructiveHint false, idempotentHint false, openWorldHint false
 // vanta_dream: readOnlyHint false, destructiveHint true, idempotentHint false, openWorldHint false
 // vanta_graph: readOnlyHint false, destructiveHint true, idempotentHint true, openWorldHint false
-// vanta_dispatch: readOnlyHint false, destructiveHint false, idempotentHint false, openWorldHint true
+// vanta_dispatch: readOnlyHint false, destructiveHint true, idempotentHint false, openWorldHint true
 
 // ── Tools handler ─────────────────────────────────────────────────────────
 
@@ -1316,7 +1316,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
             "annotations": {
                 "title": "Vanta Dispatch",
                 "readOnlyHint": false,
-                "destructiveHint": false,
+                "destructiveHint": true,
                 "idempotentHint": false,
                 "openWorldHint": true
             },

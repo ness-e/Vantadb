@@ -293,7 +293,7 @@ family (89 listed in `full`, test-pinned); the 6 `brain`-exclusive tools (`memor
 | `dream_*`              | 5                                                               | `dreams.rs`                                                                  |
 
 > Annotations are display hints (untrusted, not enforcement): `readOnlyHint` true = no persistent
-> mutation, `destructiveHint` true = may delete/overwrite (13 tools), `idempotentHint` true =
+> mutation, `destructiveHint` true = may delete/overwrite (18 tools: 14 in `full` + 4 `brain`-exclusive: `memory_forget`, `vanta_dream`, `vanta_graph`, `vanta_dispatch`), `idempotentHint` true =
 > retry-safe, `openWorldHint` true = host filesystem (wiki_ingest, bulk_import_file, code_index).
 > Clients that ignore annotations assume pessimistic defaults. Dependent ops (e.g. `put` then
 > `search` over the new record) go in sequential invocations, not one multi-call batch: batches may

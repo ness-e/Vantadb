@@ -5662,6 +5662,91 @@ fn test_mcp_tool_annotations_coverage() {
     );
 }
 
+/// FIND-1143: `test_mcp_tool_annotations_coverage` uses `McpProfile::Full`, so
+/// it never sees the 6 `Brain`-exclusive tools (including `vanta_dispatch`).
+/// Cover the full `Brain` listing (16 tools) and pin `vanta_dispatch` to
+/// `destructiveHint: true` because it can dispatch destructive tools.
+#[test]
+fn test_mcp_tool_annotations_coverage_brain_vanta_dispatch() {
+    let config = vantadb_mcp::McpConfig {
+        profile: vantadb_mcp::McpProfile::Brain,
+        ..vantadb_mcp::McpConfig::default()
+    };
+    let res = handle_tools_list(&config).unwrap();
+    let tools = res["tools"].as_array().expect("brain tools array");
+    assert_eq!(
+        tools.len(),
+        16,
+        "expected 16 listed tools in brain profile, got {}",
+        tools.len()
+    );
+
+    let brain_destructive_set: std::collections::HashSet<&str> = [
+        "memory_forget",
+        "memory_supersede",
+        "vanta_dream",
+        "vanta_graph",
+        "vanta_dispatch",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut saw_dispatch = false;
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let ann = &tool["annotations"];
+        assert!(ann.is_object(), "{name} missing annotations object");
+        assert!(
+            ann["title"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "{name} missing title"
+        );
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                ann[hint].is_boolean(),
+                "{name} annotations.{hint} must be bool, got: {}",
+                ann[hint]
+            );
+        }
+
+        let ro = ann["readOnlyHint"].as_bool().unwrap();
+        let dest = ann["destructiveHint"].as_bool().unwrap();
+        let idem = ann["idempotentHint"].as_bool().unwrap();
+        let open = ann["openWorldHint"].as_bool().unwrap();
+
+        if brain_destructive_set.contains(name) {
+            assert!(dest, "{name} should have destructiveHint true");
+            assert!(!ro, "{name} destructive must not be readOnly");
+        } else {
+            assert!(!dest, "{name} should have destructiveHint false");
+        }
+        assert_eq!(
+            open,
+            name == "vanta_dispatch",
+            "{name} openWorldHint mismatch in brain profile"
+        );
+
+        if name == "vanta_dispatch" {
+            saw_dispatch = true;
+            assert!(!ro, "vanta_dispatch must not be readOnlyHint true");
+            assert!(dest, "vanta_dispatch must have destructiveHint true");
+            assert!(!idem, "vanta_dispatch must not be idempotentHint true");
+            assert!(open, "vanta_dispatch must have openWorldHint true");
+        }
+    }
+    assert!(
+        saw_dispatch,
+        "vanta_dispatch must be listed in brain profile"
+    );
+}
+
 /// FIND-908: the tool count `initialize` states must be the one `tools/list`
 /// returns. A client plans from `initialize` and then counts `tools/list`; when
 /// the two disagree it has no way to resolve which is true (88 vs 84 was the
