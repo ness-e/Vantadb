@@ -45,6 +45,7 @@ import gc
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import tempfile
@@ -93,6 +94,18 @@ try:
     HAS_MILVUS = True
 except ImportError:
     HAS_MILVUS = False
+
+# Optional external engine (FIND-314): PostgreSQL + pgvector via psycopg v3.
+# NOT part of the default no-docker engine set; requires an operator-managed
+# PostgreSQL instance with the pgvector extension and PGVECTOR_DSN configured.
+try:
+    import psycopg
+    from pgvector.psycopg import register_vector
+    HAS_PGVECTOR = True
+except ImportError:
+    psycopg = None
+    register_vector = None
+    HAS_PGVECTOR = False
 
 try:
     import vantadb
@@ -802,6 +815,183 @@ def bench_milvus(db_path, train_vectors, test_vectors, ground_truth, metric, top
     }
 
 
+_PGVECTOR_TABLE_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_PGVECTOR_METRICS = {
+    "cosine": ("<=>", "vector_cosine_ops"),
+    "euclidean": ("<->", "vector_l2_ops"),
+    "l2": ("<->", "vector_l2_ops"),
+}
+
+
+def _pgvector_sql(dim, metric, table_name="vanta_bench_vectors"):
+    """Build validated SQL statements for the optional pgvector engine (FIND-314)."""
+    if not isinstance(dim, int) or dim <= 0:
+        raise ValueError(f"pgvector dim must be a positive int, got {dim!r}")
+    if not _PGVECTOR_TABLE_RE.match(table_name):
+        raise ValueError(f"Invalid pgvector table name: {table_name!r}")
+    metric_key = str(metric).strip().lower()
+    if metric_key not in _PGVECTOR_METRICS:
+        raise ValueError(f"Unsupported pgvector metric: {metric!r}")
+    op, opclass = _PGVECTOR_METRICS[metric_key]
+    index_name = f"{table_name}_hnsw_idx"
+    return {
+        "table": table_name,
+        "index": index_name,
+        "op": op,
+        "opclass": opclass,
+        "extension": "CREATE EXTENSION IF NOT EXISTS vector",
+        "drop": f"DROP TABLE IF EXISTS {table_name}",
+        "create": f"CREATE TABLE {table_name} (id BIGINT PRIMARY KEY, embedding vector({dim}))",
+        "insert": f"INSERT INTO {table_name} (id, embedding) VALUES (%s, %s)",
+        "create_index": (
+            f"CREATE INDEX {index_name} ON {table_name} "
+            f"USING hnsw (embedding {opclass}) WITH (m = 16, ef_construction = 100)"
+        ),
+        "query": f"SELECT id FROM {table_name} ORDER BY embedding {op} %s LIMIT %s",
+    }
+
+
+def _format_pgvector_literal(vec):
+    """Format a 1D finite float vector as a PostgreSQL pgvector text literal."""
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        raise ValueError("pgvector vector must be non-empty")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("pgvector vector contains NaN or Inf")
+    return "[" + ",".join(f"{float(x):.8g}" for x in arr) + "]"
+
+
+def bench_pgvector(db_path, train_vectors, test_vectors, ground_truth, metric, top_k,
+                   dsn=None, table_name=None):
+    """PostgreSQL + pgvector via psycopg v3 (optional external server, FIND-314).
+
+    Requires `psycopg`, `pgvector`, and `PGVECTOR_DSN` (or explicit `dsn=`).
+    NOTE: unlike the embedded engines, PostgreSQL runs in a separate server
+    process, so `mem_peak_rss_mb` / `mem_leak_rss_mb` reflect only the Python
+    client process, NOT server memory.
+    """
+    if not HAS_PGVECTOR:
+        print('\n[SKIP] pgvector not measured: install `pip install "psycopg[binary]" pgvector`.')
+        return None
+    resolved_dsn = (dsn if dsn is not None else os.environ.get("PGVECTOR_DSN", "")).strip()
+    if not resolved_dsn:
+        print("\n[SKIP] pgvector not measured: PGVECTOR_DSN environment variable not set.")
+        return None
+
+    print("\nBenchmarking pgvector (PostgreSQL external server via PGVECTOR_DSN)...")
+    rss_start = get_current_rss()
+    dim = int(train_vectors.shape[1])
+    tbl = table_name or f"vanta_bench_{os.getpid()}_{time.time_ns() % 1_000_000_000}"
+    sql = _pgvector_sql(dim, metric, tbl)
+
+    conn = None
+    try:
+        # 0. Setup — timed separately as for every engine (FIND-253): connect +
+        #    extension/adapter registration + table recreation + payload prep.
+        setup_start = time.perf_counter()
+        conn = psycopg.connect(resolved_dsn)
+        with conn.cursor() as cur:
+            cur.execute(sql["extension"])
+            register_vector(conn)
+            cur.execute(sql["drop"])
+            cur.execute(sql["create"])
+        conn.commit()
+        rows = [
+            (int(i), np.asarray(train_vectors[i], dtype=np.float32))
+            for i in range(len(train_vectors))
+        ]
+        setup_time = time.perf_counter() - setup_start
+
+        # 1. Ingestion — insert calls + commit only (FIND-253).
+        start_time = time.perf_counter()
+        with conn.cursor() as cur:
+            cur.executemany(sql["insert"], rows)
+        conn.commit()
+        ingest_time = time.perf_counter() - start_time
+        rss_after_ingest = get_current_rss()
+
+        # 2. Index creation (HNSW, M=16, efConstruction=100).
+        start_index = time.perf_counter()
+        with conn.cursor() as cur:
+            cur.execute(sql["create_index"])
+        conn.commit()
+        index_time = time.perf_counter() - start_index
+        rss_after_index = get_current_rss()
+
+        # 3. Warm-up: up to 10 queries (not measured).
+        warmup_count = min(10, len(test_vectors))
+        with conn.cursor() as cur:
+            for q in test_vectors[:warmup_count]:
+                cur.execute(sql["query"], (np.asarray(q, dtype=np.float32), top_k))
+                cur.fetchall()
+
+        # 4. Queries.
+        query_times = []
+        predictions = []
+        with conn.cursor() as cur:
+            for q in test_vectors:
+                q_arr = np.asarray(q, dtype=np.float32)
+                t_start = time.perf_counter()
+                cur.execute(sql["query"], (q_arr, top_k))
+                fetched = cur.fetchall()
+                duration = (time.perf_counter() - t_start) * 1000.0
+                query_times.append(duration)
+                predictions.append([int(r[0]) for r in fetched])
+    finally:
+        if conn is not None:
+            for step in ("rollback", "drop", "close"):
+                try:
+                    if step == "rollback":
+                        conn.rollback()
+                    elif step == "drop":
+                        with conn.cursor() as cur:
+                            cur.execute(sql["drop"])
+                        conn.commit()
+                    else:
+                        conn.close()
+                except Exception as exc:  # noqa: BLE001 — teardown must not mask run errors
+                    print(f"[WARN] pgvector teardown ({step}): {exc}")
+        gc.collect()
+
+    recalls = []
+    for pred, gt in zip(predictions, ground_truth):
+        gt_set = {int(x) for x in gt[:top_k]}
+        matches = len(set(pred).intersection(gt_set))
+        recalls.append(matches / top_k)
+
+    avg_recall = np.mean(recalls)
+    p50 = np.percentile(query_times, 50)
+    p99 = np.percentile(query_times, 99)
+    total_query_s = sum(query_times) / 1000.0
+    qps = len(test_vectors) / total_query_s if total_query_s > 0 else 0.0
+
+    return {
+        "engine": "pgvector",
+        "ingest_throughput": len(train_vectors) / ingest_time if ingest_time > 0 else 0.0,
+        "setup_time_ms": setup_time * 1000.0,
+        "index_time_ms": index_time * 1000.0,
+        "query_p50_ms": p50,
+        "query_p99_ms": p99,
+        "qps": qps,
+        "recall_at_k": avg_recall,
+        "mem_peak_rss_mb": max(rss_after_ingest, rss_after_index),
+        "mem_leak_rss_mb": rss_after_index - rss_start,
+    }
+
+
+def build_engine_registry(db_dir, batch_size, pgvector_dsn=None):
+    """Return engine registry mapping CLI name -> (fn, path, kwargs) or None if unavailable."""
+    dsn = (pgvector_dsn if pgvector_dsn is not None else os.environ.get("PGVECTOR_DSN", "")).strip()
+    return {
+        "vanta": (bench_vantadb, os.path.join(db_dir, "vanta_db"), {"batch_size": batch_size}),
+        "lance": (bench_lancedb, os.path.join(db_dir, "lance_db"), {}),
+        "chroma": (bench_chromadb, os.path.join(db_dir, "chroma_db"), {}),
+        "qdrant": (bench_qdrant, os.path.join(db_dir, "qdrant_db"), {}) if HAS_QDRANT else None,
+        "milvus": (bench_milvus, os.path.join(db_dir, "milvus_db.db"), {}) if HAS_MILVUS else None,
+        "pgvector": (bench_pgvector, "", {"dsn": dsn}) if (HAS_PGVECTOR and dsn) else None,
+    }
+
+
 # 5. System Health Check (D1)
 def health_check(skip_prompt=False):
     """Run system health checks before benchmark, optionally prompt user."""
@@ -889,6 +1079,8 @@ def detect_versions():
         "vantadb": _pkg_version("vantadb-py") or _pkg_version("vantadb_py"),
         "lancedb": _pkg_version("lancedb"),
         "chromadb": _pkg_version("chromadb"),
+        "psycopg": _pkg_version("psycopg"),
+        "pgvector": _pkg_version("pgvector"),
         "numpy": _pkg_version("numpy"),
     }
 
@@ -1017,6 +1209,117 @@ def run_self_test():
           res.get("setup_time_ms", 0.0) >= 250.0,
           f"setup_time_ms={res.get('setup_time_ms')}")
 
+    # (c) Optional pgvector engine: registry, skip guards, SQL builder, FIND-253 timers (FIND-314).
+    global HAS_PGVECTOR, psycopg, register_vector
+    orig_pg = (HAS_PGVECTOR, psycopg, register_vector)
+    try:
+        reg_no_dsn = build_engine_registry(db_dir, 999, pgvector_dsn="")
+        check("pgvector registered in competitive registry", "pgvector" in reg_no_dsn)
+
+        HAS_PGVECTOR = False
+        reg_missing_dep = build_engine_registry(db_dir, 999, pgvector_dsn="postgresql://u:p@localhost/db")
+        check("pgvector skipped when client missing", reg_missing_dep["pgvector"] is None)
+        rng = np.random.default_rng(7)
+        vecs_pg = rng.uniform(-1.0, 1.0, (12, 4)).astype(np.float32)
+        q_pg = vecs_pg[:2].copy()
+        gt_pg = np.zeros((2, 3), dtype=np.int32)
+        check("bench_pgvector returns None without psycopg/pgvector",
+              bench_pgvector("", vecs_pg, q_pg, gt_pg, "cosine", 3, dsn="postgresql://u:p@localhost/db") is None)
+
+        HAS_PGVECTOR = True
+        reg_empty_dsn = build_engine_registry(db_dir, 999, pgvector_dsn="")
+        check("pgvector skipped when PGVECTOR_DSN unset", reg_empty_dsn["pgvector"] is None)
+        check("bench_pgvector returns None without PGVECTOR_DSN",
+              bench_pgvector("", vecs_pg, q_pg, gt_pg, "cosine", 3, dsn="") is None)
+        reg_enabled = build_engine_registry(db_dir, 999, pgvector_dsn="postgresql://u:p@localhost/db")
+        check("pgvector enabled when installed and PGVECTOR_DSN set", reg_enabled["pgvector"] is not None)
+
+        # SQL builder & literal formatting
+        sql_cos = _pgvector_sql(384, "cosine", "t_cos")
+        check("pgvector cosine SQL uses <=> and vector_cosine_ops",
+              "<=>" in sql_cos["query"] and "vector_cosine_ops" in sql_cos["create_index"])
+        sql_l2 = _pgvector_sql(128, "euclidean", "t_l2")
+        check("pgvector euclidean SQL uses <-> and vector_l2_ops",
+              "<->" in sql_l2["query"] and "vector_l2_ops" in sql_l2["create_index"])
+        bad_raised = 0
+        for bad_call in (
+            lambda: _pgvector_sql(0, "cosine"),
+            lambda: _pgvector_sql(4, "manhattan"),
+            lambda: _pgvector_sql(4, "cosine", "bad; DROP TABLE x"),
+            lambda: _format_pgvector_literal([]),
+            lambda: _format_pgvector_literal([1.0, float("nan")]),
+        ):
+            try:
+                bad_call()
+            except ValueError:
+                bad_raised += 1
+        check("pgvector SQL/literal rejects invalid inputs", bad_raised == 5, f"raised={bad_raised}")
+        check("pgvector literal format", _format_pgvector_literal([1.0, -0.5, 2.25]) == "[1,-0.5,2.25]")
+
+        # Timer boundary & teardown check via stub psycopg module
+        pg_events = {"drops": 0, "closed": False, "registered": False, "index_sql": ""}
+
+        class _StubCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, stmt, params=None):
+                if stmt.startswith("DROP TABLE"):
+                    pg_events["drops"] += 1
+                elif stmt.startswith("CREATE INDEX"):
+                    pg_events["index_sql"] = stmt
+                    time.sleep(0.05)
+
+            def executemany(self, stmt, seq):
+                time.sleep(0.005)
+
+            def fetchall(self):
+                return [(0,), (1,), (2,)]
+
+        class _StubConn:
+            def cursor(self):
+                return _StubCursor()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pg_events["closed"] = True
+
+        class _StubPsycopg:
+            @staticmethod
+            def connect(dsn):
+                time.sleep(0.20)
+                return _StubConn()
+
+        def _stub_register_vector(_conn):
+            pg_events["registered"] = True
+
+        psycopg = _StubPsycopg
+        register_vector = _stub_register_vector
+        pg_res = bench_pgvector("", vecs_pg, q_pg, gt_pg, "cosine", 3,
+                                dsn="postgresql://u:p@localhost/db", table_name="stub_pg_tbl")
+        check("pgvector stub setup timer captures connect (FIND-253)",
+              pg_res is not None and pg_res["setup_time_ms"] >= 180.0,
+              f"setup_time_ms={None if pg_res is None else pg_res['setup_time_ms']:.1f}")
+        check("pgvector stub ingest excludes connect",
+              pg_res is not None and pg_res["ingest_throughput"] > len(vecs_pg) / 0.10,
+              f"ingest_qps={None if pg_res is None else pg_res['ingest_throughput']:.1f}")
+        check("pgvector stub index timer captures CREATE INDEX",
+              pg_res is not None and pg_res["index_time_ms"] >= 40.0 and "hnsw" in pg_events["index_sql"],
+              f"index_time_ms={None if pg_res is None else pg_res['index_time_ms']:.1f}")
+        check("pgvector stub registers vector and tears down cleanly",
+              pg_events["registered"] and pg_events["drops"] >= 2 and pg_events["closed"],
+              f"events={pg_events}")
+    finally:
+        HAS_PGVECTOR, psycopg, register_vector = orig_pg
+
     print(f"\nSelf-test: {total - len(failures)}/{total} PASS")
     return 0 if not failures else 1
 
@@ -1043,9 +1346,10 @@ def main():
     parser.add_argument("--self-test", action="store_true",
                         help="Run the offline measurement-region self-test (stub engine, no data) and exit.")
     parser.add_argument("--engines", type=str, default="vanta,lance,chroma,qdrant",
-                        help="Comma-separated engines to benchmark on the SAME HW, no docker. "
-                             "Available: vanta,lance,chroma,qdrant,milvus. Missing clients are skipped "
-                             "and reported as 'not measured' in the honest table (PERF-03).")
+                        help="Comma-separated engines to benchmark. Default no-docker set: "
+                             "vanta,lance,chroma,qdrant. Available: vanta,lance,chroma,qdrant,milvus,pgvector "
+                             "(pgvector requires psycopg, pgvector and PGVECTOR_DSN). Missing clients are "
+                             "skipped and reported as 'not measured' in the honest table (PERF-03, FIND-314).")
     args = parser.parse_args()
 
     if args.self_test:
@@ -1082,13 +1386,7 @@ def main():
     # Embedded local modes (Qdrant path=, Milvus milvus-lite uri=) are directly
     # comparable to VantaDB/LanceDB/ChromaDB without a server or container.
     # Missing clients are skipped gracefully and reported as "not measured".
-    engine_registry = {
-        "vanta": (bench_vantadb, os.path.join(args.db_dir, "vanta_db"), {"batch_size": args.batch_size}),
-        "lance": (bench_lancedb, os.path.join(args.db_dir, "lance_db"), {}),
-        "chroma": (bench_chromadb, os.path.join(args.db_dir, "chroma_db"), {}),
-        "qdrant": (bench_qdrant, os.path.join(args.db_dir, "qdrant_db"), {}) if HAS_QDRANT else None,
-        "milvus": (bench_milvus, os.path.join(args.db_dir, "milvus_db.db"), {}) if HAS_MILVUS else None,
-    }
+    engine_registry = build_engine_registry(args.db_dir, args.batch_size)
     requested = [e.strip().lower() for e in args.engines.split(",") if e.strip()]
     engines = []
     for name in requested:
@@ -1097,7 +1395,15 @@ def main():
             continue
         entry = engine_registry[name]
         if entry is None:
-            print(f"[SKIP] Engine '{name}' not measured: client library not installed.")
+            if name == "pgvector":
+                reason = (
+                    'client libraries not installed (pip install "psycopg[binary]" pgvector)'
+                    if not HAS_PGVECTOR
+                    else "PGVECTOR_DSN not set"
+                )
+                print(f"[SKIP] Engine '{name}' not measured: {reason}.")
+            else:
+                print(f"[SKIP] Engine '{name}' not measured: client library not installed.")
             continue
         engines.append((name, entry[0], entry[1], entry[2]))
 
@@ -1114,6 +1420,8 @@ def main():
             gc.collect()
             try:
                 res = bench_fn(path, train_vectors, test_vectors, ground_truth, metric, args.top_k, **kwargs)
+                if res is None:
+                    break
                 runs.append(res)
             except Exception as e:
                 print(f"  ERROR: Failed to benchmark {name} (run {i+1}): {e}")

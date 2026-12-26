@@ -68,6 +68,7 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
 import sqlite3
 import statistics
@@ -103,6 +104,18 @@ try:
     HAS_SQLITE_VEC = True
 except ImportError:
     HAS_SQLITE_VEC = False
+
+# Optional external engine (FIND-314): PostgreSQL + pgvector via psycopg v3.
+# Opt-in via `--engines ...,pgvector` + `PGVECTOR_DSN`; never part of the default
+# no-docker run.
+try:
+    import psycopg
+    from pgvector.psycopg import register_vector
+    HAS_PGVECTOR = True
+except ImportError:
+    psycopg = None
+    register_vector = None
+    HAS_PGVECTOR = False
 
 # ---------------------------------------------------------------------------
 # 1. Dataset registry (BEIR via HuggingFace mirror)
@@ -580,6 +593,166 @@ def bench_sqlite_vec(corpus_vecs, query_vecs, top_k, workdir):
     return preds, query_ms, ingest_s
 
 
+_PGVECTOR_TABLE_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def _pgvector_sql(dim, table_name="beir_pgvector_items"):
+    """Build validated cosine-similarity SQL statements for pgvector (FIND-314)."""
+    if not isinstance(dim, int) or dim <= 0:
+        raise ValueError(f"pgvector dim must be a positive int, got {dim!r}")
+    if not _PGVECTOR_TABLE_RE.match(table_name):
+        raise ValueError(f"Invalid pgvector table name: {table_name!r}")
+    index_name = f"{table_name}_hnsw_idx"
+    return {
+        "table": table_name,
+        "index": index_name,
+        "extension": "CREATE EXTENSION IF NOT EXISTS vector",
+        "drop": f"DROP TABLE IF EXISTS {table_name}",
+        "create": f"CREATE TABLE {table_name} (id BIGINT PRIMARY KEY, embedding vector({dim}))",
+        "insert": f"INSERT INTO {table_name} (id, embedding) VALUES (%s, %s)",
+        "create_index": (
+            f"CREATE INDEX {index_name} ON {table_name} "
+            f"USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 100)"
+        ),
+        "query": f"SELECT id FROM {table_name} ORDER BY embedding <=> %s LIMIT %s",
+    }
+
+
+def _format_pgvector_literal(vec):
+    """Format a 1D finite float vector as a PostgreSQL pgvector text literal."""
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        raise ValueError("pgvector vector must be non-empty")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("pgvector vector contains NaN or Inf")
+    return "[" + ",".join(f"{float(x):.8g}" for x in arr) + "]"
+
+
+def _pkg_version(name):
+    """Installed distribution version, or 'not-installed'."""
+    import importlib.metadata as md
+    try:
+        return md.version(name)
+    except md.PackageNotFoundError:
+        return "not-installed"
+
+
+def bench_pgvector(corpus_vecs, query_vecs, top_k, workdir, dsn=None, table_name=None):
+    """PostgreSQL + pgvector via psycopg v3 (optional external server, FIND-314).
+
+    Follows FIND-253 timer separation: setup (connect + extension + table +
+    payload prep), ingest (executemany + commit), and index (HNSW build) are
+    timed separately. Returns `(preds, query_ms, ingest_s, extra)` or `None`
+    when skipped cleanly (missing client library or `PGVECTOR_DSN`).
+    """
+    if not HAS_PGVECTOR:
+        print('[SKIP] pgvector not measured: install `pip install "psycopg[binary]" pgvector`.')
+        return None
+    resolved_dsn = (dsn if dsn is not None else os.environ.get("PGVECTOR_DSN", "")).strip()
+    if not resolved_dsn:
+        print("[SKIP] pgvector not measured: PGVECTOR_DSN environment variable not set.")
+        return None
+
+    dim = int(corpus_vecs.shape[1])
+    tbl = table_name or f"beir_pgvec_{os.getpid()}_{time.time_ns() % 1_000_000_000}"
+    sql = _pgvector_sql(dim, tbl)
+    conn = None
+    try:
+        # 0. Setup (FIND-253): connect + extension + adapter + table + payload prep.
+        setup_t0 = time.perf_counter()
+        conn = psycopg.connect(resolved_dsn)
+        with conn.cursor() as cur:
+            cur.execute(sql["extension"])
+            register_vector(conn)
+            cur.execute(sql["drop"])
+            cur.execute(sql["create"])
+        conn.commit()
+        rows = [
+            (int(i), np.asarray(corpus_vecs[i], dtype=np.float32))
+            for i in range(len(corpus_vecs))
+        ]
+        setup_s = time.perf_counter() - setup_t0
+
+        # 1. Ingest: insert calls + commit only.
+        t0 = time.perf_counter()
+        with conn.cursor() as cur:
+            cur.executemany(sql["insert"], rows)
+        conn.commit()
+        ingest_s = time.perf_counter() - t0
+
+        # 2. Index creation (HNSW, M=16, efConstruction=100).
+        idx_t0 = time.perf_counter()
+        with conn.cursor() as cur:
+            cur.execute(sql["create_index"])
+        conn.commit()
+        index_s = time.perf_counter() - idx_t0
+
+        # 3. Warm-up (not measured).
+        with conn.cursor() as cur:
+            for q in query_vecs[: min(10, len(query_vecs))]:
+                cur.execute(sql["query"], (np.asarray(q, dtype=np.float32), top_k))
+                cur.fetchall()
+
+        # 4. Queries.
+        query_ms, preds = [], []
+        with conn.cursor() as cur:
+            for q in query_vecs:
+                q_arr = np.asarray(q, dtype=np.float32)
+                t1 = time.perf_counter()
+                cur.execute(sql["query"], (q_arr, top_k))
+                fetched = cur.fetchall()
+                query_ms.append((time.perf_counter() - t1) * 1000.0)
+                preds.append([int(r[0]) for r in fetched])
+    finally:
+        if conn is not None:
+            for step in ("rollback", "drop", "close"):
+                try:
+                    if step == "rollback":
+                        conn.rollback()
+                    elif step == "drop":
+                        with conn.cursor() as cur:
+                            cur.execute(sql["drop"])
+                        conn.commit()
+                    else:
+                        conn.close()
+                except Exception as exc:  # noqa: BLE001 — teardown must not mask run errors
+                    print(f"[WARN] pgvector teardown ({step}): {exc}")
+    extra = {
+        "setup_time_ms": round(setup_s * 1000.0, 3),
+        "index_time_ms": round(index_s * 1000.0, 3),
+    }
+    return preds, query_ms, ingest_s, extra
+
+
+ENGINE_REGISTRY = {
+    "vanta": bench_vanta,
+    "sqlite-vec": bench_sqlite_vec,
+    "pgvector": bench_pgvector,
+}
+
+
+def resolve_engines(requested, pgvector_dsn=None):
+    """Filter requested CLI engine names against ENGINE_REGISTRY and optional deps."""
+    dsn = (pgvector_dsn if pgvector_dsn is not None else os.environ.get("PGVECTOR_DSN", "")).strip()
+    engines = []
+    for name in requested:
+        if name not in ENGINE_REGISTRY:
+            print(f"[WARN] unknown engine '{name}' — skipping")
+            continue
+        if name == "sqlite-vec" and not HAS_SQLITE_VEC:
+            print("[SKIP] sqlite-vec not installed (pip install sqlite-vec)")
+            continue
+        if name == "pgvector":
+            if not HAS_PGVECTOR:
+                print('[SKIP] pgvector not installed (pip install "psycopg[binary]" pgvector)')
+                continue
+            if not dsn:
+                print("[SKIP] pgvector not measured: PGVECTOR_DSN not set")
+                continue
+        engines.append(name)
+    return engines
+
+
 # ---------------------------------------------------------------------------
 # 5. Metrics — recall@k vs qrels (MTEB/TREC) + index fidelity vs exact kNN
 # ---------------------------------------------------------------------------
@@ -820,6 +993,99 @@ def run_self_test():
           summary_bench_id("scifact") == "beir_scifact"
           and summary_bench_id("local-mixed") == "beir_local-mixed")
 
+    # 11. optional pgvector engine: registry, skip guards, SQL builder, FIND-253 timers (FIND-314)
+    global HAS_PGVECTOR, psycopg, register_vector
+    orig_pg = (HAS_PGVECTOR, psycopg, register_vector)
+    try:
+        check("pgvector registered in BEIR registry", "pgvector" in ENGINE_REGISTRY)
+        HAS_PGVECTOR = False
+        check("resolve_engines skips pgvector without client libs",
+              resolve_engines(["vanta", "pgvector"], pgvector_dsn="postgresql://u:p@localhost/db") == ["vanta"])
+        check("bench_pgvector returns None without psycopg/pgvector",
+              bench_pgvector(cvecs, qvecs, 5, ".", dsn="postgresql://u:p@localhost/db") is None)
+
+        HAS_PGVECTOR = True
+        check("resolve_engines skips pgvector without PGVECTOR_DSN",
+              resolve_engines(["vanta", "pgvector"], pgvector_dsn="") == ["vanta"])
+        check("bench_pgvector returns None without PGVECTOR_DSN",
+              bench_pgvector(cvecs, qvecs, 5, ".", dsn="") is None)
+        check("resolve_engines enables pgvector when installed and PGVECTOR_DSN set",
+              resolve_engines(["vanta", "pgvector"], pgvector_dsn="postgresql://u:p@localhost/db") == ["vanta", "pgvector"])
+
+        sql_pg = _pgvector_sql(384, "beir_stub_tbl")
+        check("beir pgvector SQL uses cosine <=> and vector_cosine_ops",
+              "<=>" in sql_pg["query"] and "vector_cosine_ops" in sql_pg["create_index"])
+        bad_raised = 0
+        for bad_call in (
+            lambda: _pgvector_sql(0),
+            lambda: _pgvector_sql(8, "bad; DROP TABLE y"),
+            lambda: _format_pgvector_literal([]),
+            lambda: _format_pgvector_literal([0.1, float("inf")]),
+        ):
+            try:
+                bad_call()
+            except ValueError:
+                bad_raised += 1
+        check("beir pgvector SQL/literal rejects invalid inputs", bad_raised == 4, f"raised={bad_raised}")
+        check("beir pgvector literal format", _format_pgvector_literal([0.5, -1.0]) == "[0.5,-1]")
+
+        pg_events = {"drops": 0, "closed": False, "registered": False, "index_sql": ""}
+
+        class _StubCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, stmt, params=None):
+                if stmt.startswith("DROP TABLE"):
+                    pg_events["drops"] += 1
+                elif stmt.startswith("CREATE INDEX"):
+                    pg_events["index_sql"] = stmt
+                    time.sleep(0.05)
+
+            def executemany(self, stmt, seq):
+                time.sleep(0.005)
+
+            def fetchall(self):
+                return [(0,), (1,), (2,)]
+
+        class _StubConn:
+            def cursor(self):
+                return _StubCursor()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pg_events["closed"] = True
+
+        class _StubPsycopg:
+            @staticmethod
+            def connect(dsn):
+                time.sleep(0.20)
+                return _StubConn()
+
+        def _stub_register_vector(_conn):
+            pg_events["registered"] = True
+
+        psycopg = _StubPsycopg
+        register_vector = _stub_register_vector
+        pg_out = bench_pgvector(cvecs, qvecs, 3, ".", dsn="postgresql://u:p@localhost/db", table_name="beir_stub_tbl")
+        check("beir pgvector stub separates setup/ingest/index (FIND-253)",
+              pg_out is not None
+              and pg_out[3]["setup_time_ms"] >= 180.0
+              and pg_out[2] < 0.10
+              and pg_out[3]["index_time_ms"] >= 40.0
+              and "hnsw" in pg_events["index_sql"])
+        check("beir pgvector stub registers vector and tears down cleanly",
+              pg_events["registered"] and pg_events["drops"] >= 2 and pg_events["closed"])
+    finally:
+        HAS_PGVECTOR, psycopg, register_vector = orig_pg
 
     print(f"\nSelf-test: {total - len(failures)}/{total} PASS")
     return 0 if not failures else 1
@@ -943,7 +1209,8 @@ def main():
     parser.add_argument("--model", type=str, default="all-MiniLM-L6-v2", help="Embedding model (local ONNX)")
     parser.add_argument("--k", type=int, default=10, help="Headline k for the summary table (recall@k always reports 1/10/100)")
     parser.add_argument("--top-k", type=int, default=100, help="Retrieval depth per query")
-    parser.add_argument("--engines", type=str, default="vanta,sqlite-vec", help="Comma-separated: vanta,sqlite-vec")
+    parser.add_argument("--engines", type=str, default="vanta,sqlite-vec",
+                        help="Comma-separated: vanta,sqlite-vec,pgvector (pgvector requires psycopg, pgvector and PGVECTOR_DSN)")
     parser.add_argument("--limit-queries", type=int, default=0, help="Subsample N queries (0 = all; sampled with --seed)")
     parser.add_argument("--seed", type=int, default=42, help="Sampling seed (declared in the reproducible command)")
     parser.add_argument("--dataset-dir", type=str, default=os.path.join("benchmarks", "datasets"), help="Dataset cache dir")
@@ -977,15 +1244,7 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         raise SystemExit(f"ERROR: unknown model '{args.model}' (available: {list(MODELS)})")
 
     requested = [e.strip().lower() for e in args.engines.split(",") if e.strip()]
-    engines = []
-    for name in requested:
-        if name in ("vanta", "sqlite-vec"):
-            if name == "sqlite-vec" and not HAS_SQLITE_VEC:
-                print("[SKIP] sqlite-vec not installed (pip install sqlite-vec)")
-                continue
-            engines.append(name)
-        else:
-            print(f"[WARN] unknown engine '{name}' — skipping")
+    engines = resolve_engines(requested)
 
     print("=" * 60)
     print("   BEIR/MTEB recall@k benchmark (BENCH-02)                 ")
@@ -1030,6 +1289,12 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
                     filter_levels=not args.no_filter_profile, streaming=args.streaming,
                 )
                 extra = {"filtered": filtered, "streaming": stream}
+            elif name == "pgvector":
+                print("\npgvector...")
+                pg_out = bench_pgvector(corpus_vecs, query_vecs, args.top_k, workdir)
+                if pg_out is None:
+                    continue
+                preds, qms, ing, extra = pg_out
             else:
                 print("\nsqlite-vec...")
                 preds, qms, ing = bench_sqlite_vec(corpus_vecs, query_vecs, args.top_k, workdir)
@@ -1130,6 +1395,8 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
             "python": platform.python_version(),
             "vantadb_py": vantadb_version,
             "sqlite_vec": sqlite_vec_version,
+            "psycopg": _pkg_version("psycopg"),
+            "pgvector": _pkg_version("pgvector"),
         },
         "engine_config": {
             # VantaDB routes to the flat exact scan when nodes <= flat_threshold
