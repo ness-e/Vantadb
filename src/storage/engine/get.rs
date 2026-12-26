@@ -752,11 +752,6 @@ impl StorageEngine {
         let mut slots: Vec<Option<UnifiedNode>> = vec![None; ids.len()];
         let mut hits = 0usize;
 
-        let ids_with_keys: Vec<(u128, Vec<u8>)> = ids
-            .iter()
-            .map(|id| (*id, id.to_le_bytes().to_vec()))
-            .collect();
-
         let mut remaining_indices: Vec<usize> = Vec::new();
         // FIND-936: sampled before anything is materialized — a bump between
         // here and the fill means a writer invalidated the cache, so the fill is
@@ -782,6 +777,9 @@ impl StorageEngine {
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis() as u64;
+                        // Mandatory clone: public `get_many` returns owned
+                        // `UnifiedNode` values while `volatile` retains its
+                        // cached copy (changing to `Arc` would break public API).
                         slots[i] = Some(node.clone());
                         hits += 1;
                     } else {
@@ -799,6 +797,9 @@ impl StorageEngine {
                         {
                             continue;
                         }
+                        // Mandatory clone: public `get_many` returns owned
+                        // `UnifiedNode` values while `volatile` retains its
+                        // cached copy (changing to `Arc` would break public API).
                         slots[i] = Some(node.clone());
                         hits += 1;
                     } else {
@@ -819,10 +820,13 @@ impl StorageEngine {
         probe::bump(&probe::PROBE.ids, ids.len() as u64);
         probe::bump(&probe::PROBE.cache_hits, hits as u64);
 
-        let remaining_keys: Vec<&[u8]> = remaining_indices
+        // FIND-1168: encode only missed IDs as contiguous stack arrays `[u8; 16]`
+        // (0 key allocations on 100% cache hit; 1 allocation on miss vs N `Vec<u8>`s).
+        let remaining_key_bytes: Vec<[u8; 16]> = remaining_indices
             .iter()
-            .map(|&i| ids_with_keys[i].1.as_slice())
+            .map(|&i| ids[i].to_le_bytes())
             .collect();
+        let remaining_keys: Vec<&[u8]> = remaining_key_bytes.iter().map(|k| k.as_slice()).collect();
 
         let backend_started = probe::start(probe_on);
         let backend_results = self
@@ -910,32 +914,36 @@ impl StorageEngine {
             }
 
             let vector_started = probe::start(probe_on);
-            // Now that the candidate survived both gates, its index-resident
-            // payload is worth the clone (legacy rescue below reads it). A node
-            // removed from the index between the two lookups is still skipped,
-            // exactly like the single `node_view` did.
-            let Some(index_vec) = hnsw.stored_vector(id) else {
-                continue;
-            };
-            // ADR-0057 W3: in an encrypted segment the payload lives inside the
-            // decrypted node blob, not in the mapping.
-            let vstore = self.vstore_segment_reader(seg_id, id)?;
-            let node_bytes = vstore.node_bytes(local_off)?;
-
             let kind = crate::node::NodeFlags::vector_kind(header.flags);
             let vector = if kind == 0 && header.vector_len == 0 {
                 // legacy pre-ADR-032 rescue: kind 0 with len==0 takes the
                 // index-resident quantized payload when there is one.
-                if let crate::node::VectorRepresentations::Binary(b) = &index_vec {
-                    VectorRepresentations::Binary(b.clone())
-                } else if let crate::node::VectorRepresentations::SQ8(d, s) = &index_vec {
-                    VectorRepresentations::SQ8(d.clone(), *s)
-                } else if let crate::node::VectorRepresentations::Turbo(t) = &index_vec {
-                    VectorRepresentations::Turbo(t.clone())
-                } else {
-                    VectorRepresentations::None
+                let Some(index_vec) = hnsw.stored_vector(id) else {
+                    continue;
+                };
+                // Parity with `materialize_row`: verify segment readability and
+                // AEAD blob integrity on encrypted segments even when rescuing
+                // the vector from HNSW (plaintext segments return a borrowed
+                // mmap slice with zero allocation).
+                let vstore = self.vstore_segment_reader(seg_id, id)?;
+                let _ = vstore.node_bytes(local_off)?;
+                match index_vec {
+                    VectorRepresentations::Binary(b) => VectorRepresentations::Binary(b),
+                    VectorRepresentations::SQ8(d, s) => VectorRepresentations::SQ8(d, s),
+                    VectorRepresentations::Turbo(t) => VectorRepresentations::Turbo(t),
+                    _ => VectorRepresentations::None,
                 }
             } else {
+                // FIND-1168: avoid cloning the index-resident vector on the
+                // non-legacy hot path while preserving the removal check
+                // between the two lookups.
+                if !hnsw.contains_node(id) {
+                    continue;
+                }
+                // ADR-0057 W3: in an encrypted segment the payload lives inside
+                // the decrypted node blob, not in the mapping.
+                let vstore = self.vstore_segment_reader(seg_id, id)?;
+                let node_bytes = vstore.node_bytes(local_off)?;
                 // FIND-591: shared, alignment-agnostic decoders — `None`
                 // means corrupt bounds and the node is skipped, exactly
                 // like every inline branch did.

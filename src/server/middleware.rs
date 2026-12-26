@@ -467,7 +467,24 @@ async fn read_body_json(
     Ok(value)
 }
 
+/// Resolve a bounded-cardinality `route` label for Prometheus HTTP metrics.
+///
+/// Prefers Axum's [`axum::extract::MatchedPath`] route template (e.g.
+/// `/api/v2/records/{ns}/{key}`) so dynamic path parameters never explode time
+/// series cardinality. Falls back to `"<unmatched>"` for 404/unmatched paths.
+fn metric_route_label(req: &Request) -> std::borrow::Cow<'static, str> {
+    req.extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|mp| std::borrow::Cow::Owned(mp.as_str().to_owned()))
+        .unwrap_or(std::borrow::Cow::Borrowed("<unmatched>"))
+}
+
 /// Axum middleware that records HTTP request duration and status metrics.
+///
+/// Uses [`axum::extract::MatchedPath`] for the Prometheus `route` label
+/// (`"<unmatched>"` when absent) to prevent unbounded label cardinality.
+/// Migration note (FIND-1168): dashboards/alerts that matched expanded raw
+/// paths must switch to route templates.
 ///
 /// Also captures the caller's tracing id (SRV-02): the first match of
 /// `x-request-id` / `x-tracing-id` / `traceparent` is exposed to handlers via
@@ -475,7 +492,7 @@ async fn read_body_json(
 pub async fn request_metrics_middleware(mut req: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = req.method().to_string();
-    let route = req.uri().path().to_string();
+    let route = metric_route_label(&req);
     let request_id = extract_request_id(req.headers());
     if let Some(id) = &request_id {
         req.extensions_mut().insert(RequestId(Some(id.clone())));
@@ -486,7 +503,7 @@ pub async fn request_metrics_middleware(mut req: Request, next: Next) -> Respons
     }
     let res = next.run(req).instrument(span).await;
     let status = res.status();
-    metrics::record_http_request(&method, &route, status.as_u16(), start);
+    metrics::record_http_request(&method, route.as_ref(), status.as_u16(), start);
     res
 }
 
@@ -598,5 +615,86 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         assert_eq!(client_ip(&req, &[]), "198.51.100.5");
+    }
+
+    #[test]
+    fn metric_route_label_falls_back_to_unmatched_without_matched_path() {
+        let req = Request::builder()
+            .uri("/api/v2/records/ns-1/secret-key-999")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(metric_route_label(&req), "<unmatched>");
+    }
+
+    #[cfg(feature = "prometheus")]
+    #[tokio::test]
+    async fn request_metrics_middleware_uses_matched_path_template() {
+        use axum::{routing::get, Router};
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route("/test-f1168/items/{id}", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(request_metrics_middleware));
+
+        let req = Request::builder()
+            .uri("/test-f1168/items/secret-id-f1168")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let counter = crate::metrics::HTTP_REQUESTS_TOTAL
+            .as_ref()
+            .expect("HTTP_REQUESTS_TOTAL registered");
+        assert!(
+            counter
+                .with_label_values(&["GET", "/test-f1168/items/{id}", "200"])
+                .get()
+                >= 1,
+            "expected template route label /test-f1168/items/{{id}}"
+        );
+        let exported = crate::metrics::export_metrics_text();
+        assert!(
+            !exported.contains("/test-f1168/items/secret-id-f1168"),
+            "raw expanded path must not leak into Prometheus labels"
+        );
+    }
+
+    #[cfg(feature = "prometheus")]
+    #[tokio::test]
+    async fn request_metrics_middleware_bounds_unmatched_paths() {
+        use axum::{routing::get, Router};
+        use tower::ServiceExt;
+
+        let counter = crate::metrics::HTTP_REQUESTS_TOTAL
+            .as_ref()
+            .expect("HTTP_REQUESTS_TOTAL registered");
+        let before = counter
+            .with_label_values(&["GET", "<unmatched>", "404"])
+            .get();
+
+        let app = Router::new()
+            .route("/test-f1168/only", get(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(request_metrics_middleware));
+
+        let req = Request::builder()
+            .uri("/test-f1168/missing/random-token-404")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let after = counter
+            .with_label_values(&["GET", "<unmatched>", "404"])
+            .get();
+        assert!(
+            after > before,
+            "unmatched 404 request must increment (GET, <unmatched>, 404) counter (before={before}, after={after})"
+        );
+        let exported = crate::metrics::export_metrics_text();
+        assert!(
+            !exported.contains("/test-f1168/missing/random-token-404"),
+            "unmatched raw path must not leak into Prometheus labels"
+        );
     }
 }

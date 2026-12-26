@@ -165,15 +165,26 @@ impl CacheWarmer {
             }
             return;
         }
+        // NOTE (FIND-1168): recording all n(n-1)/2 unordered pairs is
+        // inherently Ω(n²) in time and space (enforced by
+        // `find935_record_co_access_cost_by_batch_size` and bounded by
+        // `MAX_CO_ACCESS_PAIRS`; `FIND-935` already removed this from
+        // `get_many_where`). Use a single `Entry` lookup per pair instead of
+        // the previous `contains_key` + `entry().or_insert(0)` + `get()`.
         let mut new_pairs = 0usize;
         for (i, &a) in ids.iter().enumerate() {
             let entry = table.entry(a).or_default();
             for &b in &ids[i + 1..] {
-                if !entry.contains_key(&b) {
-                    new_pairs += 1;
+                match entry.entry(b) {
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        let count = e.get_mut();
+                        *count = count.saturating_add(1);
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(1);
+                        new_pairs += 1;
+                    }
                 }
-                *entry.entry(b).or_insert(0) =
-                    entry.get(&b).copied().unwrap_or(0).saturating_add(1);
             }
         }
         if new_pairs > 0 {
@@ -268,6 +279,7 @@ impl CacheWarmer {
     /// (the latch must not be monotonic on long-running servers). This runs
     /// at most once per 1000 events, so there is one latch transition per
     /// threshold crossing — no thrashing.
+    #[tracing::instrument(skip(self), level = "debug")]
     pub fn decay(&self) {
         let mut table = self.co_access.write();
         table.retain(|_, related| {
