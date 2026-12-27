@@ -15,7 +15,7 @@ verified_by: "Historial de verificación: docs/dev/avance/historial/backlog-hist
 > **Backlog de negocio:** [`docs/dev/Backlog-negocio.md`](Backlog-negocio.md) — filas que requieren abogado/pago/decisión humana/publicación (criterio Gate P, split RES-15-C 2026-09-03). Este archivo es solo técnico: lo ejecutable por agentes.
 > **Historial de syncs y migraciones:** `docs/dev/avance/historial/backlog-history.md` (último sweep mayor: 2026-08-26 — P37 DAUD-01..09 → historial vía DESKTOP-QW5; previo 2026-08-25 — limpieza P35/P38/P39 + auditoría docs/research)
 > **Formato:** esquema canónico de 10 columnas (`.opencode/references/backlog-format.md`; migrado 2026-09-30). Filas completadas: **eliminadas** de las tablas (registro en `docs/dev/avance/`); sin tachados ni ✅ en tablas activas.
-> **Total open items:** recalculado el 2026-12-26 tras cerrar Wave 1 de Batch 6 (`12/14`): **31 filas** (**16 `🆕 Pendiente`**, **6 `🟡 Pendiente`**, **2 `⏸️ Icebox`**, **6 `⏸️ Bloqueada`**, **1 `🔮 Futuro`**). ⚠️ **Cuidado con el censo**: un patron `[A-Z]+-[A-Z0-9]+` **pierde** los IDs con digito en el prefijo (`H3-05`, `JS-01`): este recuento usa `[A-Z][A-Z0-9]*-[A-Z0-9]+`. **Histórico:** 37 filas tras Wave 0 de Batch 6; 43 filas tras Batch 5 y `FIND-1123`; 44 filas tras Batch 5; 120 filas al 2026-12-21; 279 filas al 2026-11-27.
+> **Total open items:** recalculado el 2026-12-26 tras cerrar Batch 6/6 (`14/14`): **29 filas** (**14 `🆕 Pendiente`**, **6 `🟡 Pendiente`**, **2 `⏸️ Icebox`**, **6 `⏸️ Bloqueada`**, **1 `🔮 Futuro`**). ⚠️ **Cuidado con el censo**: un patron `[A-Z]+-[A-Z0-9]+` **pierde** los IDs con digito en el prefijo (`H3-05`, `JS-01`): este recuento usa `[A-Z][A-Z0-9]*-[A-Z0-9]+`. **Histórico:** 31 filas tras Wave 1 de Batch 6; 37 filas tras Wave 0 de Batch 6; 43 filas tras Batch 5 y `FIND-1123`; 44 filas tras Batch 5; 120 filas al 2026-12-21; 279 filas al 2026-11-27.
 ---
 
 ## Exec Summary
@@ -258,8 +258,6 @@ Hallazgos >= medium derivados de reportes de auditoría. Fuente: `Notion/Reviews
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |----|-----------|----------|---------------|----------|-----------|--------|-------------|------------|--------------|
-| `H3-06` | — | **Residuales** | `varios` | 🟢 0.5h | 🟡 Baja | 🆕 Pendiente | skills upstream `/build` (3 SKILL.md: decidir), `PLAN-ACCION-UNIFICADO.md:122` (histórico), doble listado `/pipeline task` en vanta-engine/worker, housekeeping `verify-log.jsonl` (untrack — hecho). | Origen: auditoría harness 2026-09-25 | — |
-| `H3-07` | — | **OpenCode V2 shapes** | `.opencode/agents/*`, `opencode.jsonc`, `AGENTS.md` | 🟡 1d | 🟡 Baja | 🆕 Pendiente | evaluar migrar `permission:` maps V1 → `permissions` V2 en `agents/*.md` (compat hoy), verificar `commands` file-based + `references` V2; documentar `instructions` no-op (no usar). | Origen: auditoría harness 2026-09-25 | — |
 
 
 ---

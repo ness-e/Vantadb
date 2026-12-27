@@ -333,3 +333,15 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** corregir reporte falso de `-WhatIf`, precedencia `-join`, corte seguro en `## ` y UTF-8 sin BOM en `rotate-memory.ps1`, ejecutar rotación y actualizar `ROTATION.md`.
 - **Resultado:** ✅ `decisions.md` (`402L/77.7 KB → 200L/36.7 KB`), `lessons.md` (`639L/136.5 KB → 200L/44.6 KB`), creados `archive/*-archive-2026-12-26.md` sin duplicados, `B6-A1..A4` / `A1–A4` / `Batch 5` preservados, `enforcement/sessions` `6 → 5`, `verify-log.jsonl` `599L → 200L`. Review P2-01 Fast: **`APPROVE`**.
 - **Commit:** `f33d60e51` (repo padre) · `7f72da7` (repo `.opencode`, sin push)
+
+### H3-06: residuales del harness (doble `/pipeline task` y `verify-log.jsonl` untracked)
+- **Fecha:** 2026-12-26
+- **Objetivo:** consolidar las líneas duplicadas `- /pipeline task` en `vanta-arch.md`, `vanta-engine.md` y `vanta-worker.md`, verificar `verify-log.jsonl` sin trackear en ambos repos y respetar `~/.agents/skills/` global.
+- **Resultado:** ✅ `1` entrada `- /pipeline task` por agente sin pérdida semántica, `verify-log.jsonl` untracked en `VantaDB` y `.opencode/`, `PLAN-ACCION-UNIFICADO.md` confirmado borrado en `a92ff22f1`, `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico). Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `ebcf068c8` (repo padre) · `7f098ef` (repo `.opencode`, sin push)
+
+### H3-07: migración nativa de config V2 (`permissions:` Ruleset en 11 agentes + checker)
+- **Fecha:** 2026-12-26
+- **Objetivo:** migrar los 11 `.opencode/agents/vanta-*.md` de `permission:` V1 a `permissions:` V2 Ruleset (`B6-A3`) preservando comentarios `# TSYS11:` y actualizar `dev-tools/check-harness-contract.mjs` en el mismo cambio.
+- **Resultado:** ✅ `11/11` agentes migrados (`0` V1 restantes), paridad `11/11` exacta en `opencode debug agents` (`MISMATCH_COUNT=0`), `frontmatterOf`/`v2PermissionRules` + *last-rule-wins* en `subagentOf` sin fallback V1 en archivos V2 + fixture V2 (`141/141 self-test fixtures passed`, `--root .` `16/17 ok`). Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `0bae36026` (repo padre) · `f849de5` (repo `.opencode`, sin push)

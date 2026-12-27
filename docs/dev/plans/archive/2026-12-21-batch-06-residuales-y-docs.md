@@ -1,14 +1,14 @@
 ---
 title: "Plan de ejecución: Batch 6/6 — residuales, repo y harness"
 kind: plan
-status: active
+status: archived
 description: "Sexto y último lote (14 tareas) del plan-batch: repo/docs (FIND-1172/73), evals (FIND-207, MEMG-23), secretos (FIND-1065), harness H3-03/04/06/07, memoria MEMG-22, benchmarks FIND-314, MGR-15/18/20. Paso 0 verificado por subagente read-only por tarea."
 ---
 
 # Plan de Ejecución: Batch 6/6 — residuales, repo y harness
 
 > **Inicio:** 2026-12-21
-> **Estado:** ⏳ EN PROGRESO
+> **Estado:** ✅ COMPLETED (14/14 — 2026-12-26) · archivado en `docs/dev/plans/archive/2026-12-21-batch-06-residuales-y-docs.md`
 > **Fuente:** `docs/dev/Backlog.md` (113 pendientes) → lote del usuario en esta sesión
 > **Regla del lote:** `todas se ejecutan` (sobre las seleccionadas) — **Fuente del lote:** `usuario`
 > **Exclusiones del usuario (2026-12-21):** «excluir las bloqueadas y las que no sean de codigo» → fuera del batch: `NOT-06`, `MKT-19`, `FIND-334`, `FIND-654`, `OLD-01`, `FIND-272`, `FIND-333`, `FIND-1174` (corrección en Notion vía sesión del owner) y `DIST-18` (publicación con tokens del owner; la decisión del owner de publicar vanta-proxy en 0.10.0 queda registrada en el Plan 1).
@@ -25,7 +25,7 @@ description: "Sexto y último lote (14 tareas) del plan-batch: repo/docs (FIND-1
 | ❌ SKIP | 0 |
 | 🔴 BLOQUEADO | 0 |
 
-Status: ⬇️ downhill = 2 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas · **Wave 0:** 6/6 ✅ (`d2a1e2508`, `e3343f422`, `395c2e751`/`e33d388`, `7883d69ce`, `c8b3b9b63`, `c300a7be5`; drift `public-api.txt` aislado en `c8b5b720f`) · **Wave 1:** 6/6 ✅ (`5e212745d`, `d3d3e259e`/`c8f439b`, `f33d60e51`/`7f72da7`, `b30e6e616`, `bef5d1002`, `483e22393`; fix `md_import.rs` en `d3f275cc5`) · **Review 10/14: OK**
+Status: ⬇️ downhill = 0 steps pendientes · ⬆️ uphill = 0 incógnitas abiertas · **Wave 0:** 6/6 ✅ (`d2a1e2508`, `e3343f422`, `395c2e751`/`e33d388`, `7883d69ce`, `c8b3b9b63`, `c300a7be5`; drift `public-api.txt` aislado en `c8b5b720f`) · **Wave 1:** 6/6 ✅ (`5e212745d`, `d3d3e259e`/`c8f439b`, `f33d60e51`/`7f72da7`, `b30e6e616`, `bef5d1002`, `483e22393`; fix `md_import.rs` en `d3f275cc5`) · **Wave 2:** 2/2 ✅ (`ebcf068c8`/`7f098ef`, `0bae36026`/`f849de5`) · **Review 14/14: OK**
 
 > **Premisas re-definidas por el Paso 0:** `FIND-1065` (token Discord ya redactado; quedan 7 tokens en claro fuera del repo), `FIND-207` (self-test de `head_to_head.py` rojo hoy), `H3-03` (rotación no aplicada desde 2026-12-07), `H3-06` (la ruta del plan de acción está borrada; doble listado en 3 agentes), `H3-07` (`instructions` no es no-op en v2.6.6), `MEMG-22` (`record.rs` mide 59 667 B), `MGR-15` (refs de snapshot/export refutadas), `MGR-18` (`heat` es popularidad, no fiabilidad).
 
@@ -47,8 +47,8 @@ Status: ⬇️ downhill = 2 steps pendientes · ⬆️ uphill = 0 incógnitas ab
 | MGR-15 | 1 | `src/skills.rs`, `vanta-memory/src/core/dream/`, `docs/dev/research/mgr-15-*.md` | MGR-07 (Plan 5), MGR-08 (Plan 2) | `cargo nextest run --profile audit -p vantadb --test skills_smoke` + `-p vanta-memory --test dreaming --test adr_bugfix_tests` + `-p vantadb-mcp --test skills_tests --test dream_tests` | `docs/dev/tasks/complete/MGR-15.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ DONE (`483e22393`) |
 | MGR-20 | 1 | `docs/dev/research/mgr-20-adoption-plan.md` | usuarios externos en beta (humano) | `node scripts/docs/check-links.mjs; node scripts/docs/check-docs.mjs; node scripts/docs/gen-index.mjs --check` | `docs/dev/tasks/complete/MGR-20.md` | 2d | 🟡 | 🟠 Media | 🟨 | ✅ DONE (`b30e6e616`) |
 | FIND-1065 | 1 | `.env.tokens` (untracked), `docs/dev/Backlog.md` | rotación del owner (`TOKEN-ROTATION.md`) | `git check-ignore -v .env.tokens` + conteo de asignaciones con valor (hoy 7; 0 = limpio) | `docs/dev/tasks/complete/FIND-1065.md` | 1h | 🟢 | 🟡 Baja | 🟩 | ✅ DONE (`5e212745d`) |
-| H3-06 | 2 | `.opencode/agents/vanta-engine.md`, `vanta-worker.md`, `vanta-arch.md` | H3-05 (Plan 2) | `rg -n '^- \`/pipeline task\`' .opencode/agents/vanta-engine.md .opencode/agents/vanta-worker.md` + `git ls-files .opencode/task-system/enforcement/verify-log.jsonl` → vacío | `docs/dev/tasks/H3-06.md` | 0.5h | 🟢 | 🟡 Baja | 🟩 | ⬜ PENDING |
-| H3-07 | 2 | `opencode.jsonc`, `.opencode/agents/*.md`, `dev-tools/check-harness-contract.mjs` | H3-06 (mismos ficheros) | `cd .opencode; node ../dev-tools/check-harness-contract.mjs --root ..` + `opencode debug agents` | `docs/dev/tasks/H3-07.md` | 1d | 🟡 | 🟠 Media | 🟨 | ⬜ PENDING |
+| H3-06 | 2 | `.opencode/agents/vanta-engine.md`, `vanta-worker.md`, `vanta-arch.md` | H3-05 (Plan 2) | `rg -n '^- \`/pipeline task\`' .opencode/agents/vanta-engine.md .opencode/agents/vanta-worker.md` + `git ls-files .opencode/task-system/enforcement/verify-log.jsonl` → vacío | `docs/dev/tasks/complete/H3-06.md` | 0.5h | 🟢 | 🟡 Baja | 🟩 | ✅ DONE (`ebcf068c8` / `7f098ef`) |
+| H3-07 | 2 | `opencode.jsonc`, `.opencode/agents/*.md`, `dev-tools/check-harness-contract.mjs` | H3-06 (mismos ficheros) | `cd .opencode; node ../dev-tools/check-harness-contract.mjs --root ..` + `opencode debug agents` | `docs/dev/tasks/complete/H3-07.md` | 1d | 🟡 | 🟠 Media | 🟨 | ✅ DONE (`0bae36026` / `f849de5`) |
 
 ### Task 1: FIND-1173 — Harness: números stale y dependencia cruzada
 
