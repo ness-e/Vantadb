@@ -2464,8 +2464,14 @@ mod wire08_rrf_tests {
             }),
         };
 
+        // FIND-1156: el embedder del entorno por defecto es Ollama
+        // (localhost:11434); el seam de test evita depender de un servicio vivo.
+        let embedder: crate::physical_plan::QueryEmbedder =
+            std::sync::Arc::new(|_text: &str| -> crate::error::Result<Option<Vec<f32>>> {
+                Ok(Some(vec![1.0, 0.0]))
+            });
         let warnings = capture_planner_warnings(|| {
-            let mut op = optimize_and_compile(&plan, &storage).unwrap();
+            let mut op = optimize_and_compile_with(&plan, &storage, Some(embedder)).unwrap();
             op.open().unwrap();
             let _ = drain(op.as_mut());
             op.close().unwrap();
