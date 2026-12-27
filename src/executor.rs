@@ -971,6 +971,18 @@ impl<'a> Executor<'a> {
 
     /// INSERT-MESSAGE path: syntactic sugar for chat threads (message node + belongs_to edge).
     fn execute_insert_message(&self, msg: InsertMessageStatement) -> Result<ExecutionResult> {
+        self.execute_insert_message_with_vec(msg, None)
+    }
+
+    /// Core implementation of [`Self::execute_insert_message`], accepting an
+    /// optional pre-computed vector override so tests can exercise
+    /// `validate_write_vector` deterministically without `remote-inference`
+    /// or external providers (FIND-1181).
+    fn execute_insert_message_with_vec(
+        &self,
+        msg: InsertMessageStatement,
+        vector_override: Option<Vec<f32>>,
+    ) -> Result<ExecutionResult> {
         StorageEngine::guard_write_allowed(&self.storage.config)?;
         // Normally we'd use a UUID generator, but for MVP we use a timestamp-based ID or random
         let msg_id = web_time::SystemTime::now()
@@ -991,7 +1003,24 @@ impl<'a> Executor<'a> {
             crate::node::FieldValue::String(msg.content.clone()),
         );
 
-        self.auto_embed_message(&mut node, &msg.content, msg_id);
+        match vector_override {
+            Some(vec) => {
+                node.vector = VectorRepresentations::Full(vec);
+                node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+            }
+            None => self.auto_embed_message(&mut node, &msg.content, msg_id),
+        }
+
+        // FIND-1181: validate the auto-embedded vector before persisting,
+        // matching INSERT/UPDATE (FIND-1132) so a broken provider cannot
+        // silently corrupt the index.
+        if let Some(stored) = node.vector.as_f32_slice() {
+            Self::validate_write_vector(
+                self.storage.vec_index().vector_dimension(),
+                stored,
+                "IQL INSERT MESSAGE VECTOR",
+            )?;
+        }
 
         // Now create relationship: MESSAGE -> belongs_to -> THREAD
         let belongs_to_id = self.storage.intern_label("belongs_to_thread");
@@ -3397,6 +3426,69 @@ mod tests {
             node.edges[0].label_id,
             storage.intern_label("belongs_to_thread")
         );
+    }
+
+    #[test]
+    fn test_execute_insert_message_validates_provider_vector() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        // Non-finite components (NaN / Inf) must be rejected before insert.
+        for bad in [f32::NAN, f32::INFINITY] {
+            let err = ex
+                .execute_insert_message_with_vec(
+                    InsertMessageStatement {
+                        thread_id: 401,
+                        msg_role: "user".into(),
+                        content: "bad vec".into(),
+                    },
+                    Some(vec![bad, 0.0]),
+                )
+                .expect_err("non-finite provider vector must be rejected");
+            match err {
+                Error::InvalidInput(msg) => {
+                    assert!(msg.contains("non-finite"), "{bad}: {msg}");
+                    assert!(msg.contains("INSERT MESSAGE"), "{msg}");
+                }
+                other => panic!("expected InvalidInput, got {other:?}"),
+            }
+        }
+
+        // Valid 2D vector establishes the index dimension and persists.
+        let ok = ex
+            .execute_insert_message_with_vec(
+                InsertMessageStatement {
+                    thread_id: 401,
+                    msg_role: "user".into(),
+                    content: "valid 2d".into(),
+                },
+                Some(vec![1.0, 0.0]),
+            )
+            .expect("valid 2d provider vector must succeed");
+        let msg_id = match ok {
+            ExecutionResult::Write { node_id, .. } => node_id.expect("node_id"),
+            other => panic!("expected Write, got {other:?}"),
+        };
+        assert_eq!(
+            storage.get(msg_id).unwrap().unwrap().vector.as_f32_slice(),
+            Some(&[1.0_f32, 0.0][..])
+        );
+
+        // Mismatched 3D vector must be rejected against the 2D index.
+        let err = ex
+            .execute_insert_message_with_vec(
+                InsertMessageStatement {
+                    thread_id: 401,
+                    msg_role: "user".into(),
+                    content: "wrong dim".into(),
+                },
+                Some(vec![1.0, 0.0, 0.0]),
+            )
+            .expect_err("mismatched provider vector must be rejected");
+        match err {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
     }
 
     // ── Admission guard (OLD-21): cost-aware budget must be returned on error ──

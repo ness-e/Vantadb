@@ -3253,3 +3253,10 @@ el propio SDK ya usa— los arregla a los tres.
 - **Task file:** [FIND-1178](../../tasks/complete/FIND-1178.md)
 - **Objetivo:** restaurar `tests/storage_guard.rs` tras `FIND-1120` (`MAX_WAL_RECORD_BYTES = 10_000_000 < 128 MiB`) manteniendo cobertura E2E del guard de lectura (`get(9)` → `"exceeds"`) y fijando el rechazo WAL en `insert()`.
 - **Resultado:** ✅ `batch_insert_with_opts` + `skip_wal: true` para el nodo `Cold` >128 MiB, nuevo test `oversized_write_guard_insert_rejects_over_wal_cap` y comentarios actualizados. `cargo nextest run --profile audit -p vantadb --test storage_guard oversized_write_guard` **`3 passed, 0 skipped`** (`4.768s`), `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `a14bbe206` (local, sin push)
+
+### FIND-1181: validación de vector en `execute_insert_message` (`src/executor.rs`)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1181](../../tasks/complete/FIND-1181.md)
+- **Objetivo:** cerrar la tercera frontera de validación vectorial (`FIND-1132`) en `execute_insert_message` con la misma política `Err` que `INSERT`/`UPDATE`.
+- **Resultado:** ✅ `execute_insert_message_with_vec` invoca `validate_write_vector` (`4` líneas en `src/executor.rs`: `:727,:856,:897,:1016`), test determinista `test_execute_insert_message_validates_provider_vector` (`NaN`, `INFINITY`, 2D válido, mismatch 3D) sin `remote-inference`. `nextest` **`30 passed`** (default) y **`8 passed`** (`--features remote-inference`), `fmt` y `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
