@@ -113,12 +113,13 @@ impl StorageEngine {
         // is NOT advanced and the WAL replay covers the gap instead. The
         // insert_lock above makes this count simultaneous with the drain, so
         // it can never observe a record whose mutation is still queued.
-        let current_wal_seq = self
-            .persistence
-            .wal
-            .as_ref()
-            .map(|s| s.total_record_count())
-            .unwrap_or(0);
+        // FIND-1176: count purged baseline + unpurged rotated segments + live
+        // segments so checkpoint_seq stays consistent across auto-rotation and
+        // online purge.
+        let current_wal_seq = match self.persistence.wal.as_ref() {
+            Some(s) => s.total_durable_record_count()?,
+            None => 0,
+        };
 
         if current_wal_seq > 0 {
             let seq_bytes =
@@ -254,6 +255,27 @@ impl StorageEngine {
         // is non-reentrant), so the epilogue must stay outside the section.
         self.flush_epilogue();
         Ok(backend_compacted)
+    }
+
+    /// Safely purge rotated WAL segments covered by `checkpoint_seq`, shipped
+    /// (when `require_shipped` is true), and not pinned by active snapshots (FIND-1176).
+    #[allow(dead_code)]
+    pub(crate) fn purge_rotated_wal_segments(
+        &self,
+        require_shipped: bool,
+    ) -> Result<crate::wal_sharded::WalPurgeReport> {
+        self.ensure_writable()?;
+        let _guard = self
+            .acquire_insert_lock("acquire insert_lock in purge_rotated_wal_segments (FIND-1176)")?;
+        let Some(ref sharded) = self.persistence.wal else {
+            return Ok(crate::wal_sharded::WalPurgeReport::default());
+        };
+        let checkpoint_seq = self.wal_coordinator().read_checkpoint_seq(&*self.backend)?;
+        let pinned = self
+            .persistence
+            .active_snapshot_pins
+            .load(std::sync::atomic::Ordering::Acquire);
+        sharded.purge_rotated_segments(checkpoint_seq, require_shipped, pinned)
     }
 
     fn save_vector_index(&self) -> Result<()> {

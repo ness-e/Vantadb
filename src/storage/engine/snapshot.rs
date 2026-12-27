@@ -42,6 +42,7 @@ fn is_mutable_after_snapshot(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
     name == "vanta.wal" // single-shard WAL (wal_shards = 1)
         || name == "vanta.wal.shards" // shard-layout sidecar
+        || name == "vanta.wal.purged" // shard-purge baseline sidecar (FIND-1176)
         || name == ".wal_ship_marker" // wal-shipping progress marker (rewritten)
         || name == "vector_index.bin" // HNSW image (rewritten by every flush)
         || name == "vector_store.vanta"
@@ -918,6 +919,7 @@ impl StorageEngine {
             // mid-write copy, no cross-file skew, no rotation mid-capture,
             // and checkpoint_seq is simultaneous with the mirrored bytes.
             let _guard = self.acquire_snapshot_quiesce()?;
+            let _wal_pin = self.pin_wal_for_snapshot();
             if !self.is_read_only() {
                 self.flush_locked()?;
             }

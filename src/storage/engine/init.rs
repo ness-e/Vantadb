@@ -274,6 +274,7 @@ impl StorageEngine {
                 vector_store,
                 segment_registry,
                 wal: wal_writer.map(std::sync::Arc::new),
+                active_snapshot_pins: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             },
             _lock_file: lock_file,
             #[cfg(feature = "encryption")]

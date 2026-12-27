@@ -83,11 +83,25 @@ impl Default for WalShipConfig {
     }
 }
 
-/// Persistent marker tracking the last successfully shipped WAL position.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Persistent marker tracking the last successfully shipped WAL position
+/// (plus per-shard rotation timestamps for safe multi-shard purge, FIND-1176).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ShipMarker {
     last_segment: String,
     shipped_at: u64,
+    #[serde(default)]
+    shipped_by_shard: std::collections::BTreeMap<String, u128>,
+}
+
+/// Split `<shard>.wal.<digits>` into `("<shard>.wal", timestamp)`.
+fn parse_segment_shard_and_ts(file_name: &str) -> Option<(&str, u128)> {
+    let (prefix, suffix) = file_name.rsplit_once('.')?;
+    if !prefix.ends_with(".wal") || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let ts = suffix.parse::<u128>().ok()?;
+    Some((prefix, ts))
 }
 
 /// Ships committed WAL segments to a remote replica via HTTP POST.
@@ -147,8 +161,11 @@ impl WalShipper {
     /// start of the cycle is the difference between "this is not supported" and
     /// "half of the records were replicated and then it broke".
     pub fn ship_once(&self) -> Result<u64> {
-        let marker = self.load_marker();
-        let segments = self.discover_segments(&marker)?;
+        let mut marker = self.load_marker().unwrap_or_default();
+        let segments = self.discover_segments(
+            &Some(marker.clone())
+                .filter(|m| !m.last_segment.is_empty() || !m.shipped_by_shard.is_empty()),
+        )?;
         refuse_encrypted_segments(&segments)?;
         let mut total_shipped = 0u64;
 
@@ -176,13 +193,19 @@ impl WalShipper {
                 total_shipped += batch.len() as u64;
             }
 
-            self.save_marker(&ShipMarker {
-                last_segment: segment_name,
-                shipped_at: web_time::SystemTime::now()
-                    .duration_since(web_time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-            })?;
+            if let Some((shard_prefix, ts)) = parse_segment_shard_and_ts(&segment_name) {
+                marker
+                    .shipped_by_shard
+                    .entry(shard_prefix.to_string())
+                    .and_modify(|prev| *prev = (*prev).max(ts))
+                    .or_insert(ts);
+            }
+            marker.last_segment = segment_name;
+            marker.shipped_at = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            self.save_marker(&marker)?;
         }
 
         Ok(total_shipped)
@@ -307,28 +330,46 @@ impl WalShipper {
                 let path = entry.path();
                 if path.is_file() {
                     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    // Match rotated segments (have a timestamp extension after .wal)
-                    if name.contains(".wal.") && !name.ends_with(".wal") {
+                    // Only match true rotated segments (`<shard>.wal.<digits>`);
+                    // never capture sidecars (`.shards`, `.purged`, `.tmp`, `.corrupt`).
+                    if parse_segment_shard_and_ts(name).is_some() {
                         segments.push(path);
                     }
                 }
             }
         }
 
-        // Sort by modified time so we ship oldest first
+        // Sort by rotation timestamp (numeric) so older segments ship before
+        // newer ones regardless of filesystem mtime granularity.
         segments.sort_by_key(|p| {
-            std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let ts = parse_segment_shard_and_ts(name)
+                .map(|(_, ts)| ts)
+                .unwrap_or(u128::MAX);
+            (ts, p.clone())
         });
 
-        // Skip segments already shipped
+        // Skip segments already shipped: compare numerically within the SAME
+        // shard prefix only (never lexicographically across shards or
+        // variable-width timestamps).
         if let Some(m) = marker {
+            let legacy_parsed = parse_segment_shard_and_ts(m.last_segment.as_str());
             segments.retain(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n > m.last_segment.as_str())
-                    .unwrap_or(true)
+                let Some(n) = p.file_name().and_then(|n| n.to_str()) else {
+                    return true;
+                };
+                let Some((shard_prefix, ts)) = parse_segment_shard_and_ts(n) else {
+                    return false;
+                };
+                if let Some(&shipped_ts) = m.shipped_by_shard.get(shard_prefix) {
+                    return ts > shipped_ts;
+                }
+                if let Some((legacy_prefix, legacy_ts)) = legacy_parsed {
+                    if legacy_prefix == shard_prefix {
+                        return ts > legacy_ts;
+                    }
+                }
+                true
             });
         }
 
@@ -348,9 +389,19 @@ impl WalShipper {
     }
 
     fn save_marker(&self, marker: &ShipMarker) -> Result<()> {
+        use std::io::Write;
         let data = serde_json::to_string_pretty(marker)
             .map_err(|e| Error::wal_error(format!("Failed to serialize marker: {}", e)))?;
-        std::fs::write(&self.marker_path, data)?;
+        let mut tmp = self.marker_path.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(data.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, &self.marker_path)?;
+        crate::utils::fs::sync_parent_dir(&self.marker_path)?;
         Ok(())
     }
 }
@@ -484,5 +535,75 @@ mod tests {
             joiner.join().is_ok(),
             "run_loop with empty replica_url did not stop cleanly"
         );
+    }
+
+    #[test]
+    fn test_wal_ship_atomic_marker_and_multishard_discovery() {
+        let dir = tempdir().unwrap();
+        let cfg = WalShipConfig::default();
+        let shipper = WalShipper::new(cfg, dir.path(), dir.path().join("archive")).unwrap();
+
+        std::fs::write(dir.path().join("vanta.shard0.wal.100"), b"a").unwrap();
+        std::fs::write(dir.path().join("vanta.shard0.wal.200"), b"b").unwrap();
+        std::fs::write(dir.path().join("vanta.shard1.wal.150"), b"c").unwrap();
+        std::fs::write(dir.path().join("vanta.shard1.wal.250"), b"d").unwrap();
+
+        let mut shipped_by_shard = std::collections::BTreeMap::new();
+        shipped_by_shard.insert("vanta.shard0.wal".to_string(), 100);
+        shipped_by_shard.insert("vanta.shard1.wal".to_string(), 150);
+        shipper
+            .save_marker(&ShipMarker {
+                last_segment: "vanta.shard1.wal.150".to_string(),
+                shipped_at: 1000,
+                shipped_by_shard,
+            })
+            .unwrap();
+        assert!(!dir.path().join(".wal_ship_marker.tmp").exists());
+
+        let loaded = shipper.load_marker().expect("marker must reload");
+        let pending = shipper.discover_segments(&Some(loaded)).unwrap();
+        let mut names: Vec<String> = pending
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["vanta.shard0.wal.200", "vanta.shard1.wal.250"]);
+    }
+
+    #[test]
+    fn test_wal_ship_ignores_sidecars_and_avoids_cross_shard_lexicographic_skip() {
+        let dir = tempdir().unwrap();
+        let cfg = WalShipConfig::default();
+        let shipper = WalShipper::new(cfg, dir.path(), dir.path().join("archive")).unwrap();
+
+        // Sidecars / temp files MUST never be discovered.
+        for noise in [
+            "vanta.wal.shards",
+            "vanta.wal.purged",
+            "vanta.wal.purged.tmp",
+            "vanta.shard0.wal.corrupt",
+            "vanta.shard0.wal.salvage",
+        ] {
+            std::fs::write(dir.path().join(noise), b"{}").unwrap();
+        }
+        // Shard 0 has ts=200 (unshipped), shard 1 has ts=150 (shipped) and ts=1000 (unshipped, > 200 numerically).
+        std::fs::write(dir.path().join("vanta.shard0.wal.200"), b"s0").unwrap();
+        std::fs::write(dir.path().join("vanta.shard1.wal.150"), b"s1a").unwrap();
+        std::fs::write(dir.path().join("vanta.shard1.wal.1000"), b"s1b").unwrap();
+
+        // Legacy marker with only shard1.wal.150 must NOT skip shard0.wal.200
+        // and must NOT skip shard1.wal.1000 (numeric ts comparison).
+        let marker = ShipMarker {
+            last_segment: "vanta.shard1.wal.150".to_string(),
+            shipped_at: 1,
+            shipped_by_shard: std::collections::BTreeMap::new(),
+        };
+        let pending = shipper.discover_segments(&Some(marker)).unwrap();
+        let names: Vec<String> = pending
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Ordered numerically by ts: 200 before 1000.
+        assert_eq!(names, vec!["vanta.shard0.wal.200", "vanta.shard1.wal.1000"]);
     }
 }

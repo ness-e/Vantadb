@@ -3274,3 +3274,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Task file:** [FIND-1177](../../tasks/complete/FIND-1177.md)
 - **Objetivo:** evitar referencias muertas en HNSW al borrar nodos vía `IndexPort::remove_node` (delete limpio y undo de recovery) preservando firma pública (`public-api.txt:3754`).
 - **Resultado:** ✅ extraído `pub(crate) fn remove_node_checked(&self, id: u128) -> bool` en `src/index/graph/core.rs`, delegado `IndexPort::remove_node` en `src/index/port_impl.rs`, eliminado workaround en `tests/storage/crash_injection.rs`. `remove_node` **`4/4 passed`**, `crash_injection` **`3/3 passed`** con `validate_index()` estricto (`hnsw_hard_validation_certification` 1K `1.0000`, 10K `0.9980`, timeout 180s en 50K debug). `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+
+### FIND-1176: purga online segura de segmentos WAL rotados
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1176](../../tasks/complete/FIND-1176.md)
+- **Objetivo:** habilitar purga online crash-safe de segmentos `<shard>.wal.<millis>` preservando `checkpoint_seq`, `verify_shard_counts`, soporte `wal-shipping` multi-shard, WAL cifrados v5 y pinning de snapshots.
+- **Resultado:** ✅ sidecar atómico `<base>.purged` (`write`+`sync_all`+`rename`+`sync_parent_dir` estrictamente antes de `remove_file`, `Err` ruidoso ante corrupción/desalineación), `ShipMarker.shipped_by_shard` con comparación numérica `u128` por prefijo y filtro estricto contra sidecars, `open_rotated_reader` con `WalKey`, `WalSnapshotPin` RAII en `create_snapshot_inner`, `total_durable_record_count() -> Result<u64>` con lock de shard y `purge_rotated_wal_segments`. `nextest` default **`233/233`**, `wal_sharded`/`wal_shipping` **`56/56`**, `--features wal-shipping` **`8/8`**, `clippy --all-targets -D warnings` y `fmt --check` exit 0. Review P2-01 Adversarial R2: **`APPROVE`**.

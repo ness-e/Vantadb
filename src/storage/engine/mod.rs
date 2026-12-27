@@ -40,7 +40,7 @@ mod tests;
 
 use std::fs::File as StdFile;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -365,6 +365,28 @@ pub(crate) struct PersistenceState {
     pub(crate) segment_registry: SegmentRegistry,
     /// Sharded write-ahead log for crash durability with reduced mutex contention.
     pub(crate) wal: Option<std::sync::Arc<crate::wal_sharded::ShardedWal>>,
+    /// Active filesystem snapshot pins blocking online WAL segment purge (FIND-1176).
+    pub(crate) active_snapshot_pins: Arc<AtomicUsize>,
+}
+
+/// RAII pin preventing online WAL segment purge while a snapshot is active (FIND-1176).
+pub(crate) struct WalSnapshotPin(Arc<AtomicUsize>);
+
+impl Drop for WalSnapshotPin {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl StorageEngine {
+    /// Acquire a pin preventing rotated WAL segments from being purged until
+    /// the returned guard is dropped (FIND-1176).
+    pub(crate) fn pin_wal_for_snapshot(&self) -> WalSnapshotPin {
+        self.persistence
+            .active_snapshot_pins
+            .fetch_add(1, Ordering::AcqRel);
+        WalSnapshotPin(Arc::clone(&self.persistence.active_snapshot_pins))
+    }
 }
 
 /// Secondary indexes kept in sync with the KV backend.

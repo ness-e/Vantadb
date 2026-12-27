@@ -149,6 +149,186 @@ pub(crate) fn read_shard_meta(base_path: &Path) -> Option<usize> {
         .filter(|&n| (1..=MAX_SHARD_COUNT).contains(&n))
 }
 
+/// Sidecar metadata file recording per-shard purged WAL record counts and
+/// timestamps (FIND-1176). Lives next to the base WAL path (e.g.
+/// `vanta.wal.purged` for base `vanta.wal`).
+fn purged_meta_path(base_path: &Path) -> PathBuf {
+    let mut os = base_path.as_os_str().to_os_string();
+    os.push(".purged");
+    PathBuf::from(os)
+}
+
+/// Durable per-shard baseline representing rotated WAL segments that have
+/// already been safely purged (or committed for purge prior to `unlink`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ShardPurgeState {
+    /// Total records purged from rotated segments of this shard.
+    purged_records: u64,
+    /// Highest rotated-segment timestamp already accounted for in `purged_records`.
+    /// Any rotated segment with `ts <= purged_through_ts` is skipped during replay
+    /// and retried for removal on subsequent purges (crash-safe between metadata
+    /// persistence and `remove_file`, and tolerant of Windows open-handle errors).
+    #[serde(default)]
+    purged_through_ts: Option<u128>,
+}
+
+const MAX_PURGED_META_BYTES: u64 = 1024 * 1024;
+
+/// Read persisted per-shard purge baseline.
+///
+/// Missing file (`NotFound`) defaults to zeros for backwards compatibility.
+/// An existing file that is unreadable, oversized, corrupt JSON, or mismatched
+/// in shard count returns `Err` instead of silently zeroing — zeroing a real
+/// purge baseline would skip live uncheckpointed records during recovery.
+fn read_purged_meta(base_path: &Path, num_shards: usize) -> Result<Vec<ShardPurgeState>> {
+    let path = purged_meta_path(base_path);
+    match std::fs::metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(vec![ShardPurgeState::default(); num_shards]);
+        }
+        Err(err) => return Err(Error::Io(err)),
+        Ok(meta) if meta.len() > MAX_PURGED_META_BYTES => {
+            return Err(Error::wal_error(format!(
+                "WAL purge metadata '{}' exceeds {} bytes",
+                path.display(),
+                MAX_PURGED_META_BYTES
+            )));
+        }
+        Ok(_) => {}
+    }
+    let data = std::fs::read_to_string(&path)?;
+    let states: Vec<ShardPurgeState> = serde_json::from_str(&data).map_err(|e| {
+        Error::wal_error(format!(
+            "Corrupt WAL purge metadata '{}': {e}",
+            path.display()
+        ))
+    })?;
+    if states.len() != num_shards {
+        return Err(Error::wal_error(format!(
+            "WAL purge metadata '{}' shard count mismatch: expected {num_shards}, got {}",
+            path.display(),
+            states.len()
+        )));
+    }
+    Ok(states)
+}
+
+#[cfg_attr(not(feature = "encryption"), allow(unused_variables))]
+fn open_rotated_reader(path: &Path, key: Option<&crate::wal::WalKey>) -> Result<WalReader> {
+    #[cfg(feature = "encryption")]
+    {
+        match key {
+            Some(k) => WalReader::open_with_key(path, k.clone()),
+            None => WalReader::open(path),
+        }
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        WalReader::open(path)
+    }
+}
+
+/// Split `<shard>.wal.<digits>` into `("<shard>.wal", timestamp)`.
+fn parse_segment_prefix_and_ts(file_name: &str) -> Option<(&str, u128)> {
+    let (prefix, suffix) = file_name.rsplit_once('.')?;
+    if !prefix.ends_with(".wal") || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let ts = suffix.parse::<u128>().ok()?;
+    Some((prefix, ts))
+}
+
+/// Persist per-shard purge baseline atomically (temp sibling + `sync_all` +
+/// `rename` + `sync_parent_dir`). Must succeed BEFORE removing any segment.
+fn write_purged_meta(base_path: &Path, states: &[ShardPurgeState]) -> Result<()> {
+    use std::io::Write;
+    let target = purged_meta_path(base_path);
+    let mut tmp = target.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let data = serde_json::to_vec_pretty(states)
+        .map_err(|e| Error::wal_error(format!("Failed to serialize WAL purge meta: {e}")))?;
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &target)?;
+    crate::utils::fs::sync_parent_dir(&target)?;
+    Ok(())
+}
+
+/// Extract the rotation timestamp from `<live_name>.<digits>`.
+fn parse_rotated_segment_ts(path: &Path, live_name: &str) -> Option<u128> {
+    let file_name = path.file_name()?.to_str()?;
+    let suffix = file_name.strip_prefix(live_name)?.strip_prefix('.')?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<u128>().ok()
+}
+
+/// Lightweight reader of `.wal_ship_marker` usable without the `wal-shipping`
+/// feature gate so purge never deletes segments not yet shipped to a replica.
+#[derive(Debug, Default, serde::Deserialize)]
+struct ShippedWatermarks {
+    #[serde(default)]
+    last_segment: String,
+    #[serde(default)]
+    shipped_by_shard: std::collections::BTreeMap<String, u128>,
+}
+
+impl ShippedWatermarks {
+    fn covers(&self, live_name: &str, ts: u128, _seg_name: &str) -> bool {
+        if let Some(&max_ts) = self.shipped_by_shard.get(live_name) {
+            return ts <= max_ts;
+        }
+        // Legacy fallback: only compare numerically when `last_segment` belongs
+        // to the exact same shard prefix — never lexicographically across shards
+        // or variable-width timestamps.
+        if !self.last_segment.is_empty() {
+            if let Some((legacy_prefix, legacy_ts)) =
+                parse_segment_prefix_and_ts(&self.last_segment)
+            {
+                if legacy_prefix == live_name {
+                    return ts <= legacy_ts;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn read_shipped_watermarks(wal_dir: &Path) -> Option<ShippedWatermarks> {
+    let marker_path = wal_dir.join(".wal_ship_marker");
+    let data = std::fs::read_to_string(marker_path).ok()?;
+    if data.len() > 1024 * 1024 {
+        tracing::warn!("WAL shipping marker file exceeds 1MB, treating as unshipped");
+        return None;
+    }
+    serde_json::from_str(&data).ok()
+}
+
+/// Summary returned by [`ShardedWal::purge_rotated_segments`] (FIND-1176).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WalPurgeReport {
+    /// Number of rotated segment files deleted from disk.
+    pub segments_deleted: usize,
+    /// Number of durable records retired from disk in this call.
+    pub records_purged: u64,
+    /// Total file bytes reclaimed from disk in this call.
+    pub bytes_reclaimed: u64,
+    /// Rotated segments skipped because shipping watermark did not cover them.
+    pub skipped_unshipped: usize,
+    /// Rotated segments skipped because at least one snapshot pin was active.
+    pub skipped_pinned: usize,
+    /// Rotated segments skipped because `checkpoint_seq` did not cover them.
+    pub skipped_uncheckpointed: usize,
+    /// Rotated segments whose metadata commit succeeded but `remove_file` failed (e.g. open handle).
+    pub skipped_io_error: usize,
+}
+
 /// Persist the shard count to the sidecar metadata file.
 ///
 /// Published atomically (write to a temp sibling, then rename) so a crash
@@ -561,25 +741,32 @@ impl ShardedWal {
         // behind and tripping verify_shard_counts on the next recovery
         // (truncated-shard abort). WalWriter counts the durable on-disk records
         // when it opens a file, so the next write continues the sequence.
-        // CRASH-01: also take into account durable records in rotated segments.
-        let durable_records: u64 = shards
-            .iter()
-            .map(|s| {
-                let live_path = s.lock().path().to_path_buf();
-                let rotated_count: u64 = enumerate_rotated_segments(&live_path)
-                    .iter()
-                    .filter_map(|p| WalReader::open(p).ok())
-                    .map(|mut r| {
-                        let mut c = 0u64;
-                        while r.next_record().ok().flatten().is_some() {
-                            c += 1;
-                        }
-                        c
-                    })
-                    .sum();
-                rotated_count + s.lock().record_count()
-            })
-            .sum();
+        // CRASH-01 / FIND-1176: include purged baseline + unpurged rotated segments
+        // so next_shard stays exact across rotations, purges, and crashes.
+        let purged_states = read_purged_meta(base_path, num_shards)?;
+        let mut durable_records = 0u64;
+        for (i, s) in shards.iter().enumerate() {
+            let guard = s.lock();
+            #[cfg(feature = "encryption")]
+            let key = guard.crypto().map(|c| c.key());
+            #[cfg(not(feature = "encryption"))]
+            let key: Option<crate::wal::WalKey> = None;
+            let live_path = guard.path().to_path_buf();
+            let live_name = live_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let purged = &purged_states[i];
+            let mut rotated_count = 0u64;
+            for p in enumerate_rotated_segments(&live_path) {
+                let ts = parse_rotated_segment_ts(&p, live_name);
+                if matches!((ts, purged.purged_through_ts), (Some(t), Some(pt)) if t <= pt) {
+                    continue;
+                }
+                let mut r = open_rotated_reader(&p, key.as_ref())?;
+                while r.next_record()?.is_some() {
+                    rotated_count += 1;
+                }
+            }
+            durable_records += purged.purged_records + rotated_count + guard.record_count();
+        }
         let next_shard = (durable_records % num_shards as u64) as usize;
 
         Ok(Self {
@@ -704,19 +891,32 @@ impl ShardedWal {
 
         let mut shard_counts = vec![0u64; num_shards];
         let mut records = Vec::new();
+        let purged_states = read_purged_meta(base_path, num_shards)?;
 
         for (i, shard_count) in shard_counts.iter_mut().enumerate() {
             let path = salvage_shard_path(base_path, i, num_shards);
-            let mut seg_paths = enumerate_rotated_segments(&path);
+            let live_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let purged = &purged_states[i];
+            let mut seg_paths: Vec<PathBuf> = enumerate_rotated_segments(&path)
+                .into_iter()
+                .filter(|p| {
+                    let ts = parse_rotated_segment_ts(p, &live_name);
+                    !matches!((ts, purged.purged_through_ts), (Some(t), Some(pt)) if t <= pt)
+                })
+                .collect();
             if path.exists() {
                 seg_paths.push(path.clone());
             }
-            if seg_paths.is_empty() {
+            if seg_paths.is_empty() && purged.purged_records == 0 {
                 continue;
             }
 
             let shard_skip = skip_base + if (i as u64) < extra_shards { 1 } else { 0 };
-            let mut current_seq = 0u64;
+            let mut current_seq = purged.purged_records;
             for seg_path in &seg_paths {
                 if let Ok(meta) = std::fs::metadata(seg_path) {
                     if meta.len() < crate::wal::WalHeader::SIZE as u64 {
@@ -889,9 +1089,207 @@ impl ShardedWal {
         Ok(())
     }
 
-    /// Return the total number of records across all shards.
+    /// Return the total number of records across all live shard segments.
     pub fn total_record_count(&self) -> u64 {
         self.shards.iter().map(|s| s.lock().record_count()).sum()
+    }
+
+    /// Return the total durable record count across purged baselines,
+    /// unpurged rotated segments, and live shard segments (FIND-1176).
+    ///
+    /// Used by `StorageEngine::flush_locked` when persisting `checkpoint_seq`
+    /// so checkpoints stay aligned after auto-rotation or online WAL purge.
+    /// Holds each shard lock across `record_count()` + rotated enumeration so
+    /// concurrent `try_auto_rotate` cannot double-count a segment.
+    pub fn total_durable_record_count(&self) -> Result<u64> {
+        let purged_states = read_purged_meta(&self.base_path, self.num_shards)?;
+        let mut total = 0u64;
+        for (i, s) in self.shards.iter().enumerate() {
+            let guard = s.lock();
+            #[cfg(feature = "encryption")]
+            let key = guard.crypto().map(|c| c.key());
+            #[cfg(not(feature = "encryption"))]
+            let key: Option<crate::wal::WalKey> = None;
+            let live_path = guard.path().to_path_buf();
+            let live_count = guard.record_count();
+            let live_name = live_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let purged = &purged_states[i];
+            let mut rotated_count = 0u64;
+            for p in enumerate_rotated_segments(&live_path) {
+                let ts = parse_rotated_segment_ts(&p, live_name);
+                if matches!((ts, purged.purged_through_ts), (Some(t), Some(pt)) if t <= pt) {
+                    continue;
+                }
+                let mut r = open_rotated_reader(&p, key.as_ref())?;
+                while r.next_record()?.is_some() {
+                    rotated_count += 1;
+                }
+            }
+            total += purged.purged_records + rotated_count + live_count;
+        }
+        Ok(total)
+    }
+
+    /// Safely purge rotated WAL segments that are covered by `checkpoint_seq`,
+    /// shipped (when `require_shipped` is true), and not pinned by any active
+    /// snapshot (FIND-1176).
+    ///
+    /// Crash-safe ordering: updates `<base>.purged` atomically (`write` +
+    /// `sync_all` + `rename` + `sync_parent_dir`) **before** calling
+    /// `remove_file`. If a crash or Windows open-handle error prevents removal,
+    /// replay skips the already-accounted segment and a future purge retries
+    /// the deletion.
+    pub fn purge_rotated_segments(
+        &self,
+        checkpoint_seq: u64,
+        require_shipped: bool,
+        pinned_snapshots: usize,
+    ) -> Result<WalPurgeReport> {
+        let mut report = WalPurgeReport::default();
+        if self.num_shards == 0 {
+            return Ok(report);
+        }
+
+        if pinned_snapshots > 0 {
+            let mut total_rotated = 0usize;
+            for shard in &self.shards {
+                let live_path = shard.lock().path().to_path_buf();
+                total_rotated += enumerate_rotated_segments(&live_path).len();
+            }
+            report.skipped_pinned = total_rotated;
+            return Ok(report);
+        }
+
+        let wal_dir = self.base_path.parent().unwrap_or(Path::new("."));
+        let shipped = if require_shipped {
+            read_shipped_watermarks(wal_dir)
+        } else {
+            None
+        };
+        let mut purged = read_purged_meta(&self.base_path, self.num_shards)?;
+        let n_shards = self.num_shards as u64;
+        let base_cp = checkpoint_seq / n_shards;
+        let extra_cp = checkpoint_seq % n_shards;
+
+        for (i, shard) in self.shards.iter().enumerate() {
+            let (live_path, key) = {
+                let guard = shard.lock();
+                #[cfg(feature = "encryption")]
+                let key = guard.crypto().map(|c| c.key());
+                #[cfg(not(feature = "encryption"))]
+                let key: Option<crate::wal::WalKey> = None;
+                (guard.path().to_path_buf(), key)
+            };
+            let live_name = live_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let shard_checkpoint = base_cp + if (i as u64) < extra_cp { 1 } else { 0 };
+            let segs = enumerate_rotated_segments(&live_path);
+            let mut running_seq = purged[i].purged_records;
+
+            for (idx, seg_path) in segs.iter().enumerate() {
+                let Some(ts) = parse_rotated_segment_ts(seg_path, &live_name) else {
+                    continue;
+                };
+                let file_len = std::fs::metadata(seg_path).map(|m| m.len()).unwrap_or(0);
+
+                // Already accounted for in `<base>.purged` (residue from a
+                // crash between metadata commit and unlink, or open handle):
+                // retry removal without advancing `purged_records` again.
+                if matches!(purged[i].purged_through_ts, Some(pt) if ts <= pt) {
+                    match std::fs::remove_file(seg_path) {
+                        Ok(()) => {
+                            report.segments_deleted += 1;
+                            report.bytes_reclaimed += file_len;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                path = %seg_path.display(),
+                                error = %e,
+                                "WAL purge: failed to remove already-retired segment (will retry)"
+                            );
+                            report.skipped_io_error += 1;
+                        }
+                    }
+                    continue;
+                }
+
+                if require_shipped {
+                    let seg_name = seg_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    let is_shipped = shipped
+                        .as_ref()
+                        .is_some_and(|w| w.covers(&live_name, ts, seg_name));
+                    if !is_shipped {
+                        report.skipped_unshipped += segs.len() - idx;
+                        break;
+                    }
+                }
+
+                let Ok(mut reader) = open_rotated_reader(seg_path, key.as_ref()) else {
+                    tracing::warn!(
+                        path = %seg_path.display(),
+                        "WAL purge: cannot open rotated segment (unreadable or missing key); stopping shard purge"
+                    );
+                    break;
+                };
+                let mut seg_records = 0u64;
+                let mut read_ok = true;
+                loop {
+                    match reader.next_record() {
+                        Ok(Some(_)) => seg_records += 1,
+                        Ok(None) => break,
+                        Err(e) => {
+                            tracing::warn!(
+                                path = %seg_path.display(),
+                                error = %e,
+                                "WAL purge: error reading rotated segment; stopping shard purge"
+                            );
+                            read_ok = false;
+                            break;
+                        }
+                    }
+                }
+                drop(reader);
+                if !read_ok {
+                    break;
+                }
+
+                let new_running = running_seq.saturating_add(seg_records);
+                if new_running > shard_checkpoint {
+                    report.skipped_uncheckpointed += segs.len() - idx;
+                    break;
+                }
+
+                let prev = purged[i].clone();
+                purged[i].purged_records = new_running;
+                purged[i].purged_through_ts = Some(ts);
+                if let Err(err) = write_purged_meta(&self.base_path, &purged) {
+                    purged[i] = prev;
+                    return Err(err);
+                }
+                running_seq = new_running;
+
+                match std::fs::remove_file(seg_path) {
+                    Ok(()) => {
+                        report.segments_deleted += 1;
+                        report.records_purged += seg_records;
+                        report.bytes_reclaimed += file_len;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            path = %seg_path.display(),
+                            error = %e,
+                            "WAL purge: metadata committed but remove_file failed (will retry)"
+                        );
+                        report.skipped_io_error += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(report)
     }
 
     /// Physically erase the payloads of the **deleted** nodes from every WAL
@@ -2313,5 +2711,206 @@ mod tests {
             std::fs::write(salvage_shard_path(&path, idx, 4), b"").unwrap();
         }
         assert_eq!(resolve_shard_count(&path), 1);
+    }
+
+    /// Helper to write a `.wal_ship_marker` covering the given per-shard timestamps.
+    fn write_ship_marker(dir: &Path, entries: &[(&str, u128)]) {
+        let mut map = std::collections::BTreeMap::new();
+        for (k, v) in entries {
+            map.insert((*k).to_string(), *v);
+        }
+        let json = serde_json::json!({
+            "last_segment": "",
+            "shipped_at": 1u64,
+            "shipped_by_shard": map,
+        });
+        std::fs::write(
+            dir.join(".wal_ship_marker"),
+            serde_json::to_string(&json).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn rotated_pairs(sw: &ShardedWal) -> Vec<(String, u128)> {
+        let mut out = Vec::new();
+        for shard in &sw.shards {
+            let live = shard.lock().path().to_path_buf();
+            let live_name = live
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap()
+                .to_string();
+            for p in enumerate_rotated_segments(&live) {
+                if let Some(ts) = parse_rotated_segment_ts(&p, &live_name) {
+                    out.push((live_name.clone(), ts));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_purge_never_deletes_unshipped_segment() {
+        let (_tmp, path) = test_wal_path();
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        for id in 1..=4 {
+            sw.append(&make_record(id)).unwrap();
+        }
+        sw.force_rotate_to_archive().unwrap();
+        let pairs = rotated_pairs(&sw);
+        assert_eq!(pairs.len(), 2);
+
+        // No marker file at all: nothing may be deleted when shipping is required.
+        let report = sw.purge_rotated_segments(4, true, 0).unwrap();
+        assert_eq!(report.segments_deleted, 0);
+        assert_eq!(report.skipped_unshipped, 2);
+        assert_eq!(rotated_pairs(&sw).len(), 2);
+
+        // Older watermark: still must NOT delete.
+        let dir = path.parent().unwrap();
+        let stale: Vec<(String, u128)> = pairs.iter().map(|(k, ts)| (k.clone(), ts - 1)).collect();
+        let stale_refs: Vec<(&str, u128)> = stale.iter().map(|(k, ts)| (k.as_str(), *ts)).collect();
+        write_ship_marker(dir, &stale_refs);
+        let report = sw.purge_rotated_segments(4, true, 0).unwrap();
+        assert_eq!(report.segments_deleted, 0);
+        assert_eq!(report.skipped_unshipped, 2);
+        assert_eq!(rotated_pairs(&sw).len(), 2);
+    }
+
+    #[test]
+    fn test_purge_never_deletes_when_snapshot_pinned() {
+        let (_tmp, path) = test_wal_path();
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        for id in 1..=4 {
+            sw.append(&make_record(id)).unwrap();
+        }
+        sw.force_rotate_to_archive().unwrap();
+        let pairs = rotated_pairs(&sw);
+        let refs: Vec<(&str, u128)> = pairs.iter().map(|(k, ts)| (k.as_str(), *ts)).collect();
+        write_ship_marker(path.parent().unwrap(), &refs);
+
+        let report = sw.purge_rotated_segments(4, true, 1).unwrap();
+        assert_eq!(report.segments_deleted, 0);
+        assert_eq!(report.skipped_pinned, 2);
+        assert_eq!(rotated_pairs(&sw).len(), 2);
+    }
+
+    #[test]
+    fn test_purge_deletes_shipped_checkpointed_segment_and_reopen_succeeds() {
+        let (_tmp, path) = test_wal_path();
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        for id in 1..=4 {
+            sw.append(&make_record(id)).unwrap();
+        }
+        sw.force_rotate_to_archive().unwrap();
+        // Post-rotation live records that MUST survive purge and replay after checkpoint=4.
+        for id in 5..=6 {
+            sw.append(&make_record(id)).unwrap();
+        }
+        let pairs = rotated_pairs(&sw);
+        assert_eq!(pairs.len(), 2);
+        let refs: Vec<(&str, u128)> = pairs.iter().map(|(k, ts)| (k.as_str(), *ts)).collect();
+        write_ship_marker(path.parent().unwrap(), &refs);
+
+        // Checkpoint=2 only covers 1 record/shard (< 2/shard): nothing deleted.
+        let r_partial = sw.purge_rotated_segments(2, true, 0).unwrap();
+        assert_eq!(r_partial.segments_deleted, 0);
+        assert_eq!(r_partial.skipped_uncheckpointed, 2);
+
+        // Checkpoint=4 covers both rotated segments (2 records/shard).
+        let r = sw.purge_rotated_segments(4, true, 0).unwrap();
+        assert_eq!(r.segments_deleted, 2);
+        assert_eq!(r.records_purged, 4);
+        assert!(r.bytes_reclaimed > 0);
+        assert!(rotated_pairs(&sw).is_empty());
+        assert_eq!(sw.total_durable_record_count().unwrap(), 6);
+        drop(sw);
+
+        // Reopen & replay must pass verify_shard_counts and yield only ids 5..=6.
+        let reopened = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        assert_eq!(reopened.total_durable_record_count().unwrap(), 6);
+        let mut replayed_ids = Vec::new();
+        reopened
+            .recover(4, |rec| {
+                if let WalRecord::Insert(n) = rec {
+                    replayed_ids.push(n.id);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(replayed_ids, vec![5, 6]);
+    }
+
+    #[test]
+    fn test_purge_crash_between_meta_and_unlink_does_not_double_count() {
+        let (_tmp, path) = test_wal_path();
+        let sw = ShardedWal::new(&path, 2, SyncMode::Periodic).unwrap();
+        for id in 1..=4 {
+            sw.append(&make_record(id)).unwrap();
+        }
+        sw.force_rotate_to_archive().unwrap();
+        for id in 5..=6 {
+            sw.append(&make_record(id)).unwrap();
+        }
+        sw.flush_all().unwrap();
+        let mut states = vec![ShardPurgeState::default(); 2];
+        for (i, shard) in sw.shards.iter().enumerate() {
+            let live = shard.lock().path().to_path_buf();
+            let live_name = live.file_name().and_then(|n| n.to_str()).unwrap();
+            let seg = &enumerate_rotated_segments(&live)[0];
+            let ts = parse_rotated_segment_ts(seg, live_name).unwrap();
+            states[i] = ShardPurgeState {
+                purged_records: 2,
+                purged_through_ts: Some(ts),
+            };
+        }
+        // Simulate crash: `.purged` committed, rotated files still exist on disk.
+        write_purged_meta(&path, &states).unwrap();
+        assert_eq!(rotated_pairs(&sw).len(), 2);
+        assert_eq!(sw.total_durable_record_count().unwrap(), 6);
+
+        let mut replayed_ids = Vec::new();
+        sw.recover(4, |rec| {
+            if let WalRecord::Insert(n) = rec {
+                replayed_ids.push(n.id);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(replayed_ids, vec![5, 6]);
+
+        // Subsequent purge cleans up the leftover files without double-counting records.
+        let r = sw.purge_rotated_segments(4, false, 0).unwrap();
+        assert_eq!(r.segments_deleted, 2);
+        assert_eq!(r.records_purged, 0);
+        assert!(rotated_pairs(&sw).is_empty());
+        assert_eq!(sw.total_durable_record_count().unwrap(), 6);
+    }
+
+    #[test]
+    fn test_purge_watermarks_never_cross_shard_or_lexicographic() {
+        let mut shipped_by_shard = std::collections::BTreeMap::new();
+        shipped_by_shard.insert("vanta.shard1.wal".to_string(), 150);
+        let w = ShippedWatermarks {
+            last_segment: "vanta.shard1.wal.150".to_string(),
+            shipped_by_shard,
+        };
+        // Same shard, numeric ts <= 150: covered.
+        assert!(w.covers("vanta.shard1.wal", 150, "vanta.shard1.wal.150"));
+        // Same shard, numeric ts > 150 (even though "1000" < "150" lexicographically): NOT covered.
+        assert!(!w.covers("vanta.shard1.wal", 1000, "vanta.shard1.wal.1000"));
+        // Different shard (even though "shard0" < "shard1" lexicographically): NOT covered.
+        assert!(!w.covers("vanta.shard0.wal", 200, "vanta.shard0.wal.200"));
+    }
+
+    #[test]
+    fn test_corrupt_purged_meta_fails_loudly() {
+        let (_tmp, path) = test_wal_path();
+        std::fs::write(purged_meta_path(&path), "{corrupt json").unwrap();
+        assert!(read_purged_meta(&path, 2).is_err());
+
+        // Mismatched shard count also fails loudly.
+        write_purged_meta(&path, &[ShardPurgeState::default()]).unwrap();
+        assert!(read_purged_meta(&path, 2).is_err());
     }
 }
