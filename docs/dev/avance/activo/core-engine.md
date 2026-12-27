@@ -3246,3 +3246,10 @@ el propio SDK ya usa— los arregla a los tres.
 - **Task file:** [FIND-1182](../../tasks/complete/FIND-1182.md)
 - **Objetivo:** quitar el tercer argumento sobrante `, None` introducido por `bae8af127` (`FIND-1152`) en el test de `src/backends/kv_crypto.rs:1427`, desbloqueando `cargo check --workspace --tests` y `cargo nextest run --profile audit -p vantadb --lib`.
 - **Resultado:** ✅ `cargo fmt --check` exit 0, `cargo check --workspace --tests` exit 0 (`2m 31s`), `cargo clippy -p vantadb --all-targets -- -D warnings` exit 0 (`1m 33s`), `cargo nextest run --profile audit -p vantadb --lib` **`3224 passed, 3 skipped`** (`103.037s`, run ID `75fe6e5a-c656-4cf4-802e-9d7900c92415`). Cero fallos ocultos en Batches 4–6. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `46d00664d` (local, sin push)
+
+### FIND-1178: `storage_guard` adaptado al cap `MAX_WAL_RECORD_BYTES` (`skip_wal: true` + pin WAL)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1178](../../tasks/complete/FIND-1178.md)
+- **Objetivo:** restaurar `tests/storage_guard.rs` tras `FIND-1120` (`MAX_WAL_RECORD_BYTES = 10_000_000 < 128 MiB`) manteniendo cobertura E2E del guard de lectura (`get(9)` → `"exceeds"`) y fijando el rechazo WAL en `insert()`.
+- **Resultado:** ✅ `batch_insert_with_opts` + `skip_wal: true` para el nodo `Cold` >128 MiB, nuevo test `oversized_write_guard_insert_rejects_over_wal_cap` y comentarios actualizados. `cargo nextest run --profile audit -p vantadb --test storage_guard oversized_write_guard` **`3 passed, 0 skipped`** (`4.768s`), `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
