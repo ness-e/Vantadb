@@ -8,7 +8,7 @@ tags: [vantadb, memory, reflection, skills, bugfix, retention, mgr-15]
 
 # MGR-15 — Promoción de lecciones a skills y política de retención de `reflection/`
 
-> **Origen:** fila `MGR-15` ([Backlog](../Backlog.md), programa MGR, AM9/D8) · Plan [Batch 6/6](../plans/2026-12-21-batch-06-residuales-y-docs.md) Task 10 (Wave 1, waiver **B6-A4**).
+> **Origen:** fila `MGR-15` ([Backlog](../Backlog.md), programa MGR, AM9/D8) · Plan [Batch 6/6](../plans/archive/2026-12-21-batch-06-residuales-y-docs.md) Task 10 (Wave 1, waiver **B6-A4**).
 > **Contexto previo:** [MGR-07](./mgr-07-skill-curation.md) (modelo único de skills y `KEEP_RECENT`), [MGR-08](./mgr-08-consolidation.md) (escalera L0→L1→dream→promoción→L2→L3), [MGR-09](./MGR-09-retention-policy.md) (retención estructural vs TTL), [ADR-0070](../architecture/adr/ADR-0070-governance-placement.md) (regla de tres capas).
 > **Principio epistémico:** este documento separa hechos verificados en disco, decisiones de contrato y propuestas pendientes de Gate D / decisión del owner.
 
