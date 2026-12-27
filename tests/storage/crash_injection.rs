@@ -447,37 +447,11 @@ fn assert_txn_crash_oracle(db: &str, log: &TxnLog, sync: &str, kill_after: usize
     .unwrap_or_else(|e| panic!("[{ctx}] reopen after txn crash failed: {e}"));
 
     let index = engine.vec_index();
-    // FIND-1177 (pre-existing, outside this task's zone): `IndexPort::remove_node`
-    // (`src/index/port_impl.rs:425-433`) only removes the node from the graph map
-    // and never scrubs the neighbors' lists, so any applied delete (or an undo
-    // that removes a drained node) leaves dangling references. validate_index()
-    // is still called and every violation must be that ONE known class: a
-    // self-loop, an empty neighbor array or a missing entry point fails here.
+    // FIND-1177 fixed: `IndexPort::remove_node` now delegates to
+    // `CPIndex::remove_node_checked`, scrubbing neighbor lists and promoting
+    // `entry_point`, so `validate_index()` must pass cleanly after recovery.
     if let Err(problems) = index.validate_index() {
-        for problem in &problems {
-            assert!(
-                problem.contains("references non-existent neighbor"),
-                "[{ctx}] HNSW invalid beyond the known FIND-1177 dangling-neighbor class: {problem}"
-            );
-            // Harden the tolerance: the missing neighbor must be an id the
-            // harness actually wrote, so a phantom id (a different defect with
-            // the same message) still fails.
-            if let Some(neighbor) = problem
-                .split("neighbor ")
-                .nth(1)
-                .and_then(|rest| rest.split(' ').next())
-                .and_then(|n| n.parse::<u32>().ok())
-            {
-                assert!(
-                    (1..=TXN_COUNT).contains(&neighbor),
-                    "[{ctx}] dangling neighbor {neighbor} is not an id the harness wrote: {problem}"
-                );
-            } else {
-                // Not best-effort: the violation class above is the only one
-                // tolerated, so its message format must be the one parsed.
-                panic!("[{ctx}] unparseable validate_index message: {problem}");
-            }
-        }
+        panic!("[{ctx}] HNSW invalid after recovery: {problems:?}");
     }
 
     let census = vstore_census(&engine);

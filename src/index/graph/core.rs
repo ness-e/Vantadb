@@ -280,7 +280,15 @@ impl CPIndex {
     /// this (instead of only `nodes.remove`) to keep the neighbor index
     /// consistent.
     pub fn remove_node(&self, id: u128) {
-        if self.nodes.remove(&id).is_none() {
+        let _ = self.remove_node_checked(id);
+    }
+
+    /// Remove a node from the graph, scrubbing outbound/inbound neighbor lists
+    /// and promoting a replacement entry point if needed, returning whether the
+    /// node existed in `self.nodes` (FIND-1177, ERR-012).
+    pub(crate) fn remove_node_checked(&self, id: u128) -> bool {
+        let removed = self.nodes.remove(&id).is_some();
+        if !removed {
             tracing::debug!(node = id, "remove_node: id not found in graph");
         }
         // PERF-23: promote a replacement entry point if we just removed the
@@ -291,6 +299,7 @@ impl CPIndex {
         }
         self.neighbor_index.remove_node(id);
         self.forget_vector_dimension_if_empty();
+        removed
     }
 
     /// FIND-411 (R4): an index that no longer holds any node has no vector

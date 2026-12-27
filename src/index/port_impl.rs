@@ -426,12 +426,9 @@ impl IndexPort for CPIndex {
 
     fn remove_node(&self, id: u128) -> bool {
         // Does NOT touch `total_nodes` — legacy pairing (only vacuum decrements).
-        let removed = self.nodes.remove(&id).is_some();
-        if removed {
-            // FIND-411 (R4): an empty index has no vector dimension.
-            self.forget_vector_dimension_if_empty();
-        }
-        removed
+        // FIND-1177: delegate to `CPIndex::remove_node_checked` so neighbor
+        // lists and entry_point stay consistent instead of leaving dangling refs.
+        self.remove_node_checked(id)
     }
 
     fn add_node(

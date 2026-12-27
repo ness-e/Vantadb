@@ -3267,3 +3267,10 @@ el propio SDK ya usa— los arregla a los tres.
 - **Task file:** [FIND-1180](../../tasks/complete/FIND-1180.md)
 - **Objetivo:** eliminar la materialización `Vec<f32>` por candidato en `approximate_distance`/`full_distance` y precomputar `query_norm` en `ScannIndex::search`.
 - **Resultado:** ✅ helper único `score_sq8_code` con reconstrucción al vuelo (`orig_norm_sq: Option<f32>`). `ivf_bench` (`N=10000, D=128, k=10`, `recall@10 = 0.964` idéntico): SCANN steady **p50 `4145.4 → 2842.3 µs` (-31.4%)**, **p99 `10704.9 → 9527.2 µs` (-11.0%)**, build **`25.02 → 21.15 ms` (-15.5%)**. `nextest` **`30 passed`**, `fmt` y `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `9d4f97ae8` (local, sin push)
+
+### FIND-1177: eliminación de vecinos huérfanos en `IndexPort::remove_node`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1177](../../tasks/complete/FIND-1177.md)
+- **Objetivo:** evitar referencias muertas en HNSW al borrar nodos vía `IndexPort::remove_node` (delete limpio y undo de recovery) preservando firma pública (`public-api.txt:3754`).
+- **Resultado:** ✅ extraído `pub(crate) fn remove_node_checked(&self, id: u128) -> bool` en `src/index/graph/core.rs`, delegado `IndexPort::remove_node` en `src/index/port_impl.rs`, eliminado workaround en `tests/storage/crash_injection.rs`. `remove_node` **`4/4 passed`**, `crash_injection` **`3/3 passed`** con `validate_index()` estricto (`hnsw_hard_validation_certification` 1K `1.0000`, 10K `0.9980`, timeout 180s en 50K debug). `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
