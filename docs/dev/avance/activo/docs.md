@@ -345,3 +345,10 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** migrar los 11 `.opencode/agents/vanta-*.md` de `permission:` V1 a `permissions:` V2 Ruleset (`B6-A3`) preservando comentarios `# TSYS11:` y actualizar `dev-tools/check-harness-contract.mjs` en el mismo cambio.
 - **Resultado:** ✅ `11/11` agentes migrados (`0` V1 restantes), paridad `11/11` exacta en `opencode debug agents` (`MISMATCH_COUNT=0`), `frontmatterOf`/`v2PermissionRules` + *last-rule-wins* en `subagentOf` sin fallback V1 en archivos V2 + fixture V2 (`141/141 self-test fixtures passed`, `--root .` `16/17 ok`). Review P2-01 Fast R2: **`APPROVE`**.
 - **Commit:** `0bae36026` (repo padre) · `f849de5` (repo `.opencode`, sin push)
+
+### FIND-1183: docs `MEMG-22` en `EMBEDDED_SDK.md` + sincronización espejo `skills/vantadb-mcp`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1183](../../tasks/complete/FIND-1183.md)
+- **Objetivo:** dejar `validate-docs-coverage.ps1` en `0 gaps` documentando `property_sources`, `track_property_source`, `with_property_source`, `property_source` (y límites exactos de `validate_property_sources`) en `docs/api/EMBEDDED_SDK.md` y sincronizando los 3 archivos con drift (`SKILL.md`, `references/configuration.md`, `references/mcp-protocol.md`) en `.opencode/skills/vantadb-mcp/`.
+- **Resultado:** ✅ `validate-docs-coverage.ps1` exit `0` (`160` items SDK ok, `10/10` pares hash-SAME), `check-links` `0` broken markdown, `check-docs` `GATING: all clear`. Review P2-01 Adversarial R2: **`APPROVE`** (tras corregir referencia de límites de validación en R1).
+- **Commit:** repo `.opencode`: `d98789a` (local, sin push)

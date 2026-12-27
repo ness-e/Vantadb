@@ -249,8 +249,17 @@ pub struct MemoryRecord {
     pub quarantine_reason: Option<String>,   // explicit_write | unreviewed_import | ...
     pub quarantined_by: Option<String>,      // principal or system:<op>
     pub quarantine_review_due_ms: Option<u64>, // T3 review deadline (never auto-promotes)
+    pub property_sources: BTreeMap<String, String>, // MEMG-22: per-field provenance map
 }
 ```
+
+#### Field-level provenance helpers (`MEMG-22`)
+
+- `record.track_property_source(field, source)` — record (or overwrite) the provenance source string for a specific field (`&mut self`).
+- `record.with_property_source(field, source) -> Self` — builder-style helper calling `track_property_source` and returning `self`.
+- `record.property_source(field) -> Option<&str>` — look up the recorded provenance source for `field`.
+
+Validation limits (`validate_property_sources`): at most 256 entries; keys must be non-empty, `<= 256` bytes, and contain no NUL bytes; values must be `<= 1024` bytes and contain no NUL bytes. See [MEMORY_INTERCHANGE_FORMAT.md](./MEMORY_INTERCHANGE_FORMAT.md) for interchange persistence (`__vanta_property_sources`).
 
 ### `ReinforceOutcome`
 
