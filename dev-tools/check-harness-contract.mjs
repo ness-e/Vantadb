@@ -2048,17 +2048,69 @@ function parseCampaignDoc(text) {
   return { declared: Number(m[1]), names };
 }
 
-/** `"cargo-mcp_*": allow|deny` from an agent frontmatter, or null. */
+/** Isolate YAML frontmatter body if present; otherwise return input verbatim (for bare fixtures). */
+function frontmatterOf(text) {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  return m ? m[1] : text;
+}
+
+/** Parse V2 `permissions:` Ruleset entries as `{ action, resource, effect }` tuples. */
+function v2PermissionRules(fmText) {
+  const rules = [];
+  const lines = frontmatterOf(fmText).split(/\r?\n/);
+  const start = lines.findIndex((l) => /^permissions:\s*(?:#.*)?$/.test(l.trim()));
+  if (start < 0) return rules;
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^---\s*$/.test(line)) break;
+    if (/^[A-Za-z0-9_-]+:/.test(line)) break;
+    const act = line.match(/^\s*-\s*action:\s*["']?([^"'#\s]+)["']?(?:\s*#.*)?$/);
+    if (!act) continue;
+    let resource = "*";
+    let effect = null;
+    for (let j = i + 1; j < Math.min(i + 4, lines.length); j++) {
+      const next = lines[j];
+      if (/^\s*-\s*action:/.test(next) || /^[A-Za-z0-9_-]+:/.test(next) || /^---\s*$/.test(next)) {
+        break;
+      }
+      const res = next.match(/^\s*resource:\s*["']?([^"'#]+?)["']?\s*(?:#.*)?$/);
+      if (res) resource = res[1].trim();
+      const eff = next.match(/^\s*effect:\s*["']?(allow|deny|ask)["']?\b/);
+      if (eff) effect = eff[1];
+    }
+    if (effect) rules.push({ action: act[1], resource, effect });
+  }
+  return rules;
+}
+
+/** `"cargo-mcp_*": allow|deny` from V2 `permissions:` Ruleset or V1 `permission:` map, or null. */
 function permissionOf(fmText, key) {
-  const m = fmText.match(new RegExp(`["']?${key}_\\*["']?\\s*:\\s*(allow|deny)`));
+  const fm = frontmatterOf(fmText);
+  const v2 = v2PermissionRules(fm);
+  if (v2.length > 0) {
+    const matches = v2.filter((r) => r.action === `${key}_*` && r.resource === "*");
+    if (matches.length === 0) return null;
+    const last = matches[matches.length - 1].effect;
+    return last === "allow" || last === "deny" ? last : null;
+  }
+  const m = fm.match(new RegExp(`["']?${key}_\\*["']?\\s*:\\s*(allow|deny)`));
   return m ? m[1] : null;
 }
 
-/** subagent: deny | allow (flat allow or nested allow-map both count as allow). */
+/** subagent: deny | allow from V2 `permissions:` Ruleset (last-rule-wins) or V1 `permission:` map. */
 function subagentOf(fmText) {
-  if (/^\s*subagent:\s*deny\b/m.test(fmText)) return "deny";
-  if (/^\s*subagent:\s*allow\b/m.test(fmText)) return "allow";
-  if (/^\s*subagent:\s*\n/m.test(fmText)) return "allow";
+  const fm = frontmatterOf(fmText);
+  const v2 = v2PermissionRules(fm);
+  if (v2.length > 0) {
+    const subs = v2.filter((r) => r.action === "subagent");
+    if (subs.length === 0) return null;
+    const relevant = subs.filter((r) => r.resource === "*" || r.resource === "vanta-*");
+    const last = relevant.length > 0 ? relevant[relevant.length - 1] : subs[subs.length - 1];
+    return last.effect === "allow" || last.effect === "deny" ? last.effect : null;
+  }
+  if (/^\s*subagent:\s*deny\b/m.test(fm)) return "deny";
+  if (/^\s*subagent:\s*allow\b/m.test(fm)) return "allow";
+  if (/^\s*subagent:\s*\n/m.test(fm)) return "allow";
   return null;
 }
 
@@ -3065,6 +3117,62 @@ function runSelfTest() {
         ],
       ]),
     ).some((v) => v.includes("cargo-mcp")),
+  );
+  ok(
+    "anti-drift: V2 permissions Ruleset mismatch, last-rule-wins and no V1 fallback are detectable",
+    (() => {
+      const v2Fm = [
+        "---",
+        "permissions: # V2 header comment",
+        '  - action: "cargo-mcp_*" # TSYS11 comment',
+        '    resource: "*" # wildcard',
+        '    effect: "deny"',
+        '  - action: "cargo-mcp_*"',
+        '    resource: "*"',
+        "    effect: allow # last wins",
+        "  - action: subagent",
+        '    resource: "*"',
+        "    effect: deny",
+        "  - action: subagent",
+        '    resource: "vanta-*"',
+        "    effect: allow",
+        "---",
+        "Body prose mentioning `subagent: deny` must not leak.",
+      ].join("\n");
+      const v2AllowThenDeny = [
+        "permissions:",
+        "  - action: subagent",
+        '    resource: "vanta-*"',
+        "    effect: allow",
+        "  - action: subagent",
+        '    resource: "*"',
+        "    effect: deny",
+      ].join("\n");
+      const v2OmittedNoFallback = [
+        "---",
+        "permissions:",
+        "  - action: read",
+        '    resource: "*"',
+        "    effect: allow",
+        "---",
+        'Prose mentions `subagent: deny` and `"cargo-mcp_*": allow`.',
+      ].join("\n");
+      return (
+        permissionOf(v2Fm, "cargo-mcp") === "allow" &&
+        subagentOf(v2Fm) === "allow" &&
+        subagentOf(v2AllowThenDeny) === "deny" &&
+        subagentOf(v2OmittedNoFallback) === null &&
+        permissionOf(v2OmittedNoFallback, "cargo-mcp") === null &&
+        matrixViolations(
+          "| vanta-lead | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |\n",
+          new Map([["vanta-lead", v2Fm]]),
+        ).some((v) => v.includes("cargo-mcp")) &&
+        matrixViolations(
+          "| vanta-audit | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |\n",
+          new Map([["vanta-audit", v2Fm]]),
+        ).some((v) => v.includes("subagent"))
+      );
+    })(),
   );
   ok(
     "anti-drift: embedded keyword YAML reappearance is detectable",
