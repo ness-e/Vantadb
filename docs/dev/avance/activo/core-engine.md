@@ -3260,3 +3260,10 @@ el propio SDK ya usa— los arregla a los tres.
 - **Task file:** [FIND-1181](../../tasks/complete/FIND-1181.md)
 - **Objetivo:** cerrar la tercera frontera de validación vectorial (`FIND-1132`) en `execute_insert_message` con la misma política `Err` que `INSERT`/`UPDATE`.
 - **Resultado:** ✅ `execute_insert_message_with_vec` invoca `validate_write_vector` (`4` líneas en `src/executor.rs`: `:727,:856,:897,:1016`), test determinista `test_execute_insert_message_validates_provider_vector` (`NaN`, `INFINITY`, 2D válido, mismatch 3D) sin `remote-inference`. `nextest` **`30 passed`** (default) y **`8 passed`** (`--features remote-inference`), `fmt` y `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `d4b5a6cc9` (local, sin push)
+
+### FIND-1180: scoring SQ8 sin alloc `Vec<f32>` en SCANN (`src/index/scann.rs`)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1180](../../tasks/complete/FIND-1180.md)
+- **Objetivo:** eliminar la materialización `Vec<f32>` por candidato en `approximate_distance`/`full_distance` y precomputar `query_norm` en `ScannIndex::search`.
+- **Resultado:** ✅ helper único `score_sq8_code` con reconstrucción al vuelo (`orig_norm_sq: Option<f32>`). `ivf_bench` (`N=10000, D=128, k=10`, `recall@10 = 0.964` idéntico): SCANN steady **p50 `4145.4 → 2842.3 µs` (-31.4%)**, **p99 `10704.9 → 9527.2 µs` (-11.0%)**, build **`25.02 → 21.15 ms` (-15.5%)**. `nextest` **`30 passed`**, `fmt` y `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.

@@ -144,101 +144,64 @@ impl ScannIndex {
             .collect()
     }
 
-    /// Approximate SQ8 distance between query and a compressed vector.
-    /// Returns `(approx_similarity, code_ref)`.
-    fn approximate_distance(
-        query: &[f32],
-        code: &[u8],
-        min_bound: &[f32],
-        max_bound: &[f32],
-        orig_norm_sq: f32,
-        metric: DistanceMetric,
-    ) -> f32 {
-        if query.len() != code.len() || query.is_empty() {
-            // FIND-411: a dimension mismatch is "not comparable", not the
-            // worst possible score — the sentinel the index drops.
-            return DIMENSION_MISMATCH_SCORE;
-        }
-
-        // Decompress to approximate f32
-        let approx: Vec<f32> = code
-            .iter()
-            .zip(min_bound.iter().zip(max_bound.iter()))
-            .map(|(&c, (&mn, &mx))| {
-                let ratio = c as f32 / 255.0;
-                mn + ratio * (mx - mn)
-            })
-            .collect();
-
-        match metric {
-            DistanceMetric::Cosine => {
-                // Cosine with decompressed vector
-                let dot: f32 = query.iter().zip(approx.iter()).map(|(a, b)| a * b).sum();
-                let query_norm_sq: f32 = query.iter().map(|v| v * v).sum();
-                let query_norm = query_norm_sq.sqrt();
-                let approx_norm = orig_norm_sq.sqrt();
-                if query_norm < f32::EPSILON || approx_norm < f32::EPSILON {
-                    return 0.0;
-                }
-                dot / (query_norm * approx_norm)
-            }
-            DistanceMetric::Euclidean => -query
-                .iter()
-                .zip(approx.iter())
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum::<f32>(),
-            // SparseDot is not a quantized-dense codebook path (own brute-force).
-            DistanceMetric::SparseDot => 0.0,
-        }
-    }
-
-    /// Re-rank distance: the exact metric evaluated on the **decompressed**
-    /// code, not on the original vector (FIND-492).
+    /// Evaluate SQ8 approximate or reconstructed distance without allocating a
+    /// temporary `Vec<f32>` per candidate (FIND-1180).
     ///
-    /// The decompression below is the whole point of the name being misleading:
-    /// there is no stored f32 vector to read. The result is the true distance
-    /// to the reconstruction, so it is a *better ranked* estimate than
-    /// [`approximate_distance`] — and still an estimate (see the module docs).
-    fn full_distance(
+    /// When `orig_norm_sq` is `Some(norm_sq)` (Stage 1), Cosine uses the stored
+    /// original norm; when `None` (Stage 2, FIND-492), it accumulates the
+    /// reconstructed norm on the fly.
+    fn score_sq8_code(
         query: &[f32],
         code: &[u8],
         min_bound: &[f32],
         max_bound: &[f32],
+        query_norm: f32,
+        orig_norm_sq: Option<f32>,
         metric: DistanceMetric,
     ) -> f32 {
         // FIND-411: a dimension mismatch must not be silently truncated by
-        // the `zip` below (it compared only the leading dimensions) — it is
-        // "not comparable" and scores the mismatch sentinel.
+        // the `zip` below — it is "not comparable" and scores the sentinel.
         if query.len() != code.len() || query.is_empty() {
             return DIMENSION_MISMATCH_SCORE;
         }
 
-        let approx: Vec<f32> = code
-            .iter()
-            .zip(min_bound.iter().zip(max_bound.iter()))
-            .map(|(&c, (&mn, &mx))| {
-                let ratio = c as f32 / 255.0;
-                mn + ratio * (mx - mn)
-            })
-            .collect();
-
         match metric {
             DistanceMetric::Cosine => {
-                let dot: f32 = query.iter().zip(approx.iter()).map(|(a, b)| a * b).sum();
-                let query_norm_sq: f32 = query.iter().map(|v| v * v).sum();
-                let approx_norm_sq: f32 = approx.iter().map(|v| v * v).sum();
-                let query_norm = query_norm_sq.sqrt();
-                let approx_norm = approx_norm_sq.sqrt();
-                if query_norm < f32::EPSILON || approx_norm < f32::EPSILON {
+                if query_norm < f32::EPSILON {
+                    return 0.0;
+                }
+                let mut dot = 0.0_f32;
+                let mut approx_norm_sq = 0.0_f32;
+                for ((&q, &c), (&mn, &mx)) in query
+                    .iter()
+                    .zip(code.iter())
+                    .zip(min_bound.iter().zip(max_bound.iter()))
+                {
+                    let val = mn + (c as f32 / 255.0) * (mx - mn);
+                    dot += q * val;
+                    if orig_norm_sq.is_none() {
+                        approx_norm_sq += val * val;
+                    }
+                }
+                let approx_norm = orig_norm_sq.unwrap_or(approx_norm_sq).sqrt();
+                if approx_norm < f32::EPSILON {
                     return 0.0;
                 }
                 dot / (query_norm * approx_norm)
             }
-            DistanceMetric::Euclidean => -query
-                .iter()
-                .zip(approx.iter())
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum::<f32>(),
+            DistanceMetric::Euclidean => {
+                let mut dist_sq = 0.0_f32;
+                for ((&q, &c), (&mn, &mx)) in query
+                    .iter()
+                    .zip(code.iter())
+                    .zip(min_bound.iter().zip(max_bound.iter()))
+                {
+                    let val = mn + (c as f32 / 255.0) * (mx - mn);
+                    let diff = q - val;
+                    dist_sq += diff * diff;
+                }
+                -dist_sq
+            }
             // SparseDot is not a quantized-dense codebook path (own brute-force).
             DistanceMetric::SparseDot => 0.0,
         }
@@ -266,6 +229,7 @@ impl crate::index::VecIndex for ScannIndex {
         }
 
         let metric = self.config.distance_metric;
+        let query_norm = query_vec.iter().map(|v| v * v).sum::<f32>().sqrt();
         let reorder_k = inner.entries.len().min(top_k * self.config.reorder_ratio);
 
         // Stage 1: Score all candidates with approximate SQ8 distance
@@ -274,12 +238,13 @@ impl crate::index::VecIndex for ScannIndex {
             .iter()
             .filter(|e| query_mask.is_all_set() || e.bitset.matches_mask(query_mask))
             .map(|e| {
-                let approx_sim = Self::approximate_distance(
+                let approx_sim = Self::score_sq8_code(
                     query_vec,
                     &e.code,
                     &inner.min_bound,
                     &inner.max_bound,
-                    e.norm_sq,
+                    query_norm,
+                    Some(e.norm_sq),
                     metric,
                 );
                 (e.id, approx_sim, e.code.as_slice())
@@ -292,16 +257,18 @@ impl crate::index::VecIndex for ScannIndex {
         approx_results.retain(|(_, sim, _)| !sim.is_nan());
         approx_results.sort_unstable_by(|a, b| total_cmp_sim(b.1, a.1));
 
-        // Stage 2: Re-rank top candidates with full precision
+        // Stage 2: Re-rank top candidates with the reconstructed codebook norm (FIND-492)
         let rerank_candidates = &approx_results[..approx_results.len().min(reorder_k)];
         let mut final_results: Vec<(u128, f32)> = rerank_candidates
             .iter()
             .map(|(id, _, code)| {
-                let full_sim = Self::full_distance(
+                let full_sim = Self::score_sq8_code(
                     query_vec,
                     code,
                     &inner.min_bound,
                     &inner.max_bound,
+                    query_norm,
+                    None,
                     metric,
                 );
                 (*id, full_sim)
