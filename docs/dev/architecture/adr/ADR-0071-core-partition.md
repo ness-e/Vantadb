@@ -285,7 +285,7 @@ rg -n '^status: proposed$' docs/dev/architecture/adr/ADR-0071-core-partition.md 
 
 ## References
 
-- Task file: [docs/dev/tasks/CORE-03.md](../../tasks/CORE-03.md)
+- Task file: [docs/dev/tasks/CORE-03.md](../../tasks/complete/CORE-03.md)
 - Plan: [2026-12-21-batch-01-prioridad-alta.md](../../plans/archive/2026-12-21-batch-01-prioridad-alta.md) (Task 14, wave 2)
 - [BOUNDARIES.md](../BOUNDARIES.md) — ownership map, BND-01…BND-08, Phase-3 gate
 - [ADR-0035](./ADR-0035-src-cluster-fragmentation.md) · [ADR-0034](./ADR-0034-no-src-to-agents-skills-boundary.md) · [ADR-0042](./ADR-0042-f3x-pub-signatures-major.md) · [ADR-0043](./ADR-0043-f3c-split-config-datos.md)

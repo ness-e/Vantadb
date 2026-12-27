@@ -87,7 +87,7 @@ const ALLOW_MISSING_PKG = ARGS.has("--allow-missing-package");
  * documented-but-nonexistent surface is a hard failure.
  */
 const MISSING_BUDGET = Number(
-  (process.argv.find((a) => a.startsWith("--max-missing=")) ?? "").split("=")[1] || 1,
+  (process.argv.find((a) => a.startsWith("--max-missing=")) ?? "").split("=")[1] || 0,
 );
 
 const PYTHON_FLAG = process.argv.find((a) => a.startsWith("--python="));

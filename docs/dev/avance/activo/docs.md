@@ -351,4 +351,10 @@ tags: [vantadb, avance, docs]
 - **Task file:** [FIND-1183](../../tasks/complete/FIND-1183.md)
 - **Objetivo:** dejar `validate-docs-coverage.ps1` en `0 gaps` documentando `property_sources`, `track_property_source`, `with_property_source`, `property_source` (y límites exactos de `validate_property_sources`) en `docs/api/EMBEDDED_SDK.md` y sincronizando los 3 archivos con drift (`SKILL.md`, `references/configuration.md`, `references/mcp-protocol.md`) en `.opencode/skills/vantadb-mcp/`.
 - **Resultado:** ✅ `validate-docs-coverage.ps1` exit `0` (`160` items SDK ok, `10/10` pares hash-SAME), `check-links` `0` broken markdown, `check-docs` `GATING: all clear`. Review P2-01 Adversarial R2: **`APPROVE`** (tras corregir referencia de límites de validación en R1).
-- **Commit:** repo `.opencode`: `d98789a` (local, sin push)
+- **Commit:** repo `.opencode`: `d98789a` (local, sin push) · repo padre: `e71047d81`
+
+### FIND-1119: higiene de cierre (`FIND-1119`, `CORE-03`, `FIND-1126`, `MGR-07`, `FIND-120`, `FASE-A`) y default `--max-missing=0`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1119](../../tasks/complete/FIND-1119.md)
+- **Objetivo:** cerrar el desfase residual tras `bf03310d9`, mover los 4 task files cerrados en raíz (`FIND-1119`, `CORE-03`, `FIND-1126`, `MGR-07`) a `complete/`, cerrar `FIND-120` en `closed/`, crear registro retroactivo `docs/dev/tasks/closed/FASE-A.md` (`H-08`), reparar enlaces vivos y bajar default de `scripts/docs/check-doc-examples.mjs:90` a `0`.
+- **Resultado:** ✅ `check-doc-examples.mjs` OK (default `0`), `check-links` `0` broken markdown, `check-docs` `GATING: all clear` (`orphans=0/1360`), `check-harness-contract.mjs` **`17/17 OK`**, `check-closure.ps1 -All` **`CLOSURE OK (whole tree)`**.

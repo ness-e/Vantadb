@@ -1,7 +1,7 @@
 ---
 title: "CORE-03: Evaluación de partición del core + ADR (solo evaluación, NO mover código pre-1.0)"
 kind: task
-status: active
+status: completed
 description: "ADR-0071 proposed: mide el acoplamiento del core (298 ficheros, 195.090 L, 74 mods de primer nivel, 6 clusters, gate acyclic rojo), fija 7 criterios de corte, precia 6 opciones y recomienda una sola crate hasta 1.0. Cero cambios de código; la decisión la articula el owner."
 ---
 

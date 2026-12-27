@@ -1,7 +1,7 @@
 ---
 title: "MGR-07: Curación de skills (D4) — modelo único y política de curación (spec + slice mínimo)"
 kind: task
-status: in-progress
+status: completed
 description: "Spec de curación del modelo D4 (dedup, competición, promoción, poda) que decide que SkillRecord/SkillStore del core es el registro único y skills_extract/* un buffer de ingesta proyectado; slice mínimo: curaduría privada del historial de staging en el pase de dream (poda a KEEP_RECENT compartido + detección de duplicados por hash), sin tocar el sink."
 id: MGR-07
 ---

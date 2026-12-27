@@ -1,7 +1,7 @@
 ---
 title: "FIND-120: el scan del wiki dejaba de ser .md-only - y el traversal nunca excluyó nada"
 kind: task
-status: in-progress
+status: closed
 description: "El scan del wiki acepta el registro de ingestores, tiene denylist y ahora respeta el .gitignore del repo. El wizard ya ofrece indexar. Queda chunking por símbolo, escena, hook y la superficie de creación de wiki."
 id: FIND-120
 ---
@@ -13,8 +13,7 @@ id: FIND-120
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-120`, `PARCIAL-REAL`)
 - **Origen:** análisis integral 2026-09-18 (puntos 8/13) · **Ver:** `FIND-299`
 - **Esfuerzo:** fila grande (1-2 sem); los slices cerrados suman ~2 h · **Creado:** 2026-11-29
-- **Estado:** ⏳ IN PROGRESS — el delta acotado por el owner está cerrado; la fila sigue PARCIAL
-  en el Backlog con el resto escrito (D4).
+- **Estado:** ✅ CLOSED (2026-12-27 — higiene de cierre: delta acotado ya entregado y migrado a `docs/dev/avance/activo/vanta-memory.md:611`; sin fila en `Backlog.md`)
 
 ## Premisa (medida en HEAD)
 

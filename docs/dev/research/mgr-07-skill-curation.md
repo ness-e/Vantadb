@@ -16,7 +16,7 @@ tags: [vantadb, memory, skills, curation, retention, dedup]
 > curación que el ADR deja pendiente: cuál es el modelo único, cómo se deduplica,
 > cómo compiten dos skills, qué se promueve y cuándo se poda.
 >
-> Task file: [MGR-07](../tasks/MGR-07.md) · Dependencia: MGR-01 (ADR-0070 ✅).
+> Task file: [MGR-07](../tasks/complete/MGR-07.md) · Dependencia: MGR-01 (ADR-0070 ✅).
 
 ## 0. Lo medido (2026-12-22, HEAD)
 

@@ -608,7 +608,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Verificación:** `cargo nextest run -p vantadb-mcp --profile audit --build-jobs 2` **332 passed, 1 skipped** · `cargo test -p vanta-memory --lib ingest::runner_config` **8/8** (el test RED→GREEN del dueño sigue verde **por la delegación**) · `cargo test -p vantadb-server --lib scheduler` **4/4** · `cargo fmt -p vantadb-mcp -- --check` limpio.
 - **Techo declarado:** `runner_factory` congela la config en el momento de construir la fábrica (`clone()` adentro). Es lo que el contrato `Fn() -> Option<R>` de `spawn_memory_scheduler` ya implicaba — un host que cambie la config después no lo ve. Compartido con el server, no introducido acá.
 
-### `FIND-120`: el scan del wiki ahora respeta el `.gitignore` ([`FIND-120`](../../tasks/FIND-120.md))
+### `FIND-120`: el scan del wiki ahora respeta el `.gitignore` ([`FIND-120`](../../tasks/closed/FIND-120.md))
 - **Fecha:** 2026-11-30
 - **Objetivo:** cerrar la mitad gitignore-aware del scan del wiki y la fase (e) —la oferta "indexar este repo" del wizard— sin abrir un pipeline nuevo.
 - **Decisión, y por qué no la crate:** `ignore`/`globset` **no están** en `Cargo.lock` (árbol nuevo en el crate raíz, que linkea CLI, server, MCP, Python y WASM) y el traversal ya existía y es compartido con los ingestores (`collect_text_files`), así que la crate no se enchufaba: reemplazaba el walker, el guard de contención y el corte por presupuesto. Se implementó un lector mínimo (`src/wiki/gitignore.rs`, ~150 líneas): comentarios/blancos, `!negación` (gana la última), `/dir/` sólo directorios, anclas, `**` como segmento completo, `*`/`?` dentro de segmento, y `.gitignore` anidados que sobreescriben al padre.
