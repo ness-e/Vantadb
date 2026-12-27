@@ -6174,7 +6174,6 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "twox-hash",
- "vantadb-code",
  "web-time",
  "wide",
  "windows-sys 0.61.2",
@@ -6186,6 +6185,7 @@ dependencies = [
 name = "vantadb-code"
 version = "0.10.0"
 dependencies = [
+ "criterion",
  "protobuf",
  "scip",
  "serde",
