@@ -141,7 +141,7 @@ tags: [vantadb, vanta-memory, graph, lineage, scope, persona]
 - **Archivos:** todos los tocados
 - **Acción:** contrato del plan completo, `fmt`, `clippy` de los 2 crates, OCR delegation, review por `vanta-review` (agente distinto), commit con `dev-tools/git-commit-isolated.ps1`, `skill progreso`.
 - **Verify:** contrato §Contrato + DoD.
-- **Estado:** ✅ COMPLETED — contrato ✅ (13/13 · 859/2 · clippy/fmt 0 · OCR 0 Critical/High · docs gates 0/0/0); review P2-01 ✅ approve (anta-review ses_d62566c0bffeJA4adJCYgOWmV6 ≠ autor ses_d62692fe2ffeVYArMj8Kxx8gso) con M-1/L-1..L-5/N-1..N-2 aplicados; commit local a71458e0 verificado por blobs
+- **Estado:** ✅ COMPLETED — contrato ✅ (13/13 · 859/2 · clippy/fmt 0 · OCR 0 Critical/High · docs gates 0/0/0); review P2-01 ✅ approve (vanta-review ses_d62566c0bffeJA4adJCYgOWmV6 ≠ autor ses_d62692fe2ffeVYArMj8Kxx8gso) con M-1/L-1..L-5/N-1..N-2 aplicados; commit local ba71458e0 verificado por blobs
 
 ## Verificación
 

@@ -124,6 +124,9 @@ SDP: `campaign_discover_skills_v2` (fase BUILD, taskType "CI/CD / DevOps", 23 ke
 - **Commits:** `5a712ffc3` (trabajo: sección + task file + índice) · commit de cierre: bookkeeping (move a `complete/`, fila del Backlog eliminada, plan, avance `meta.md`)
 - **Gates:** check-docs · check-links · gen-index --check · markdownlint · check-structure · attribute-structure · check-secrets · check-encryption-claim · check-doc-examples · check-cli-commands → todos exit 0
 - **Medición:** `rg -c 'REAL|PARCIAL|PROPUESTA' .github/CONTRIBUTING.md` → baseline sin salida/exit 1 (0 líneas) → 11 líneas (20 ocurrencias de marca)
-- **Review P2-01:** agente distinto (`p2-review-mgr02`, explore, contexto fresco) → 0 P0/P1 · 3 P2 + 9 P3 → los 12 corregidos
 - **OCR review:** N/A — 0 archivos revisables (solo código, no Markdown)
 - **DoD:** Task ✅ · Commit ✅ (local, sin push) · Release N/A (docs-only, sin bump)
+
+## Review
+
+- **Review P2-01:** agente distinto (`p2-review-mgr02`, explore, contexto fresco) → 0 P0/P1 · 3 P2 + 9 P3 → los 12 corregidos

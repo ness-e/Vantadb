@@ -12,7 +12,7 @@ description: "Añade pgvector como engine opcional (opt-in vía PGVECTOR_DSN + p
 - **Fuente:** `docs/dev/Backlog.md` (fila `FIND-314`, Batch 6, Wave 0)
 - **Tier:** Fast
 - **Estado:** ✅ COMPLETED
-- **Base HEAD:** `c8d8c34e4` (`develop`)
+- **Base HEAD:** `c8d9c34e4` (`develop`)
 
 ## Impacto mapeado (Regla 0)
 
