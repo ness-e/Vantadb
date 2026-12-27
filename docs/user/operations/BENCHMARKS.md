@@ -4386,3 +4386,25 @@ build release del bench, 10 muestras de criterion y 5 repeticiones manuales.
 primer pase está dominado por las escrituras (una por archivo/símbolo, gobernadas por
 el motor). Estos números son la línea base: cualquier optimización futura se compara
 contra ellos, y el perfilado de la escritura es el primer candidato (`FIND-1039`).
+
+## 33. Node napi-rs `Float32Array` bulk copy vs `number[]` (`EGO-13`)
+
+`vantadb/native/bench/bench-typed-vectors.mjs` (medido 2026-12-27 con
+`node --expose-gc vantadb/native/bench/bench-typed-vectors.mjs --dim <D> --rounds 3`):
+mismo binario, mismos payloads, buffers `Float32Array` preconstruidos fuera del loop
+cronometrado y 3 rondas alternadas (`plain→typed` / `typed→plain`) para eliminar sesgo
+de orden. `2000` records (batch `100`), `300` searches, Windows x86_64.
+
+| Dimensión | Operación | `number[]` p50 | `Float32Array` p50 | Delta p50 | Pico heap `number[]` → `Float32Array` (KB) |
+|---:|---|---:|---:|---:|---:|
+| **384d** | `put_batch` | `166.69 ms` | `158.45 ms` | **-4.9%** | `13619.43 → 6720.77` (**-50.7%**) |
+| **384d** | `search` | `1.18 ms` | `1.12 ms` | **-5.1%** | `13186.02 → 6663.18` (**-49.5%**) |
+| **1536d** | `put_batch` | `344.76 ms` | `323.11 ms` | **-6.3%** | `29991.67 → 28614.45` (-4.6%) |
+| **1536d** | `search` | `3.81 ms` | `3.66 ms` | **-3.9%** | `26491.56 → 26716.33` (+0.8%) |
+
+**Techo arquitectónico (`bulk copy`, no zero-copy):** el binding ejecuta un único
+`slice.to_vec()` (`memcpy`) en `vantadb/native/src/lib.rs` porque el motor consume
+`Vec<f32>` owned y las operaciones async cruzan `spawn_blocking` (`'static + Send`;
+`napi = "3"` no transfiere ownership del `ArrayBuffer`). `external` delta medido: `0 KB`
+en ambos modos. `#[napi(object)]` se mantiene diferido (breaking sobre 89 tests sin
+eliminar la copia). Python ya usa el buffer protocol (`PyBuffer`).

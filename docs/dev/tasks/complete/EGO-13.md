@@ -140,3 +140,12 @@ y precedencia del buffer). Es la verificación más débil de las cuatro filas, 
   afirma cero-copia en napi; ADR histórico → follow-up.
 - **Hallazgo 5 (declarado):** el revisor re-resolvió `vantadb/native/Cargo.lock` al correr cargo
   sin `--locked`; el lock se restauró a HEAD antes del commit.
+
+## Cierre final GC y docs (2026-12-27)
+
+- **Bench GC (`vantadb/native/bench/bench-typed-vectors.mjs`, `--expose-gc`, 3 rondas alternadas, buffers preconstruidos):**
+  - **384d:** `put_batch` p50 `166.69 → 158.45 ms` (`-4.9%`), `search` p50 `1.18 → 1.12 ms` (`-5.1%`), pico heap `put` `13619.43 → 6720.77 KB` (`-50.7%`), `search` `13186.02 → 6663.18 KB` (`-49.5%`), `external` `0 KB`.
+  - **1536d:** `put_batch` p50 `344.76 → 323.11 ms` (`-6.3%`), `search` p50 `3.81 → 3.66 ms` (`-3.9%`), pico heap `put` `29991.67 → 28614.45 KB` (`-4.6%`), `search` `26491.56 → 26716.33 KB` (`+0.8%`), `external` `0 KB`.
+- **Docs actualizadas:** `docs/user/operations/BENCHMARKS.md` §33 y `vantadb/native/README.md` (documentado techo `bulk copy`, `#[napi(object)]` diferido por breaking sobre 89 tests).
+- **Tests:** `npm --prefix vantadb/native test` → **`13 files / 89 passed`**. `check-links` `0` broken markdown, `check-docs` `GATING: all clear`.
+- **Review P2-01 Fast (`dcbd0d20-e733-4062-b17d-830fa45aa057`):** **`APPROVE`**.

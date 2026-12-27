@@ -1,13 +1,13 @@
 // EGO-13 bench: the *same* vectors, the *same* binding, two encodings.
 //
-// The claim under test is not "VantaDB got faster" but "sending the vector as a
-// `Float32Array` costs less on the JS↔native boundary than sending it as a
-// `number[]`". Same process, same payload, same code path in the engine — only
-// the encoding changes, so the delta is the boundary cost (Regla 9/11: report
-// p50/p95/p99 and the raw samples before drawing a conclusion).
+// Measures the JS<->native boundary cost of `Float32Array` (bulk copy via
+// `slice.to_vec()`) vs `number[]` (serde JSON walk), controlling for order bias
+// (alternating plain->typed / typed->plain rounds), allocation inside the loop
+// (`Float32Array` buffers pre-built outside the timer), and V8 GC pressure
+// (`--expose-gc` heapUsed/external deltas).
 //
-//   node bench/bench-typed-vectors.mjs                 # 2000 records, 384d, 300 searches
-//   node bench/bench-typed-vectors.mjs --records 500 --dim 128 --searches 50
+//   node --expose-gc bench/bench-typed-vectors.mjs
+//   node --expose-gc bench/bench-typed-vectors.mjs --records 2000 --dim 1536 --searches 300 --rounds 3
 //
 // Prints a human table and one JSON line (machine-readable).
 
@@ -26,6 +26,7 @@ const arg = (name, fallback) => {
 const RECORDS = arg("records", 2000);
 const DIM = arg("dim", 384);
 const SEARCHES = arg("searches", 300);
+const ROUNDS = Math.max(1, arg("rounds", 3));
 const BATCH = 100;
 
 let seed = 42;
@@ -39,6 +40,7 @@ const makeVector = () => {
   return v;
 };
 
+const round = (n) => Math.round(n * 100) / 100;
 const pct = (sorted, p) =>
   sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
 const stats = (samples) => {
@@ -50,55 +52,133 @@ const stats = (samples) => {
     p99: round(pct(s, 99)),
   };
 };
-const round = (n) => Math.round(n * 100) / 100;
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return round(s[Math.floor(s.length / 2)]);
+};
+
+// Pre-build identical payloads and pre-allocated Float32Arrays outside timers.
+const baseRecords = [];
+for (let i = 0; i < RECORDS; i++) {
+  baseRecords.push({ namespace: "bench", key: `k${i}`, payload: `doc ${i}` });
+}
+const plainVectors = baseRecords.map(() => makeVector());
+const typedVectors = plainVectors.map((v) => new Float32Array(v));
+const plainQueries = Array.from({ length: SEARCHES }, () => makeVector());
+const typedQueries = plainQueries.map((q) => new Float32Array(q));
+
+const maybeGc = () => {
+  if (typeof globalThis.gc === "function") globalThis.gc();
+};
+
+const toKB = (bytes) => round(bytes / 1024);
 
 async function measure(mode) {
   const db = await VantaDb.connect(":memory:");
   const asTyped = mode === "typed";
 
-  // ---- putBatch ----
-  const records = [];
-  for (let i = 0; i < RECORDS; i++)
-    records.push({ namespace: "bench", key: `k${i}`, payload: `doc ${i}` });
-  const vectors = records.map(() => makeVector());
-
-  const putSamples = [];
-  for (let start = 0; start < records.length; start += BATCH) {
-    const chunk = records.slice(start, start + BATCH).map((r) => ({ ...r }));
-    const vecChunk = vectors.slice(start, start + BATCH);
-    if (!asTyped) for (let i = 0; i < chunk.length; i++) chunk[i].vector = vecChunk[i];
-    const t = performance.now();
-    if (asTyped)
-      await db.putBatch(
-        chunk,
-        vecChunk.map((v) => new Float32Array(v)),
-      );
-    else await db.putBatch(chunk);
-    putSamples.push(performance.now() - t);
+  // Pre-build request chunks outside timers so only boundary crossing is timed.
+  const chunks = [];
+  for (let start = 0; start < baseRecords.length; start += BATCH) {
+    const chunk = baseRecords.slice(start, start + BATCH).map((r) => ({ ...r }));
+    if (asTyped) {
+      chunks.push({ records: chunk, vecs: typedVectors.slice(start, start + BATCH) });
+    } else {
+      const vecChunk = plainVectors.slice(start, start + BATCH);
+      for (let i = 0; i < chunk.length; i++) chunk[i].vector = vecChunk[i];
+      chunks.push({ records: chunk, vecs: undefined });
+    }
   }
 
-  // ---- search ----
-  const queries = [];
-  for (let i = 0; i < SEARCHES; i++) queries.push(makeVector());
-  const searchSamples = [];
-  for (const q of queries) {
+  maybeGc();
+  const memBeforePut = process.memoryUsage();
+  const putSamples = [];
+  let peakHeapDeltaPut = 0;
+  let peakExtDeltaPut = 0;
+  for (const c of chunks) {
     const t = performance.now();
-    if (asTyped)
+    if (asTyped) await db.putBatch(c.records, c.vecs);
+    else await db.putBatch(c.records);
+    putSamples.push(performance.now() - t);
+    const m = process.memoryUsage();
+    peakHeapDeltaPut = Math.max(peakHeapDeltaPut, m.heapUsed - memBeforePut.heapUsed);
+    peakExtDeltaPut = Math.max(peakExtDeltaPut, m.external - memBeforePut.external);
+  }
+  const memAfterPut = process.memoryUsage();
+  maybeGc();
+
+  const memBeforeSearch = process.memoryUsage();
+  const searchSamples = [];
+  let peakHeapDeltaSearch = 0;
+  let peakExtDeltaSearch = 0;
+  for (let i = 0; i < SEARCHES; i++) {
+    const t = performance.now();
+    if (asTyped) {
       await db.search(
         { namespace: "bench", query_vector: [0], top_k: 10 },
         undefined,
-        new Float32Array(q),
+        typedQueries[i],
       );
-    else await db.search({ namespace: "bench", query_vector: q, top_k: 10 }, undefined);
+    } else {
+      await db.search({ namespace: "bench", query_vector: plainQueries[i], top_k: 10 }, undefined);
+    }
     searchSamples.push(performance.now() - t);
+    const m = process.memoryUsage();
+    peakHeapDeltaSearch = Math.max(peakHeapDeltaSearch, m.heapUsed - memBeforeSearch.heapUsed);
+    peakExtDeltaSearch = Math.max(peakExtDeltaSearch, m.external - memBeforeSearch.external);
   }
 
   await db.close();
-  return { put_batch: stats(putSamples), search: stats(searchSamples) };
+  maybeGc();
+
+  return {
+    put_batch: stats(putSamples),
+    search: stats(searchSamples),
+    gc: {
+      expose_gc: typeof globalThis.gc === "function",
+      put_heap_delta_kb: toKB(memAfterPut.heapUsed - memBeforePut.heapUsed),
+      put_peak_heap_delta_kb: toKB(peakHeapDeltaPut),
+      put_peak_ext_delta_kb: toKB(peakExtDeltaPut),
+      search_peak_heap_delta_kb: toKB(peakHeapDeltaSearch),
+      search_peak_ext_delta_kb: toKB(peakExtDeltaSearch),
+    },
+  };
 }
 
-const plain = await measure("plain");
-const typed = await measure("typed");
+const plainRuns = [];
+const typedRuns = [];
+for (let r = 0; r < ROUNDS; r++) {
+  const order = r % 2 === 0 ? ["plain", "typed"] : ["typed", "plain"];
+  for (const mode of order) {
+    const res = await measure(mode);
+    if (mode === "plain") plainRuns.push(res);
+    else typedRuns.push(res);
+  }
+}
+
+const aggregate = (runs) => ({
+  put_batch: {
+    p50: median(runs.map((r) => r.put_batch.p50)),
+    p95: median(runs.map((r) => r.put_batch.p95)),
+    p99: median(runs.map((r) => r.put_batch.p99)),
+  },
+  search: {
+    p50: median(runs.map((r) => r.search.p50)),
+    p95: median(runs.map((r) => r.search.p95)),
+    p99: median(runs.map((r) => r.search.p99)),
+  },
+  gc: {
+    expose_gc: runs[0].gc.expose_gc,
+    put_heap_delta_kb: median(runs.map((r) => r.gc.put_heap_delta_kb)),
+    put_peak_heap_delta_kb: median(runs.map((r) => r.gc.put_peak_heap_delta_kb)),
+    put_peak_ext_delta_kb: median(runs.map((r) => r.gc.put_peak_ext_delta_kb)),
+    search_peak_heap_delta_kb: median(runs.map((r) => r.gc.search_peak_heap_delta_kb)),
+    search_peak_ext_delta_kb: median(runs.map((r) => r.gc.search_peak_ext_delta_kb)),
+  },
+});
+
+const plain = aggregate(plainRuns);
+const typed = aggregate(typedRuns);
 
 const row = (op, a, b) => {
   const delta = ((b.p50 - a.p50) / a.p50) * 100;
@@ -110,10 +190,27 @@ const row = (op, a, b) => {
 };
 
 console.log(
-  `\nEGO-13 typed vectors: ${RECORDS} records, ${DIM}d, ${SEARCHES} searches, batch ${BATCH}`,
+  `\nEGO-13 typed vectors (alternating ${ROUNDS} rounds, expose-gc=${plain.gc.expose_gc}): ` +
+    `${RECORDS} records, ${DIM}d, ${SEARCHES} searches, batch ${BATCH}`,
 );
-console.log("plain = number[] (before)   typed = Float32Array (after)\n");
+console.log("plain = number[] (serde)   typed = Float32Array (bulk copy, pre-allocated)\n");
 row("put_batch", plain.put_batch, typed.put_batch);
 row("search", plain.search, typed.search);
-console.log("");
-console.log(JSON.stringify({ records: RECORDS, dim: DIM, searches: SEARCHES, plain, typed }));
+console.log(
+  `\nGC / heap delta (median KB): put_peak_heap ${plain.gc.put_peak_heap_delta_kb} -> ${typed.gc.put_peak_heap_delta_kb}, ` +
+    `search_peak_heap ${plain.gc.search_peak_heap_delta_kb} -> ${typed.gc.search_peak_heap_delta_kb}`,
+);
+console.log(
+  `External delta (median KB):  put_peak_ext  ${plain.gc.put_peak_ext_delta_kb} -> ${typed.gc.put_peak_ext_delta_kb}, ` +
+    `search_peak_ext  ${plain.gc.search_peak_ext_delta_kb} -> ${typed.gc.search_peak_ext_delta_kb}\n`,
+);
+console.log(
+  JSON.stringify({
+    records: RECORDS,
+    dim: DIM,
+    searches: SEARCHES,
+    rounds: ROUNDS,
+    plain,
+    typed,
+  }),
+);

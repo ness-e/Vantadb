@@ -72,17 +72,20 @@ await db.close();   // drain async: espera a las ops in-flight, flush, cierra
 | Área                       | Métodos                                                                                                                                                                                        |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ciclo de vida              | `connect(path, {read_only?, memory_limit?, reserve_bytes?})` · `flush()` · `close()` (drain async) · `reopen(path?)`                                                                           |
-| Memoria                    | `put(record)` · `putBatch(records)` · `get(ns, key)` · `delete(ns, key)` · `forget(ns, key, mode?)` (`soft`/`hard`/`certified`) · `list(ns, {filters?, limit?, cursor?})` · `listNamespaces()` |
-| Búsqueda                   | `search(request, abort?)` (vector+filters+text, hybrid) · `explainSearch(request)` · `similarToKey` · `searchWithMethod` · `searchMulti`                                                       |
+| Memoria                    | `put(record, vector?: Float32Array)` · `putBatch(records, vectors?: Float32Array[])` · `get(ns, key)` · `delete(ns, key)` · `forget(ns, key, mode?)` (`soft`/`hard`/`certified`) · `list(ns, {filters?, limit?, cursor?})` · `listNamespaces()` |
+| Búsqueda                   | `search(request, abort?, queryVector?: Float32Array)` (vector+filters+text, hybrid) · `explainSearch(request)` · `similarToKey` · `searchWithMethod` · `searchMulti`                                                       |
 | IQL                        | `query(iql, abort?)` → `{Read\|Write\|StaleContext}` (FIND-268)                                                                                                                                |
 | Grafo                      | `insertNode` · `getNode` · `deleteNode(id, reason)` · `addEdge` · `removeEdge` · `graphBfs/Dfs/TopologicalSort/IsDag/FilteredTraversal/Degree`                                                 |
-| GraphRAG                   | `graphragSearch(ns, query?, queryVector?, abort?)`                                                                                                                                             |
+| GraphRAG                   | `graphragSearch(ns, query?, queryVector?: number[] \| Float32Array, abort?)`                                                                                                                                             |
 | Cognitiva (`vanta-memory`) | `memoryRecall` · `contextAssemble` · `memoryConsolidate` · `memoryReinforce`                                                                                                                   |
 | Mantenimiento              | `vacuum` · `rebuildIndex` · `compactLayout` · `compactWal` · `purgeExpired` · `deleteByFilter` · `count` · `versions` · `getVersion` · `supersede`                                             |
 | Portabilidad               | `checkpointSave(path)` · `checkpointLoad(path, quarantine?)`                                                                                                                                   |
 | Runtime                    | `capabilities()` · `AbortHandle` (cancelación cooperativa — detach, no DOM `AbortSignal`)                                                                                                      |
 
 Los ids de grafo viajan como **decimal strings** (u128 > Number.MAX_SAFE_INTEGER).
+Los argumentos opcionales `Float32Array` (`EGO-13`) ejecutan **bulk copy** (un `memcpy` a `Vec<f32>`
+owned, requerido por `spawn_blocking` `'static + Send`), no zero-copy; resultados de latencia y presión
+de heap en [`docs/user/operations/BENCHMARKS.md`](../../docs/user/operations/BENCHMARKS.md) §33.
 
 ## Plataformas nativas soportadas (7 targets, ADR-0068 D7)
 
