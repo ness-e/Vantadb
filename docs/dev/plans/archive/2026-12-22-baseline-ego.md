@@ -1,12 +1,13 @@
 ---
 title: "Baseline EGO v1: huecos declarados y matriz Ego↔VantaDB"
 kind: plan
-status: active
+status: superseded
 description: "Baseline EGO v1: matriz Ego↔VantaDB por fases A–G con filas reales del Backlog, huecos declarados re-medidos y contrato fijado en develop (0.10.0), no en el 0.8.0 publicado."
 ---
 
 # Baseline EGO v1: huecos declarados y matriz Ego↔VantaDB
 
+> **Archivado 2026-12-26:** 49/50 IDs completados; el único pendiente (`EGO-13`) migró a `docs/dev/plans/2026-12-26-final-v0.10.0-cierre.md`.
 > **ID:** `EGO-08` · **Inicio:** 2026-12-22 · **Estado:** ✅ COMPLETADO (baseline v1)
 > **Fuente:** `docs/dev/Backlog.md` fila `EGO-08` (Origen: análisis Ego-readiness 2026-10-08 §24/§27)
 > **Prerequisito declarado:** contrato Ego↔VantaDB estabilizado (repo Ego externo → no verificable localmente)
