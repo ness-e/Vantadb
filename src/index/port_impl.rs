@@ -19,7 +19,9 @@ use rand::SeedableRng;
 use crate::error::Error;
 use crate::index::graph::{CPIndex, IndexBackend};
 use crate::index::VecIndex;
-use crate::index_port::{FreshHnswReport, IndexPort, IndexType, MmapBackend, VectorStoreRef};
+use crate::index_port::{
+    FreshHnswReport, IndexPort, IndexType, MmapBackend, VectorStoreAccess, VectorStoreRef,
+};
 use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
 
 // Sealed-trait impls (H3): the ONLY in-crate implementors (see `index_port::sealed`).
@@ -230,6 +232,28 @@ impl IndexPort for CPIndex {
             query_mask,
             top_k,
             vector_store,
+        )
+    }
+
+    fn search_nearest_with_access(
+        &self,
+        query_vec: &[f32],
+        q_1bit: Option<&[u64]>,
+        q_3bit: Option<(&[u8], f32)>,
+        query_mask: &FilterBitset,
+        top_k: usize,
+        vector_store: Option<&dyn VectorStoreAccess>,
+        distance_metric: DistanceMetric,
+    ) -> Vec<(u128, f32)> {
+        CPIndex::search_nearest_with_access(
+            self,
+            query_vec,
+            q_1bit,
+            q_3bit,
+            query_mask,
+            top_k,
+            vector_store,
+            distance_metric,
         )
     }
 

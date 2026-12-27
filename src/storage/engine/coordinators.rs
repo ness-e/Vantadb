@@ -15,7 +15,7 @@ use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 
 use crate::backend::{BackendPartition, StorageBackend};
 use crate::error::Result;
-use crate::index_port::{IndexPort, IndexType, VectorStoreRef};
+use crate::index_port::{IndexPort, IndexType, VectorStoreAccess, VectorStoreRef};
 use crate::lsm::{pack_offset, unpack_offset, SegmentRegistry};
 use crate::node::{DistanceMetric, FilterBitset, UnifiedNode, VectorRepresentations};
 use crate::storage::engine::PendingHnswOp;
@@ -62,6 +62,30 @@ impl IndexReader {
     ) -> Vec<(u128, f32)> {
         self.guard
             .search_nearest(query_vec, q_1bit, q_3bit, query_mask, top_k, vector_store)
+    }
+
+    /// Mirrors [`IndexPort::search_nearest_with_access`] (FIND-1179).
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_nearest_with_access(
+        &self,
+        query_vec: &[f32],
+        q_1bit: Option<&[u64]>,
+        q_3bit: Option<(&[u8], f32)>,
+        query_mask: &FilterBitset,
+        top_k: usize,
+        vector_store: Option<&dyn VectorStoreAccess>,
+        distance_metric: DistanceMetric,
+    ) -> Vec<(u128, f32)> {
+        self.guard.search_nearest_with_access(
+            query_vec,
+            q_1bit,
+            q_3bit,
+            query_mask,
+            top_k,
+            vector_store,
+            distance_metric,
+        )
     }
 
     /// Mirrors [`IndexPort::search_with_method`].

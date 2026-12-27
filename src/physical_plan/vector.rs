@@ -268,20 +268,17 @@ impl PhysicalOperator for PhysicalVectorSearch<'_> {
                     "corrupt storage: vector_store has no segment 0".to_string(),
                 ));
             };
-            let (metric, neighbors) = {
-                let vs = l0.read();
-                (
-                    index.distance_metric(),
-                    index.search_nearest(
-                        &vec,
-                        None,
-                        None,
-                        &crate::node::ALL_BITSET,
-                        self.top_k,
-                        Some(&*vs),
-                    ),
-                )
-            };
+            let metric = index.distance_metric();
+            let access = crate::storage::engine::LockedVectorStore(l0);
+            let neighbors = index.search_nearest_with_access(
+                &vec,
+                None,
+                None,
+                &crate::node::ALL_BITSET,
+                self.top_k,
+                Some(&access),
+                metric,
+            );
             // FIND-1131: the ANN score lives on the index metric's scale, and
             // only the cosine scale is the `min` space. Every other metric
             // keeps its candidates here and is filtered in `next` by cosine.

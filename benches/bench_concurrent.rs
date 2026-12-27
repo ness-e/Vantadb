@@ -156,17 +156,19 @@ fn run_read_only_bench(
                 let query = std::hint::black_box(&query_pool[query_idx]);
                 let q_start = Instant::now();
 
-                // Perform query
+                // Perform query (FIND-1179: scoped read guard per candidate batch)
                 {
                     let hnsw = storage.vec_index();
-                    let vstore = storage.vector_store_read(0);
-                    let _results = hnsw.search_nearest(
+                    let vstore = storage.vector_store_access(0);
+                    let metric = hnsw.distance_metric();
+                    let _results = hnsw.search_nearest_with_access(
                         query,
                         None,
                         None,
                         &FilterBitset::all_set(),
                         10,
-                        Some(&*vstore),
+                        Some(&vstore),
+                        metric,
                     );
                     std::hint::black_box(_results);
                 }
@@ -289,17 +291,19 @@ fn run_mixed_bench(
                 let query = std::hint::black_box(&query_pool[query_idx]);
                 let q_start = Instant::now();
 
-                // Perform query
+                // Perform query (FIND-1179: scoped read guard per candidate batch)
                 {
                     let hnsw = storage.vec_index();
-                    let vstore = storage.vector_store_read(0);
-                    let _results = hnsw.search_nearest(
+                    let vstore = storage.vector_store_access(0);
+                    let metric = hnsw.distance_metric();
+                    let _results = hnsw.search_nearest_with_access(
                         query,
                         None,
                         None,
                         &FilterBitset::all_set(),
                         10,
-                        Some(&*vstore),
+                        Some(&vstore),
+                        metric,
                     );
                     std::hint::black_box(_results);
                 }

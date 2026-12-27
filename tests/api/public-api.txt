@@ -3767,6 +3767,7 @@ pub fn vantadb::index::CPIndex::persist_to_file(&self, &std::path::Path) -> core
 pub fn vantadb::index::CPIndex::sync_to_mmap(&mut self) -> core::io::error::Result<()>
 impl vantadb::index::CPIndex
 pub fn vantadb::index::CPIndex::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index::CPIndex::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 impl vantadb::index::CPIndex
 pub fn vantadb::index::CPIndex::stats(&self) -> vantadb::index::stats::IndexStats
 pub fn vantadb::index::CPIndex::total_neighbor_links(&self) -> usize
@@ -3805,6 +3806,7 @@ pub fn vantadb::index::CPIndex::repair_orphan_links(&self) -> vantadb::index_por
 pub fn vantadb::index::CPIndex::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::index::CPIndex::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index::CPIndex::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> core::result::Result<alloc::vec::Vec<(u128, f32)>, vantadb::error::Error>
 pub fn vantadb::index::CPIndex::set_entry_point(&self, u128)
 pub fn vantadb::index::CPIndex::set_flat_threshold(&mut self, core::option::Option<usize>)
@@ -4048,6 +4050,7 @@ pub fn vantadb::index_port::IndexPort::repair_orphan_links(&self) -> vantadb::in
 pub fn vantadb::index_port::IndexPort::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::index_port::IndexPort::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index_port::IndexPort::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index_port::IndexPort::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index_port::IndexPort::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> core::result::Result<alloc::vec::Vec<(u128, f32)>, vantadb::error::Error>
 pub fn vantadb::index_port::IndexPort::set_entry_point(&self, u128)
 pub fn vantadb::index_port::IndexPort::set_flat_threshold(&mut self, core::option::Option<usize>)
@@ -4089,6 +4092,7 @@ pub fn vantadb::index::CPIndex::repair_orphan_links(&self) -> vantadb::index_por
 pub fn vantadb::index::CPIndex::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::index::CPIndex::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index::CPIndex::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> core::result::Result<alloc::vec::Vec<(u128, f32)>, vantadb::error::Error>
 pub fn vantadb::index::CPIndex::set_entry_point(&self, u128)
 pub fn vantadb::index::CPIndex::set_flat_threshold(&mut self, core::option::Option<usize>)
@@ -4113,6 +4117,10 @@ pub fn vantadb::index::IndexBackend::is_mmap(&self) -> bool
 pub fn vantadb::index::IndexBackend::mmap_path(&self) -> core::option::Option<&std::path::Path>
 pub fn vantadb::index::IndexBackend::mmap_resident_bytes(&self) -> core::option::Option<u64>
 pub fn vantadb::index::IndexBackend::sync_to_mmap(&mut self) -> core::io::error::Result<()>
+pub trait vantadb::index_port::VectorStoreAccess: core::marker::Send + core::marker::Sync
+pub fn vantadb::index_port::VectorStoreAccess::with_store(&self, &mut dyn core::ops::function::FnMut(&dyn vantadb::index_port::VectorStoreRef))
+impl vantadb::index_port::VectorStoreAccess for vantadb::storage::LockedVectorStore<'_>
+pub fn vantadb::storage::LockedVectorStore<'_>::with_store(&self, &mut dyn core::ops::function::FnMut(&dyn vantadb::index_port::VectorStoreRef))
 pub trait vantadb::index_port::VectorStoreRef: core::marker::Send + core::marker::Sync
 pub fn vantadb::index_port::VectorStoreRef::is_encrypted(&self) -> bool
 pub fn vantadb::index_port::VectorStoreRef::mmap_bytes(&self) -> &[u8]
@@ -8886,6 +8894,7 @@ pub fn vantadb::storage::IndexReader::node_view(&self, u128) -> core::option::Op
 pub fn vantadb::storage::IndexReader::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::storage::IndexReader::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::storage::IndexReader::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::storage::IndexReader::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::storage::IndexReader::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> vantadb::error::Result<alloc::vec::Vec<(u128, f32)>>
 pub fn vantadb::storage::IndexReader::storage_offset_of(&self, u128) -> core::option::Option<u64>
 pub fn vantadb::storage::IndexReader::stored_vector(&self, u128) -> core::option::Option<vantadb::VectorRepresentations>
@@ -8923,6 +8932,16 @@ impl core::marker::Unpin for vantadb::storage::IndexRebuildReport
 impl core::marker::UnsafeUnpin for vantadb::storage::IndexRebuildReport
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::storage::IndexRebuildReport
 impl core::panic::unwind_safe::UnwindSafe for vantadb::storage::IndexRebuildReport
+pub struct vantadb::storage::LockedVectorStore<'a>(_)
+impl vantadb::index_port::VectorStoreAccess for vantadb::storage::LockedVectorStore<'_>
+pub fn vantadb::storage::LockedVectorStore<'_>::with_store(&self, &mut dyn core::ops::function::FnMut(&dyn vantadb::index_port::VectorStoreRef))
+impl<'a> core::marker::Freeze for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::Send for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::Sync for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::Unpin for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::UnsafeUnpin for vantadb::storage::LockedVectorStore<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for vantadb::storage::LockedVectorStore<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for vantadb::storage::LockedVectorStore<'a>
 pub struct vantadb::storage::MemoryStats
 pub vantadb::storage::MemoryStats::cache_entries: usize
 pub vantadb::storage::MemoryStats::eviction_bytes: u64
@@ -9042,6 +9061,7 @@ pub fn vantadb::storage::StorageEngine::config(&self) -> &vantadb::config::Confi
 pub fn vantadb::storage::StorageEngine::config_mut(&mut self) -> &mut vantadb::config::Config
 pub fn vantadb::storage::StorageEngine::data_dir(&self) -> &std::path::Path
 pub fn vantadb::storage::StorageEngine::is_read_only(&self) -> bool
+pub fn vantadb::storage::StorageEngine::vector_store_access(&self, usize) -> vantadb::storage::LockedVectorStore<'_>
 pub fn vantadb::storage::StorageEngine::vector_store_read(&self, usize) -> parking_lot::rwlock::RwLockReadGuard<'_, vantadb::storage::vfile::File>
 impl vantadb::storage::StorageEngine
 pub fn vantadb::storage::StorageEngine::create_snapshot(&self, &str) -> vantadb::error::Result<vantadb::storage::FsSnapshot>

@@ -47,6 +47,38 @@ impl CPIndex {
         top_k: usize,
         vector_store: Option<&dyn crate::index_port::VectorStoreRef>,
     ) -> Vec<(u128, f32)> {
+        let direct = vector_store.map(crate::index_port::DirectVectorStore);
+        self.search_nearest_inner(
+            query_vec,
+            _q_1bit,
+            _q_3bit,
+            query_mask,
+            top_k,
+            direct
+                .as_ref()
+                .map(|d| d as &dyn crate::index_port::VectorStoreAccess),
+            self.config.distance_metric,
+            None,
+        )
+    }
+
+    /// Scoped-lock variant of [`Self::search_nearest`] (FIND-1179).
+    ///
+    /// Acquires `vector_store`'s read guard per candidate batch instead of
+    /// holding it across the entire HNSW traversal, preventing writer
+    /// starvation while preserving zero-copy mmap reads (`FIND-598`).
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(skip(self, query_vec, vector_store), level = "debug")]
+    pub fn search_nearest_with_access(
+        &self,
+        query_vec: &[f32],
+        _q_1bit: Option<&[u64]>,
+        _q_3bit: Option<(&[u8], f32)>,
+        query_mask: &FilterBitset,
+        top_k: usize,
+        vector_store: Option<&dyn crate::index_port::VectorStoreAccess>,
+        metric: DistanceMetric,
+    ) -> Vec<(u128, f32)> {
         self.search_nearest_inner(
             query_vec,
             _q_1bit,
@@ -54,7 +86,7 @@ impl CPIndex {
             query_mask,
             top_k,
             vector_store,
-            self.config.distance_metric,
+            metric,
             None,
         )
     }
@@ -72,13 +104,16 @@ impl CPIndex {
         metric: DistanceMetric,
         ef_search: usize,
     ) -> Vec<(u128, f32)> {
+        let direct = vector_store.map(crate::index_port::DirectVectorStore);
         self.search_nearest_inner(
             query_vec,
             None,
             None,
             query_mask,
             top_k,
-            vector_store,
+            direct
+                .as_ref()
+                .map(|d| d as &dyn crate::index_port::VectorStoreAccess),
             metric,
             Some(ef_search),
         )
@@ -103,13 +138,16 @@ impl CPIndex {
         vector_store: Option<&dyn crate::index_port::VectorStoreRef>,
         metric: DistanceMetric,
     ) -> Vec<(u128, f32)> {
+        let direct = vector_store.map(crate::index_port::DirectVectorStore);
         self.search_nearest_inner(
             query_vec,
             _q_1bit,
             _q_3bit,
             query_mask,
             top_k,
-            vector_store,
+            direct
+                .as_ref()
+                .map(|d| d as &dyn crate::index_port::VectorStoreAccess),
             metric,
             None,
         )
@@ -123,7 +161,7 @@ impl CPIndex {
         _q_3bit: Option<(&[u8], f32)>,
         query_mask: &FilterBitset,
         top_k: usize,
-        vector_store: Option<&dyn crate::index_port::VectorStoreRef>,
+        vector_store: Option<&dyn crate::index_port::VectorStoreAccess>,
         metric: DistanceMetric,
         ef_override: Option<usize>,
     ) -> Vec<(u128, f32)> {
@@ -248,7 +286,7 @@ impl CPIndex {
         let max_l = self.max_layer.load(std::sync::atomic::Ordering::Acquire);
         for layer in (1..=max_l).rev() {
             visited.clear();
-            let mut w = self.search_layer(
+            let mut w = self.search_layer_with_access(
                 query_vec,
                 query_norm,
                 query_inv_norm,
@@ -268,7 +306,7 @@ impl CPIndex {
         }
 
         visited.clear();
-        let w = self.search_layer(
+        let w = self.search_layer_with_access(
             query_vec,
             query_norm,
             query_inv_norm,

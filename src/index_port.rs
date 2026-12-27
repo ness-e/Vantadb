@@ -340,6 +340,29 @@ pub fn full_vector_from_bytes<'a>(
     Some(Cow::Borrowed(words))
 }
 
+/// Scoped access to a [`VectorStoreRef`], allowing HNSW search to acquire
+/// the store's read guard per candidate batch instead of holding it for the
+/// entire graph traversal (FIND-1179).
+///
+/// Implementors MUST NOT hold any `DashMap` / graph shard guard when calling
+/// [`Self::with_store`] — writers acquire `vstore.write()` before mutating the
+/// graph, so acquiring `vstore.read()` under a graph lock risks AB-BA deadlock.
+pub trait VectorStoreAccess: Send + Sync {
+    /// Invoke `f` with a shared reference to the underlying vector store.
+    fn with_store(&self, f: &mut dyn FnMut(&dyn VectorStoreRef));
+}
+
+/// Zero-overhead adapter wrapping an already-borrowed [`VectorStoreRef`] as a
+/// [`VectorStoreAccess`] so legacy callers share the single search engine.
+pub(crate) struct DirectVectorStore<'a>(pub(crate) &'a dyn VectorStoreRef);
+
+impl VectorStoreAccess for DirectVectorStore<'_> {
+    #[inline]
+    fn with_store(&self, f: &mut dyn FnMut(&dyn VectorStoreRef)) {
+        f(self.0);
+    }
+}
+
 /// Mmap role behind which the `storage::vfile` calls in `graph/types.rs` hide (B2/B3).
 pub trait MmapBackend: sealed::Sealed + Send + Sync {
     /// Whether the backend is file-mapped (vs in-memory).
@@ -387,6 +410,34 @@ pub trait IndexPort: MmapBackend + sealed::Sealed + Send + Sync {
         top_k: usize,
         vector_store: Option<&dyn VectorStoreRef>,
     ) -> Vec<(u128, f32)>;
+    /// HNSW search accepting a scoped [`VectorStoreAccess`] so the read guard
+    /// is acquired per candidate batch instead of for the whole search (FIND-1179).
+    ///
+    /// Note: this default fallback holds `with_store` for the full `search`
+    /// call. `IndexPort` is `Sealed` and `CPIndex` overrides it with per-batch
+    /// locking; any future implementor should override this method too.
+    #[allow(clippy::too_many_arguments)]
+    fn search_nearest_with_access(
+        &self,
+        query_vec: &[f32],
+        q_1bit: Option<&[u64]>,
+        q_3bit: Option<(&[u8], f32)>,
+        query_mask: &FilterBitset,
+        top_k: usize,
+        vector_store: Option<&dyn VectorStoreAccess>,
+        distance_metric: DistanceMetric,
+    ) -> Vec<(u128, f32)> {
+        let mut out = Vec::new();
+        if let Some(access) = vector_store {
+            access.with_store(&mut |vs| {
+                out = self.search(query_vec, query_mask, top_k, Some(vs), distance_metric);
+            });
+        } else {
+            out = self.search(query_vec, query_mask, top_k, None, distance_metric);
+        }
+        let _ = (q_1bit, q_3bit);
+        out
+    }
     /// Backend-routed search (Flat / IVF / HNSW / SCANN).
     fn search_with_method(
         &self,

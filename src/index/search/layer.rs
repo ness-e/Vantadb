@@ -23,6 +23,7 @@ pub(crate) fn tests_insert_fast_path_hits() -> u64 {
 }
 
 impl CPIndex {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_layer(
         &self,
@@ -35,6 +36,41 @@ impl CPIndex {
         query_mask: &FilterBitset,
         acorn_expansion: bool,
         vector_store: Option<&dyn crate::index_port::VectorStoreRef>,
+        metric: DistanceMetric,
+        visited: &mut std::collections::HashSet<u128, RandomState>,
+        profile: &mut SearchProfile,
+    ) -> BinaryHeap<NodeSimMin> {
+        let direct = vector_store.map(crate::index_port::DirectVectorStore);
+        self.search_layer_with_access(
+            query_vec,
+            query_norm,
+            query_inv_norm,
+            entry_points,
+            ef,
+            layer,
+            query_mask,
+            acorn_expansion,
+            direct
+                .as_ref()
+                .map(|d| d as &dyn crate::index_port::VectorStoreAccess),
+            metric,
+            visited,
+            profile,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_layer_with_access(
+        &self,
+        query_vec: &[f32],
+        query_norm: Option<f32>,
+        query_inv_norm: Option<f32>,
+        entry_points: &[u128],
+        ef: usize,
+        layer: usize,
+        query_mask: &FilterBitset,
+        acorn_expansion: bool,
+        vector_store: Option<&dyn crate::index_port::VectorStoreAccess>,
         metric: DistanceMetric,
         visited: &mut std::collections::HashSet<u128, RandomState>,
         profile: &mut SearchProfile,
@@ -107,11 +143,24 @@ impl CPIndex {
         layer: usize,
         query_mask: &FilterBitset,
         acorn_expansion: bool,
-        vector_store: Option<&dyn crate::index_port::VectorStoreRef>,
+        vector_store: Option<&dyn crate::index_port::VectorStoreAccess>,
         metric: DistanceMetric,
         visited: &mut std::collections::HashSet<u128, RandomState>,
         profile: &mut SearchProfile,
     ) -> BinaryHeap<NodeSimMin> {
+        struct CandidateMeta {
+            id: u128,
+            storage_offset: u64,
+            inv_cached_norm: f32,
+            matches_mask: bool,
+            header: Option<crate::node::DiskNodeHeader>,
+            header_checked: bool,
+            stale: bool,
+            eligible: bool,
+            is_full: bool,
+            score: f32,
+        }
+
         let mut candidates = BinaryHeap::new();
         let mut results = BinaryHeap::new();
 
@@ -137,84 +186,221 @@ impl CPIndex {
             }
         };
 
-        for &ep in entry_points {
-            if let Some(node) = self.nodes.get(&ep) {
-                // ERR-042: read the disk header once per entry point and reuse
-                // it for both the distance computation and the tombstone
-                // eligibility check below (was 2x read_header per entry point).
-                let node_header = if INSERT {
-                    None
-                } else {
-                    vector_store.and_then(|vs| vs.read_header(node.storage_offset))
-                };
-                let d = if INSERT {
-                    #[cfg(test)]
-                    INSERT_FAST_PATH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric)
-                } else if let Some(vs) = vector_store {
-                    // ADR-032: quantized vectors (Binary/Turbo/SQ8) are not scored from vstore
-                    // f32 bytes — they delegate to fast_similarity which already knows
-                    // how to handle their in-memory HNSW representation. Only FULL
-                    // (and legacy kind==0 with len>0) is scored via the vstore f32 path.
-                    let kind = node_header.map(|h| NodeFlags::vector_kind(h.flags));
-                    let is_full = matches!(
-                        kind,
-                        Some(k) if k == NodeFlags::VECTOR_KIND_FULL
-                            || (k == 0 && node_header.map(|h| h.vector_len > 0).unwrap_or(false))
-                    );
-                    if !is_full {
-                        self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric)
-                    } else {
-                        profile.record_vfile_entry(node.storage_offset);
-                        profile.start_compute();
-                        let result = if let Some(header) = node_header {
-                            // ADR-0057 W3: the store answers with the FULL
-                            // vector of the node — a borrowed view of the
-                            // mapping in a plaintext segment, the decrypted
-                            // payload (shared, not copied) in an encrypted one.
-                            match vs.read_full_vector_shared(node.storage_offset, &header) {
-                                Some(f32_vec) if f32_vec.len() == header.vector_len as usize => {
-                                    metric_score(&f32_vec, node.inv_cached_norm)
-                                }
-                                _ => 0.0,
-                            }
-                        } else {
-                            0.0
-                        };
-                        profile.end_compute();
-                        result
-                    }
-                } else {
-                    self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric)
-                };
+        let is_full_header = |hdr: Option<crate::node::DiskNodeHeader>| -> bool {
+            let kind = hdr.map(|h| NodeFlags::vector_kind(h.flags));
+            matches!(
+                kind,
+                Some(k) if k == NodeFlags::VECTOR_KIND_FULL
+                    || (k == 0 && hdr.map(|h| h.vector_len > 0).unwrap_or(false))
+            )
+        };
 
-                let eligible = if INSERT {
-                    (node.flags & NodeFlags::TOMBSTONE) == 0
-                } else if vector_store.is_some() {
-                    node_header
-                        .map(|h| (h.flags & NodeFlags::TOMBSTONE) == 0)
-                        .unwrap_or(false)
+        let prefetch_batch = |vs: &dyn crate::index_port::VectorStoreRef,
+                              batch: &mut [CandidateMeta]| {
+            if !graph::should_prefetch() || vs.is_encrypted() {
+                return;
+            }
+            let mmap_base = vs.mmap_bytes().as_ptr();
+            let mmap_len = vs.mmap_bytes().len();
+            for m in batch.iter_mut() {
+                let hdr = vs.read_header(m.storage_offset);
+                m.header = hdr;
+                m.header_checked = true;
+                if let Some(h) = hdr {
+                    let kind = NodeFlags::vector_kind(h.flags);
+                    let payload_len: u64 = match kind {
+                        NodeFlags::VECTOR_KIND_FULL => {
+                            (h.vector_len as u64).checked_mul(4).unwrap_or(0)
+                        }
+                        NodeFlags::VECTOR_KIND_BINARY => {
+                            (h.vector_len as u64).checked_mul(8).unwrap_or(0)
+                        }
+                        NodeFlags::VECTOR_KIND_TURBO => h.vector_len as u64,
+                        NodeFlags::VECTOR_KIND_SQ8 => h.vector_len as u64 + 4,
+                        NodeFlags::VECTOR_KIND_NONE => 0,
+                        _ => {
+                            if h.vector_len == 0 {
+                                0
+                            } else {
+                                (h.vector_len as u64).checked_mul(4).unwrap_or(0)
+                            }
+                        }
+                    };
+                    let Some(vec_end) = h.vector_offset.checked_add(payload_len) else {
+                        continue;
+                    };
+                    if vec_end <= mmap_len as u64 && payload_len > 0 {
+                        graph::prefetch_mmap_vector(
+                            mmap_base,
+                            h.vector_offset as usize,
+                            payload_len as usize,
+                        );
+                    }
+                }
+            }
+        };
+
+        let score_batch_with_store = |vs: &dyn crate::index_port::VectorStoreRef,
+                                      batch: &mut [CandidateMeta],
+                                      is_entry: bool,
+                                      profile: &mut SearchProfile,
+                                      do_prefetch: bool| {
+            if do_prefetch {
+                prefetch_batch(vs, batch);
+            }
+            for m in batch.iter_mut() {
+                let hdr = if m.header_checked {
+                    m.header
                 } else {
-                    (node.flags & NodeFlags::TOMBSTONE) == 0
+                    let h = vs.read_header(m.storage_offset);
+                    m.header = h;
+                    m.header_checked = true;
+                    h
                 };
-                if !eligible {
+                // FIND-1179: guard against stale `storage_offset` aliasing if
+                // `compact_layout_bfs` / `compact_level(0)` rewrote L0 between
+                // DashMap lookup and `with_store`.
+                if let Some(h) = hdr {
+                    if h.id != m.id {
+                        m.stale = true;
+                        m.eligible = false;
+                        m.is_full = false;
+                        continue;
+                    }
+                    m.eligible = (h.flags & NodeFlags::TOMBSTONE) == 0;
+                    m.is_full = is_full_header(Some(h));
+                } else {
+                    m.eligible = false;
+                    m.is_full = false;
                     continue;
                 }
-
-                candidates.push(NodeSim(d, ep));
-                // FIND-411: a dimension-mismatched candidate scores `NaN`. It
-                // may still be traversed (its neighbours stay reachable) but
-                // it is never a result — and it must not enter the result
-                // heap, where `NodeSimMin` would rank it as the worst entry
-                // and starve the `ef` budget.
-                if !d.is_nan()
-                    && (INSERT || query_mask.is_all_set() || node.bitset.matches_mask(query_mask))
-                {
-                    results.push(NodeSimMin(d, ep));
+                if !m.eligible {
+                    continue;
                 }
-                visited.insert(ep);
+                if m.is_full {
+                    if is_entry {
+                        profile.record_vfile_entry(m.storage_offset);
+                    } else {
+                        profile.record_vfile_candidate(m.storage_offset);
+                    }
+                    profile.start_compute();
+                    // ADR-0057 W3 / FIND-598: score zero-copy inside `with_store`.
+                    m.score = if let Some(header) = hdr {
+                        match vs.read_full_vector_shared(m.storage_offset, &header) {
+                            Some(f32_vec) if f32_vec.len() == header.vector_len as usize => {
+                                metric_score(&f32_vec, m.inv_cached_norm)
+                            }
+                            _ => 0.0,
+                        }
+                    } else {
+                        0.0
+                    };
+                    profile.end_compute();
+                }
+            }
+        };
+
+        if !INSERT {
+            if let Some(access) = vector_store {
+                // FIND-1179: extract metadata and drop EVERY DashMap guard BEFORE
+                // calling `access.with_store(...)` (prevents AB-BA deadlock with
+                // writers taking `vstore.write()` → `hnsw.remove_node`).
+                let mut entry_batch: Vec<CandidateMeta> = Vec::with_capacity(entry_points.len());
+                for &ep in entry_points {
+                    if let Some(node) = self.nodes.get(&ep) {
+                        entry_batch.push(CandidateMeta {
+                            id: ep,
+                            storage_offset: node.storage_offset,
+                            inv_cached_norm: node.inv_cached_norm,
+                            matches_mask: query_mask.is_all_set()
+                                || node.bitset.matches_mask(query_mask),
+                            header: None,
+                            header_checked: false,
+                            stale: false,
+                            eligible: false,
+                            is_full: false,
+                            score: 0.0,
+                        });
+                    }
+                }
+                access.with_store(&mut |vs| {
+                    score_batch_with_store(vs, &mut entry_batch, true, profile, false);
+                });
+                for m in entry_batch {
+                    let d = if m.eligible && m.is_full {
+                        m.score
+                    } else if m.stale || (!m.eligible && m.header.is_none()) {
+                        if let Some(node) = self.nodes.get(&m.id) {
+                            let moved = m.stale || node.storage_offset != m.storage_offset;
+                            if !moved || (node.flags & NodeFlags::TOMBSTONE) != 0 {
+                                continue;
+                            }
+                            self.fast_similarity(
+                                query_vec,
+                                query_norm,
+                                query_inv_norm,
+                                &node,
+                                metric,
+                            )
+                        } else {
+                            continue;
+                        }
+                    } else if !m.eligible {
+                        continue;
+                    } else if let Some(node) = self.nodes.get(&m.id) {
+                        self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric)
+                    } else {
+                        continue;
+                    };
+                    candidates.push(NodeSim(d, m.id));
+                    if !d.is_nan() && m.matches_mask {
+                        results.push(NodeSimMin(d, m.id));
+                    }
+                    visited.insert(m.id);
+                }
+            } else {
+                for &ep in entry_points {
+                    if let Some(node) = self.nodes.get(&ep) {
+                        let d = self.fast_similarity(
+                            query_vec,
+                            query_norm,
+                            query_inv_norm,
+                            &node,
+                            metric,
+                        );
+                        if (node.flags & NodeFlags::TOMBSTONE) != 0 {
+                            continue;
+                        }
+                        candidates.push(NodeSim(d, ep));
+                        if !d.is_nan()
+                            && (query_mask.is_all_set() || node.bitset.matches_mask(query_mask))
+                        {
+                            results.push(NodeSimMin(d, ep));
+                        }
+                        visited.insert(ep);
+                    }
+                }
+            }
+        } else {
+            for &ep in entry_points {
+                if let Some(node) = self.nodes.get(&ep) {
+                    #[cfg(test)]
+                    INSERT_FAST_PATH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let d =
+                        self.fast_similarity(query_vec, query_norm, query_inv_norm, &node, metric);
+                    if (node.flags & NodeFlags::TOMBSTONE) != 0 {
+                        continue;
+                    }
+                    candidates.push(NodeSim(d, ep));
+                    if !d.is_nan() {
+                        results.push(NodeSimMin(d, ep));
+                    }
+                    visited.insert(ep);
+                }
             }
         }
+
+        let mut neighbor_batch: Vec<CandidateMeta> = Vec::new();
 
         while let Some(NodeSim(d_cand, cand_id)) = candidates.pop() {
             if results.len() >= ef {
@@ -225,16 +411,187 @@ impl CPIndex {
                 }
             }
 
-            // Inline neighbor cache: try the node's own neighbor_lists first
-            // (avoids a separate DashMap read on neighbor_index).
-            // Only use inline cache if the list is non-empty — empty lists mean
-            // the node hasn't had neighbors set yet (e.g. first node, or during
-            // concurrent insert), so fall back to neighbor_index.
-            // ERR-047: borrow the inline list instead of copying it into the
-            // per-thread pool (one O(M) alloc saved per expanded candidate).
-            // The nodes guard above stays alive for the whole expansion below,
-            // so the Cow borrow is valid while the neighbor_index fallback maps
-            // to an owned copy.
+            if !INSERT {
+                if let Some(access) = vector_store {
+                    // Copy neighbor IDs into a pooled buffer and drop `node_guard`
+                    // immediately so no DashMap guard is held across `with_store`.
+                    let mut cand_neighbors = take_nl();
+                    let found_inline = {
+                        let node_guard = self.nodes.get(&cand_id);
+                        if let Some(n) = &node_guard {
+                            if let Some(l) = n.neighbor_lists.get(layer).filter(|l| !l.is_empty()) {
+                                cand_neighbors.extend_from_slice(l);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+                    let has_neighbors = if found_inline {
+                        true
+                    } else {
+                        self.neighbor_index
+                            .get_neighbors_into(cand_id, layer, &mut cand_neighbors)
+                    };
+                    if !has_neighbors {
+                        give_nl(cand_neighbors);
+                        continue;
+                    }
+
+                    // Collect unvisited neighbor metadata, dropping every DashMap guard.
+                    neighbor_batch.clear();
+                    for &neighbor_id in cand_neighbors.iter() {
+                        if visited.insert(neighbor_id) {
+                            if let Some(neighbor) = self.nodes.get(&neighbor_id) {
+                                neighbor_batch.push(CandidateMeta {
+                                    id: neighbor_id,
+                                    storage_offset: neighbor.storage_offset,
+                                    inv_cached_norm: neighbor.inv_cached_norm,
+                                    matches_mask: query_mask.is_all_set()
+                                        || neighbor.bitset.matches_mask(query_mask),
+                                    header: None,
+                                    header_checked: false,
+                                    stale: false,
+                                    eligible: false,
+                                    is_full: false,
+                                    score: 0.0,
+                                });
+                            }
+                        }
+                    }
+                    give_nl(cand_neighbors);
+
+                    if neighbor_batch.is_empty() {
+                        continue;
+                    }
+
+                    // Single `with_store` acquisition per expanded candidate:
+                    // prefetch + header read + zero-copy FULL vector scoring.
+                    access.with_store(&mut |vs| {
+                        score_batch_with_store(vs, &mut neighbor_batch, false, profile, true);
+                    });
+
+                    // `vstore.read()` is now released: safe to touch `self.nodes`.
+                    for m in &neighbor_batch {
+                        let d = if m.eligible && m.is_full {
+                            m.score
+                        } else if m.stale || (!m.eligible && m.header.is_none()) {
+                            if let Some(neighbor) = self.nodes.get(&m.id) {
+                                let moved = m.stale || neighbor.storage_offset != m.storage_offset;
+                                if !moved || (neighbor.flags & NodeFlags::TOMBSTONE) != 0 {
+                                    continue;
+                                }
+                                self.fast_similarity(
+                                    query_vec,
+                                    query_norm,
+                                    query_inv_norm,
+                                    &neighbor,
+                                    metric,
+                                )
+                            } else {
+                                continue;
+                            }
+                        } else if !m.eligible {
+                            continue;
+                        } else if let Some(neighbor) = self.nodes.get(&m.id) {
+                            self.fast_similarity(
+                                query_vec,
+                                query_norm,
+                                query_inv_norm,
+                                &neighbor,
+                                metric,
+                            )
+                        } else {
+                            continue;
+                        };
+
+                        if d.is_nan()
+                            || results.len() < ef
+                            || results.peek().is_some_and(|worst| d > worst.0)
+                        {
+                            candidates.push(NodeSim(d, m.id));
+                            if !d.is_nan() && m.matches_mask {
+                                results.push(NodeSimMin(d, m.id));
+                                if results.len() > ef {
+                                    results.pop();
+                                }
+                            }
+
+                            if acorn_expansion && !query_mask.is_all_set() && !m.matches_mask {
+                                let mut second_buf = take_nl();
+                                let found_second = {
+                                    let n_guard = self.nodes.get(&m.id);
+                                    if let Some(n) = &n_guard {
+                                        if let Some(l) =
+                                            n.neighbor_lists.get(layer).filter(|l| !l.is_empty())
+                                        {
+                                            second_buf.extend_from_slice(l);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                };
+                                let has_second = if found_second {
+                                    true
+                                } else {
+                                    self.neighbor_index.get_neighbors_into(
+                                        m.id,
+                                        layer,
+                                        &mut second_buf,
+                                    )
+                                };
+                                if has_second {
+                                    let budget = ef.saturating_sub(results.len()).max(16);
+                                    for &second_id in second_buf.iter().take(budget) {
+                                        if visited.insert(second_id) {
+                                            if let Some(second_node) = self.nodes.get(&second_id) {
+                                                let d2 = self.fast_similarity(
+                                                    query_vec,
+                                                    query_norm,
+                                                    query_inv_norm,
+                                                    &second_node,
+                                                    metric,
+                                                );
+                                                if (second_node.flags & NodeFlags::TOMBSTONE) != 0 {
+                                                    continue;
+                                                }
+                                                if d2.is_nan()
+                                                    || results.len() < ef
+                                                    || results
+                                                        .peek()
+                                                        .is_some_and(|worst| d2 > worst.0)
+                                                {
+                                                    candidates.push(NodeSim(d2, second_id));
+                                                    if !d2.is_nan()
+                                                        && second_node
+                                                            .bitset
+                                                            .matches_mask(query_mask)
+                                                    {
+                                                        results.push(NodeSimMin(d2, second_id));
+                                                        if results.len() > ef {
+                                                            results.pop();
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                give_nl(second_buf);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Fast path when `INSERT` or no external `vector_store` is attached:
+            // inline borrow of neighbor list, zero batching overhead.
             let node_guard = self.nodes.get(&cand_id);
             let neighbors: Option<std::borrow::Cow<'_, NeighborVec>> = match &node_guard {
                 Some(n) => n
@@ -247,11 +604,6 @@ impl CPIndex {
             let neighbors = match neighbors {
                 Some(c) => Some(c),
                 None => {
-                    // E2: take the neighbor buffer from the per-thread pool
-                    // instead of allocating a fresh one. The pool used to be
-                    // write-only (nothing ever took from it), so the O(M)
-                    // allocation this fallback pays was paid on every access
-                    // and the pooled buffers were dead weight.
                     let mut buf = take_nl();
                     if self
                         .neighbor_index
@@ -265,159 +617,29 @@ impl CPIndex {
             };
 
             if let Some(neighbors_list) = neighbors {
-                if !INSERT && graph::should_prefetch() {
-                    // FIND-509: an encrypted segment keeps `vector_offset` as an
-                    // **in-blob** index (`ENCRYPTED_PAYLOAD_OFFSET`, 64), not a
-                    // file address (FIND-545) — the hint would touch the
-                    // cleartext header block instead of the payload, so the
-                    // store is filtered out and nothing is paid for it.
-                    if let Some(vs) = vector_store.filter(|vs| !vs.is_encrypted()) {
-                        let mmap_base = vs.mmap_bytes().as_ptr();
-                        let mmap_len = vs.mmap_bytes().len();
-                        for &pf_neighbor_id in neighbors_list.iter() {
-                            if !visited.contains(&pf_neighbor_id) {
-                                if let Some(pf_node) = self.nodes.get(&pf_neighbor_id) {
-                                    if let Some(h) = vs.read_header(pf_node.storage_offset) {
-                                        let kind = NodeFlags::vector_kind(h.flags);
-                                        let payload_len: u64 = match kind {
-                                            NodeFlags::VECTOR_KIND_FULL => {
-                                                (h.vector_len as u64).checked_mul(4).unwrap_or(0)
-                                            }
-                                            NodeFlags::VECTOR_KIND_BINARY => {
-                                                (h.vector_len as u64).checked_mul(8).unwrap_or(0)
-                                            }
-                                            NodeFlags::VECTOR_KIND_TURBO => h.vector_len as u64,
-                                            NodeFlags::VECTOR_KIND_SQ8 => h.vector_len as u64 + 4,
-                                            NodeFlags::VECTOR_KIND_NONE => 0,
-                                            _ => {
-                                                if h.vector_len == 0 {
-                                                    0
-                                                } else {
-                                                    (h.vector_len as u64)
-                                                        .checked_mul(4)
-                                                        .unwrap_or(0)
-                                                }
-                                            }
-                                        };
-                                        let Some(vec_end) =
-                                            h.vector_offset.checked_add(payload_len)
-                                        else {
-                                            continue;
-                                        };
-                                        if vec_end <= mmap_len as u64 && payload_len > 0 {
-                                            graph::prefetch_mmap_vector(
-                                                mmap_base,
-                                                h.vector_offset as usize,
-                                                payload_len as usize,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 for &neighbor_id in neighbors_list.iter() {
-                    // ERR-048: single hash lookup — insert() returns true if the
-                    // id was not already present, replacing contains + insert.
                     if visited.insert(neighbor_id) {
                         if let Some(neighbor) = self.nodes.get(&neighbor_id) {
-                            // ERR-042: read the disk header once per candidate
-                            // and reuse it for both the distance computation and
-                            // the tombstone eligibility check below (was 2x
-                            // read_header per candidate in this hot loop).
-                            let node_header = if INSERT {
-                                None
-                            } else {
-                                vector_store.and_then(|vs| vs.read_header(neighbor.storage_offset))
-                            };
-                            let kind = node_header.map(|h| NodeFlags::vector_kind(h.flags));
-                            let is_full = matches!(
-                                kind,
-                                Some(k) if k == NodeFlags::VECTOR_KIND_FULL
-                                    || (k == 0 && node_header.map(|h| h.vector_len > 0).unwrap_or(false))
-                            );
-                            let d = if INSERT {
-                                #[cfg(test)]
+                            #[cfg(test)]
+                            if INSERT {
                                 INSERT_FAST_PATH_HITS
                                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                self.fast_similarity(
-                                    query_vec,
-                                    query_norm,
-                                    query_inv_norm,
-                                    &neighbor,
-                                    metric,
-                                )
-                            } else if let Some(vs) = vector_store {
-                                if !is_full {
-                                    self.fast_similarity(
-                                        query_vec,
-                                        query_norm,
-                                        query_inv_norm,
-                                        &neighbor,
-                                        metric,
-                                    )
-                                } else {
-                                    profile.record_vfile_candidate(neighbor.storage_offset);
-                                    profile.start_compute();
-                                    let result = if let Some(h) = node_header {
-                                        // ADR-0057 W3: the store answers with
-                                        // the FULL vector of the node — a
-                                        // borrowed view of the mapping in a
-                                        // plaintext segment, the decrypted
-                                        // payload (shared, not copied) in an
-                                        // encrypted one.
-                                        match vs
-                                            .read_full_vector_shared(neighbor.storage_offset, &h)
-                                        {
-                                            Some(f32_v) if f32_v.len() == h.vector_len as usize => {
-                                                metric_score(&f32_v, neighbor.inv_cached_norm)
-                                            }
-                                            _ => 0.0,
-                                        }
-                                    } else {
-                                        0.0
-                                    };
-                                    profile.end_compute();
-                                    result
-                                }
-                            } else {
-                                self.fast_similarity(
-                                    query_vec,
-                                    query_norm,
-                                    query_inv_norm,
-                                    &neighbor,
-                                    metric,
-                                )
-                            };
-
-                            let eligible = if INSERT {
-                                (neighbor.flags & NodeFlags::TOMBSTONE) == 0
-                            } else if vector_store.is_some() {
-                                node_header
-                                    .map(|h| (h.flags & NodeFlags::TOMBSTONE) == 0)
-                                    .unwrap_or(false)
-                            } else {
-                                (neighbor.flags & NodeFlags::TOMBSTONE) == 0
-                            };
-                            if !eligible {
+                            }
+                            let d = self.fast_similarity(
+                                query_vec,
+                                query_norm,
+                                query_inv_norm,
+                                &neighbor,
+                                metric,
+                            );
+                            if (neighbor.flags & NodeFlags::TOMBSTONE) != 0 {
                                 continue;
                             }
-
-                            // FIND-411: a `NaN` score means the candidate's
-                            // dimension differs from the query. It is pushed
-                            // to the candidate heap (so the graph is still
-                            // traversable through it) but never to the result
-                            // heap — a `NaN` in `NodeSimMin` would rank as
-                            // the worst entry and starve the `ef` budget.
                             if d.is_nan()
                                 || results.len() < ef
                                 || results.peek().is_some_and(|worst| d > worst.0)
                             {
                                 candidates.push(NodeSim(d, neighbor_id));
-                                // FIND-411: `NaN` = dimension mismatch — the
-                                // neighbour is traversed but never reported.
                                 if !d.is_nan()
                                     && (INSERT
                                         || query_mask.is_all_set()
@@ -429,12 +651,6 @@ impl CPIndex {
                                     }
                                 }
 
-                                // ── ACORN-1: second-hop expansion ──
-                                // When a neighbor fails the filter, immediately expand to its
-                                // neighbors to maintain filtered subgraph connectivity through
-                                // sparse non-matching regions.
-                                // Uses inline neighbor cache (neighbor is already loaded from
-                                // nodes.get above — no extra DashMap access).
                                 if !INSERT && acorn_expansion && !query_mask.is_all_set() {
                                     let passes_filter = query_mask.is_all_set()
                                         || neighbor.bitset.matches_mask(query_mask);
@@ -446,9 +662,6 @@ impl CPIndex {
                                                 .filter(|l| !l.is_empty())
                                                 .map(std::borrow::Cow::Borrowed)
                                                 .or_else(|| {
-                                                    // E2: same pool as the main
-                                                    // fallback path (the buffer is
-                                                    // returned to the pool below).
                                                     let mut buf = take_nl();
                                                     if self.neighbor_index.get_neighbors_into(
                                                         neighbor_id,
@@ -463,7 +676,6 @@ impl CPIndex {
                                         if let Some(second_list) = second_hop {
                                             let budget = ef.saturating_sub(results.len()).max(16);
                                             for &second_id in second_list.iter().take(budget) {
-                                                // ERR-048: single hash lookup via insert().
                                                 if visited.insert(second_id) {
                                                     if let Some(second_node) =
                                                         self.nodes.get(&second_id)
@@ -475,10 +687,10 @@ impl CPIndex {
                                                             &second_node,
                                                             metric,
                                                         );
-                                                        let eligible2 = (second_node.flags
+                                                        if (second_node.flags
                                                             & NodeFlags::TOMBSTONE)
-                                                            == 0;
-                                                        if !eligible2 {
+                                                            != 0
+                                                        {
                                                             continue;
                                                         }
                                                         if d2.is_nan()
@@ -488,9 +700,6 @@ impl CPIndex {
                                                                 .is_some_and(|worst| d2 > worst.0)
                                                         {
                                                             candidates.push(NodeSim(d2, second_id));
-                                                            // FIND-411: `NaN` = dimension
-                                                            // mismatch — traversed, never
-                                                            // reported.
                                                             if !d2.is_nan()
                                                                 && second_node
                                                                     .bitset
@@ -507,8 +716,6 @@ impl CPIndex {
                                                     }
                                                 }
                                             }
-                                            // E2: Return second_hop to pool (owned only —
-                                            // borrowed inline cache must not be pooled).
                                             if let std::borrow::Cow::Owned(v) = second_list {
                                                 give_nl(v);
                                             }
@@ -519,8 +726,6 @@ impl CPIndex {
                         }
                     }
                 }
-                // E2: Return the NeighborVec to the thread-local pool for reuse
-                // (owned only — borrowed inline cache must not be pooled).
                 if let std::borrow::Cow::Owned(v) = neighbors_list {
                     give_nl(v);
                 }

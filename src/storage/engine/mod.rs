@@ -449,6 +449,23 @@ pub(crate) struct GovernorsState {
     pub(crate) quantization_governor: std::sync::Arc<crate::vector::governor::QuantizationGovernor>,
 }
 
+/// Scoped read-lock wrapper over a vector-store segment implementing
+/// [`VectorStoreAccess`](crate::index_port::VectorStoreAccess) (FIND-1179).
+///
+/// Acquired via [`StorageEngine::vector_store_access`]; lets HNSW search
+/// take the segment's read guard per candidate batch rather than across the
+/// entire graph traversal, reducing writer starvation without copying mmap
+/// vectors (`FIND-598`).
+pub struct LockedVectorStore<'a>(pub(crate) &'a RwLock<File>);
+
+impl crate::index_port::VectorStoreAccess for LockedVectorStore<'_> {
+    #[inline]
+    fn with_store(&self, f: &mut dyn FnMut(&dyn crate::index_port::VectorStoreRef)) {
+        let guard = self.0.read();
+        f(&*guard);
+    }
+}
+
 /// Central storage facade coordinating the KV backend, HNSW index, vector store, and WAL.
 pub struct StorageEngine {
     /// Abstract KV backend. No RocksDB types leak through this field.
@@ -651,6 +668,20 @@ impl StorageEngine {
                 )
             })
             .read()
+    }
+
+    /// Return a scoped [`LockedVectorStore`] handle for `level` so HNSW search
+    /// acquires the segment's read guard per candidate batch instead of across
+    /// the entire traversal (FIND-1179).
+    #[inline]
+    pub fn vector_store_access(&self, level: usize) -> LockedVectorStore<'_> {
+        let lock = self.persistence.vector_store.get(level).unwrap_or_else(|| {
+            panic!(
+                "vector_store_access: level {level} out of range ({} segments)",
+                self.persistence.vector_store.len()
+            )
+        });
+        LockedVectorStore(lock)
     }
 
     /// Return the VectorStoreService facade for multi-level vector store and segment registry.

@@ -51,19 +51,19 @@ impl Embedded {
                 "corrupt storage: vector_store has no segment 0".to_string(),
             ));
         };
-        let results = {
-            // ponytail: search reads from L0 only. Multi-level search
-            // will need a segment-merged view.
-            let vs = l0.read();
-            hnsw.search_nearest(
-                vector,
-                None,
-                None,
-                &crate::node::ALL_BITSET,
-                top_k,
-                Some(&*vs),
-            )
-        };
+        // ponytail: search reads from L0 only. Multi-level search
+        // will need a segment-merged view.
+        // FIND-1179: acquire L0 read guard per candidate batch via LockedVectorStore.
+        let access = crate::storage::engine::LockedVectorStore(l0);
+        let results = hnsw.search_nearest_with_access(
+            vector,
+            None,
+            None,
+            &crate::node::ALL_BITSET,
+            top_k,
+            Some(&access),
+            hnsw.distance_metric(),
+        );
         Ok(results
             .into_iter()
             .map(|(node_id, distance)| SearchHit { node_id, distance })
