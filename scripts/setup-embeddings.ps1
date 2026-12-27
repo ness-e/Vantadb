@@ -423,7 +423,7 @@ $script:moduleTable = @(
   [pscustomobject]@{ Id = 'engine';     Name = 'Motor (core)';           State = 'installable'; Note = 'vanta-cli: WAL+HNSW+BM25+RRF (instalado por el instalador; siempre presente)' }
   [pscustomobject]@{ Id = 'mcp';        Name = 'MCP (agent door)';       State = 'installable'; Note = 'bloques MCP por cliente (opencode/claude/cursor) en la DB + regla agente' }
   [pscustomobject]@{ Id = 'server';     Name = 'Server HTTP/MCP';        State = 'installable'; Note = 'incluido en vanta-cli (server --http|--mcp); sin artefacto extra' }
-  [pscustomobject]@{ Id = 'proxy';      Name = 'Proxy LLM';              State = 'frozen';      Note = 'Lab: binario no publicado hasta 1.0.0; el wizard solo escribe vanta-proxy.toml' }
+  [pscustomobject]@{ Id = 'proxy';      Name = 'Proxy LLM';              State = 'installable'; Note = 'DIST-18: crate publicable en v0.10.0 (hold hasta primer publish con token); el wizard escribe vanta-proxy.toml' }
   [pscustomobject]@{ Id = 'desktop';    Name = 'Visor desktop (Studio)'; State = 'frozen';      Note = 'viewer Tauri frozen; no instalable desde el wizard' }
   [pscustomobject]@{ Id = 'embeddings'; Name = 'Embeddings locales';     State = 'installable'; Note = 'modelo ONNX + ORT nativo + provider local' }
   [pscustomobject]@{ Id = 'providers';  Name = 'Providers remotos';      State = 'installable'; Note = 'ollama/openai (config; nada que instalar; requiere servicio/key)' }

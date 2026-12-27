@@ -387,7 +387,7 @@ export function transformNodeCargoToml(text, newVersion) {
 // entero ("failed to select a version for the requirement `vantadb = ^0.9.0`").
 // release-plz no lo actualiza, porque vanta-memory esta en hold
 // (`release = false`) y por tanto no se procesa.
-export const WORKSPACE_DEP_TARGETS = ["vantadb", "vanta-memory"];
+export const WORKSPACE_DEP_TARGETS = ["vantadb", "vanta-memory", "vantadb-code"];
 
 export function parseWorkspaceInternalDeps(text, names = WORKSPACE_DEP_TARGETS) {
   const found = [];

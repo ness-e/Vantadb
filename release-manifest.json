@@ -79,6 +79,14 @@
       "reason": "on hold in release-plz.toml (DIST-01); excluded from the check"
     },
     {
+      "label": "crates.io vantadb-code",
+      "reason": "on hold in release-plz.toml until first token publish (DIST-18)"
+    },
+    {
+      "label": "crates.io vanta-proxy",
+      "reason": "on hold in release-plz.toml until first token publish (DIST-18)"
+    },
+    {
       "label": "crates.io vantadb-wasm",
       "reason": "npm-distributed via wasm-pack only (publish = false in Cargo.toml, release = false in release-plz.toml); excluded from the check"
     }

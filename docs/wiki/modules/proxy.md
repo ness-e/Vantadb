@@ -2,7 +2,7 @@
 title: "Módulo: proxy (`vanta-proxy`)"
 kind: concept
 status: active
-description: "Proxy transparente de protocolos LLM con captura de memoria, guardrails y gobernanza: estado frozen, estructura y fuentes."
+description: "Proxy transparente de protocolos LLM con captura de memoria, guardrails y gobernanza: estado experimental (v0.10.0 publish prep), estructura y fuentes."
 ---
 
 # Módulo: proxy (`vanta-proxy`)
@@ -17,7 +17,7 @@ Responsabilidad: forwarding transparente de wire protocols LLM con captura/inyec
 
 ## Estado
 
-`[HECHO]` **FROZEN hasta 1.0** (DIST-18 re-scoped): `publish = false`, solo build desde fuente, sin canal de distribución (SURFACE_MANIFEST). `[INFERENCIA]` En la práctica: no es una superficie soportada para usuarios finales en 0.9.0; su uso real es interno/experimental.
+`[HECHO]` **EXPERIMENTAL — preparado para publicación `v0.10.0`** (DIST-18, decisión owner A4 2026-12-26; sustituye el freeze previo de `PROXY-01`): manifiesto publicable en crates.io con hold `release = false` en `release-plz.toml` hasta el primer publish con token del owner (bootstrap de Trusted Publishing). Ver [SURFACE_MANIFEST](../../api/SURFACE_MANIFEST.md).
 
 ## Fuentes
 

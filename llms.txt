@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-587 documentation pages; it deliberately omits the 843 task files,
+587 documentation pages; it deliberately omits the 844 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -128,7 +128,7 @@ is in docs/index.md in the repository.
 - [Módulo: graph (`graph`, `graphrag`, `gds`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/graph.md): Grafo de propiedades, traversals, GraphRAG y algoritmos GDS: superficie pública y fuentes.
 - [Módulo: indexes (`index`, `vector`, `text_index`, `tokenizer`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/indexes.md): Índices vectoriales (HNSW/IVF/ScaNN/DiskANN/flat), índice de texto BM25 y métricas de distancia: estructura, entradas y fuentes.
 - [Módulo: memory-budget (`governor`, `eviction`, `gc`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/memory-budget.md): Presupuesto de memoria: governor, backpressure por RSS, políticas de evicción ponderada/decaimiento bayesiano y GC — estructura y fuentes.
-- [Módulo: proxy (`vanta-proxy`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/proxy.md): Proxy transparente de protocolos LLM con captura de memoria, guardrails y gobernanza: estado frozen, estructura y fuentes.
+- [Módulo: proxy (`vanta-proxy`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/proxy.md): Proxy transparente de protocolos LLM con captura de memoria, guardrails y gobernanza: estado experimental (v0.10.0 publish prep), estructura y fuentes.
 - [Módulo: query (`parser`, `planner`, `physical_plan`, `executor`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/query.md): Pipeline IQL: lexer/grammar, planner, operadores físicos y ejecutor — estructura, versión del lenguaje y fuentes.
 - [Módulo: retrieval (`sdk::search`)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/retrieval.md): Pipeline de recuperación híbrida: vector, lexical, fusión RRF, MMR, multi-namespace, explain y snippets — estructura y fuentes.
 - [Módulo: storage (`storage`, `wal`, backends)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/modules/storage.md): Motor de almacenamiento, WAL, backends KV (Fjall/RocksDB/memoria), VantaFile y versionado on-disk: estructura y fuentes.

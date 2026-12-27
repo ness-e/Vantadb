@@ -319,8 +319,8 @@ jobs:
           # (wasm + matriz nativa 7x + un publish). El gate `Verify all targets
           # present` se rehusa a publicar la matriz recortada.
           gh workflow run release-npm.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
-          # PRE-PUB lanes manuales (dispatch): al lanzar, reactivar estas 3 lineas.
-          # gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
-          # gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
+          # DIST-18 (2026-12-27, owner decision A4): fan-out reactivated for adapters, providers, and binaries.
+          gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
+          gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
           # (sbom fusionado como step en release-binaries.yml)
-          # gh workflow run release-binaries.yml -R "${{ github.repository }}" --ref "$TAG" -f release_tag="$TAG"
+          gh workflow run release-binaries.yml -R "${{ github.repository }}" --ref "$TAG" -f release_tag="$TAG"

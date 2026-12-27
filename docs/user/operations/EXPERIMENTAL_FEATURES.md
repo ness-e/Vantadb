@@ -80,7 +80,7 @@ Every surface spends one of two budgets. **core-promise** surfaces spend the bud
 
 | Surface | State until 1.0 | Change (owner 2026-10-01) |
 | --- | --- | --- |
-| `vanta-proxy` (LLM gateway) | Frozen; **not published until 1.0.0** — development resumes at 1.0.0 | publish deferred (DIST-18 re-scoped) |
+| `vanta-proxy` (LLM gateway) | Active (`EXPERIMENTAL`, `v0.10.0` publish prep) — owner decision A4 (2026-12-26) supersedes the 2026-10-01 freeze; `release = false` hold until first token publish | DIST-18 |
 | `vantadb-server` | Frozen except its scheduler-host role (ADR-0054 — **landed**) + embedder starter | + role |
 | Vanta Studio | Frozen; reduced to a minimal viewer | + viewer |
 | Web console | Frozen (separate repo, `ness-e/Vantadb-web`) | — |
@@ -144,7 +144,7 @@ These surfaces represent exploratory or secondary components that are explicitly
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |
-| **vanta-proxy (LLM gateway)** | **Category: labs (Experimental)** — multi-stage request pipeline (auth → rate-limit → session → mem-commands → inject → redact → context trim → cache/translate → forward + failover → capture/writeback; stages numbered inline in `vanta-proxy/src/server.rs`). Frozen until 1.0.0. | `vanta-proxy/` · `docs/api/PROXY.md` |
+| **vanta-proxy (LLM gateway)** | **Category: labs (Experimental)** — multi-stage request pipeline (auth → rate-limit → session → mem-commands → inject → redact → context trim → cache/translate → forward + failover → capture/writeback; stages numbered inline in `vanta-proxy/src/server.rs`). Prepared for `v0.10.0` publication (owner decision A4, DIST-18). | `vanta-proxy/` · `docs/api/PROXY.md` |
 | **Unstructured data connectors & ingestors** | **Experimental** — third-party unstructured document ingestors and batch synchronizers. | `src/integrations/` |
 
 ## Extracted Utilities (Production-Ready)

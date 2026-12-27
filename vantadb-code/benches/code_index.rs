@@ -14,7 +14,7 @@
 //! Formato: criterio estima cada caso; la mediana y p95/p99 por pasada se
 //! imprimen a stdout al terminar (5 repeticiones extra, no las de criterion).
 //!
-//! Run: `cargo bench -p vantadb --bench code_index`
+//! Run: `cargo bench -p vantadb-code --bench code_index`
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;

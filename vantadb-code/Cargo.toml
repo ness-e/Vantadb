@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "Apache-2.0"
+repository = "https://github.com/ness-e/Vantadb"
+readme = "README.md"
+keywords = ["code-search", "tree-sitter", "scip", "vantadb", "indexing"]
+categories = ["development-tools", "database-implementations"]
 description = "Code indexing pipeline for VantaDB: symbol chunking, file-per-node records and graph edges"
-publish = false
+exclude = ["tests/", "benches/"]
 
 [dependencies]
 vantadb = { workspace = true }
@@ -20,4 +24,9 @@ scip = "0.10"
 protobuf = "3"
 
 [dev-dependencies]
+criterion = { version = "0.8", features = ["html_reports"] }
 tempfile = { workspace = true }
+
+[[bench]]
+name = "code_index"
+harness = false

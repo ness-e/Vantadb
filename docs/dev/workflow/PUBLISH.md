@@ -436,7 +436,8 @@ visible en el run — ya no es un skip mudo.
 | `vantadb-node`      | `publish = false` | No crates.io publish            | npm `vantadb-node` (deprecado: se distribuye dentro de `vantadb`) | `release-npm.yml`                        | napi cdylib - el npm name se retira (JS-01H, owner)                                                    |
 | `vantadb-server`    | `publish = false` | No crates.io publish            | GitHub Release binaries (1 target linux-x64 pre-pub)              | `release-binaries.yml`                   | Binary product — distributed as release assets, not as a crate                                         |
 | `vantadb-mcp`       | `publish = false` | No publish                      | Library embedded in `vantadb-server` (`--mcp`)                    | `release-binaries.yml` (transitive)      | Library-only crate (no bin target) — ships inside the server binary                                    |
-| `vanta-proxy`       | `publish = false` | No publish (until 1.0.0)        | Source build only                                                 | —                                        | Freeze List (owner 2026-10-01): frozen, publish deferred to 1.0.0 (DIST-18 re-scoped)                  |
+| `vanta-proxy`       | publishable       | Publish to crates.io (**hold**) | crates.io                                                         | `release.yml` (release-plz)              | DIST-18 (owner A4, 2026-12-26): publishable + `release = false` hold until first token publish bootstrap (owner)       |
+| `vantadb-code`      | publishable       | Publish to crates.io (**hold**) | crates.io                                                         | `release.yml` (release-plz)              | DIST-18 (owner A4, 2026-12-26): publishable + `release = false` hold until first token publish bootstrap (owner)       |
 | `providers/openai`  | `publish = false` | No crates.io publish            | PyPI `vantadb-openai` wheels                                      | `release-providers.yml` (manual pre-pub) | PyO3 extension (engine embedded); PyPI is the product channel — PROV-12                                |
 | `providers/ollama`  | `publish = false` | No crates.io publish            | PyPI `vantadb-ollama` wheels                                      | `release-providers.yml` (manual pre-pub) | Same as `providers/openai`                                                                             |
 | `providers/litellm` | `publish = false` | No crates.io publish            | PyPI `vantadb-litellm` wheels                                     | `release-providers.yml` (manual pre-pub) | Same as `providers/openai`                                                                             |
@@ -456,7 +457,8 @@ Publishable crates for context (they complete the release-plz invariant):
 - `[workspace] publish = true` — release-plz manages the publishable workspace members; the
   `[[package]]` overrides are the only exceptions and must stay a subset of this page.
 - Current overrides: `vantadb` (changelog path `CHANGELOG.md`), `vantadb-wasm` (`release = false` —
-  npm channel), `vanta-memory` (`release = false` — DIST-01 hold). `release = false` means
+  npm channel), `vanta-memory` (`release = false` — DIST-01 hold), `vantadb-code` (`release = false`
+  — DIST-18 hold), `vanta-proxy` (`release = false` — DIST-18 hold). `release = false` means
   release-plz ignores the package entirely (no update/changelog/tag/publish); a `publish = false`
   manifest is a hard `cargo publish` block.
 - Empirically (0.8.0 Release PR `ef2e33bd`): the release touched only the workspace version
@@ -469,12 +471,11 @@ Publishable crates for context (they complete the release-plz invariant):
 Re-verify by command — both must match this page:
 
 ```powershell
-# (a) manifest scan → exactly the 12 `publish = false` crates (10 in the decision
-#     table above + vantadb-wasm + vantadb/wasm/threads-kernel, documented in the
-#     "publishable crates for context" table as explicit opt-outs)
+# (a) manifest scan → exactly the 11 `publish = false` crates (9 non-crates.io crates
+#     in the decision table above + vantadb-wasm + vantadb/wasm/threads-kernel)
 rg -n "^\s*publish = false" --glob "**/Cargo.toml" -g "!target/**" -g "!node_modules/**"
 
-# (b) release-plz overrides → subset of {vantadb, vantadb-wasm, vanta-memory}
+# (b) release-plz overrides → subset of {vantadb, vantadb-wasm, vanta-memory, vantadb-code, vanta-proxy}
 #     (output also shows the workspace-level `publish = true` on line 6)
 rg -n "^\[\[package\]\]|^name = |^\s*(release|publish) = " release-plz.toml
 ```

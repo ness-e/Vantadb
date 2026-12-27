@@ -105,16 +105,16 @@ const STATUS_OVERRIDES = {
     "library embedded in `vantadb-server` (`--mcp`); no independent distribution",
   ],
   "vanta-proxy": [
-    "FROZEN",
-    "Freeze List until 1.0 (DIST-18 re-scoped); source build only, no publish",
+    "EXPERIMENTAL",
+    "DIST-18 (owner A4, 2026-12-27): manifest publishable for v0.10.0; release-plz `release = false` hold until first token publish bootstrap",
   ],
   "vantadb-ffi-core": [
     "INTERNAL",
     "std-only FFI leaf shared by node/python/wasm; zero external consumers (dependency-only crate)",
   ],
   "vantadb-code": [
-    "INTERNAL",
-    "Code indexer crate (`publish = false`); consumed by vantadb-mcp and the Python/Node bindings, never distributed standalone",
+    "EXPERIMENTAL",
+    "DIST-18 (owner A4, 2026-12-27): manifest publishable for v0.10.0; release-plz `release = false` hold until first token publish bootstrap",
   ],
   "providers/openai": [
     "EXPERIMENTAL",
@@ -185,9 +185,9 @@ const TAG_NS = {
   "vantadb/native": "`node-v*.*.*` (npm-node)",
   "vantadb-server": "GitHub Release assets (binaries-63)",
   "vantadb-mcp": "transitive via server binaries",
-  "vanta-proxy": "none until 1.0 (frozen)",
+  "vanta-proxy": "`v*.*.*` (held — DIST-18 first token publish)",
   "vantadb-ffi-core": "none (compiled into bindings)",
-  "vantadb-code": "none (compiled into vantadb-mcp and bindings)",
+  "vantadb-code": "`v*.*.*` (held — DIST-18 first token publish)",
   "providers/openai": "`providers-v*.*.*` (manual dispatch — `release-providers.yml`)",
   "providers/ollama": "`providers-v*.*.*` (manual dispatch — `release-providers.yml`)",
   "providers/litellm": "`providers-v*.*.*` (manual dispatch — `release-providers.yml`)",
