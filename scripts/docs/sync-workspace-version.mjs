@@ -789,7 +789,7 @@ export function selfTest() {
   // miembros los heredan via `dep = { workspace = true }`).
   check("Cargo.toml [workspace.dependencies]: bumps internal path-dep requirements", () => {
     const fixture =
-      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.8.0", default-features = false }\nvanta-memory = { path = "vanta-memory", version = "0.8.0", default-features = false }\nserde = "1.0"\n';
+      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.8.0", default-features = false }\nvanta-memory = { path = "vanta-memory", version = "0.8.0", default-features = false }\nvantadb-code = { path = "vantadb-code", version = "0.8.0" }\nserde = "1.0"\n';
     const out = transformWorkspaceInternalDeps(fixture, "0.9.0");
     assert(parseWorkspaceInternalDeps(out) === "0.9.0", `got ${parseWorkspaceInternalDeps(out)}`);
     assert(out.includes('vantadb = { path = ".", version = "0.9.0"'), `output mismatch: ${out}`);
@@ -797,13 +797,17 @@ export function selfTest() {
       out.includes('vanta-memory = { path = "vanta-memory", version = "0.9.0"'),
       `output mismatch: ${out}`,
     );
+    assert(
+      out.includes('vantadb-code = { path = "vantadb-code", version = "0.9.0"'),
+      `output mismatch: ${out}`,
+    );
   });
 
   check("Cargo.toml [workspace.dependencies]: reports drift when reqs disagree", () => {
     const fixture =
-      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.8.0" }\n';
+      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.8.0" }\nvantadb-code = { path = "vantadb-code", version = "0.9.0" }\n';
     const got = parseWorkspaceInternalDeps(fixture);
-    assert(got === "vantadb=0.9.0 vanta-memory=0.8.0", `got ${got}`);
+    assert(got === "vantadb=0.9.0 vanta-memory=0.8.0 vantadb-code=0.9.0", `got ${got}`);
   });
 
   // 11. FIND-639: validate every own-package/workspace version occurrence (never third-party deps)
@@ -898,7 +902,7 @@ export function selfTest() {
       );
 
       const wsDepsDriftedSecond =
-        '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.9.0" }\nvantadb = { path = ".", version = "0.8.0" }\n';
+        '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.9.0" }\nvantadb-code = { path = "vantadb-code", version = "0.9.0" }\nvantadb = { path = ".", version = "0.8.0" }\n';
       assert(
         parseWorkspaceInternalDeps(wsDepsDriftedSecond) !== "0.9.0",
         `Cargo.toml [workspace.dependencies] second occurrence drift missed: got ${parseWorkspaceInternalDeps(
