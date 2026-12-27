@@ -315,3 +315,21 @@ tags: [vantadb, avance, docs]
 - **Objetivo:** consolidar en `.opencode/commands/harness.md` el conteo real de 17 checks, el mapa único de gates, la nota de repositorio git separado `.opencode/`, el mapa `vanta-*` vs `vantadb-*` sin renombres breaking y las líneas totales reales de monolitos.
 - **Resultado:** ✅ `harness.md` actualizado (`13 → 17 checks`, `dev-tools/` `41` raíz / `59` recursivos, `scripts/docs/` `27`, `vantadb-code/src/lib.rs` `6548`/`6067` L, `tools.rs` `6882`/`6555` L, `HEAD` `c8d9c34e4`), `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico dispensado). Review P2-01 Fast R2: **`APPROVE`**.
 - **Commit:** `395c2e751` (repo padre) · `e33d388` (repo `.opencode`, sin push)
+
+### FIND-1172: limpieza de repo y docs (`docs/.obsidian/`, `.gitignore`, tracked-ignored)
+- **Fecha:** 2026-12-26
+- **Objetivo:** sacar `docs/.obsidian/` (27 archivos) y 2 `*.budget.json` del índice git conservándolos en disco (`B6-A2`), corregir reglas accidentales `*db/` y `/todo.md` en `.gitignore` y preservar la junction `.agents/skills`.
+- **Resultado:** ✅ añadido `docs/.obsidian/` + negaciones `!docs/dev/extraccion/{lancedb,surrealdb,tidb}/` y ancla `/todo.md` en `.gitignore` (evita romper links en clones limpios y `DISC-01`), `git rm --cached` en 29 paths vía índice privado: `OBSIDIAN_TRACKED=0`, `TRACKED_IGNORED=0`, `OBSIDIAN_ON_DISK=True`, `.agents/skills` junction intacta. `check-structure`, `check-links`, `check-docs` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `bef5d1002` (local, sin push)
+
+### H3-04: limpieza de drift en `.opencode/rules/` e índice sincronizado
+- **Fecha:** 2026-12-26
+- **Objetivo:** eliminar citas stale (`0.7.0`, `1.94.1`, `0.1.5`, `0.4.0`, `query_lisp`, `metadata.rs`, `vantadb-wasm/`) en `.opencode/rules/`, resolver solapamiento `mcp-integration.md` vs `server-mcp.md` y sincronizar índice de `README.md` a 14 reglas.
+- **Resultado:** ✅ `rg` contractual → `0` hits (`exit 1`), índice `13 → 14` filas, `R-MCP-3` duplicada retirada en R2, `Scope` alineado a `stdio/SSE`, marcas `<!-- Changed 2026-12-26 (H3-04): ... -->` aplicadas. `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico). Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `d3d3e259e` (repo padre) · `c8f439b` (repo `.opencode`, sin push)
+
+### H3-03: rotación de memoria del harness y fixes en `rotate-memory.ps1`
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir reporte falso de `-WhatIf`, precedencia `-join`, corte seguro en `## ` y UTF-8 sin BOM en `rotate-memory.ps1`, ejecutar rotación y actualizar `ROTATION.md`.
+- **Resultado:** ✅ `decisions.md` (`402L/77.7 KB → 200L/36.7 KB`), `lessons.md` (`639L/136.5 KB → 200L/44.6 KB`), creados `archive/*-archive-2026-12-26.md` sin duplicados, `B6-A1..A4` / `A1–A4` / `Batch 5` preservados, `enforcement/sessions` `6 → 5`, `verify-log.jsonl` `599L → 200L`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `f33d60e51` (repo padre) · `7f72da7` (repo `.opencode`, sin push)

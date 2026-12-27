@@ -769,3 +769,15 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Objetivo:** diagnosticar estado real de meta-memoria (D8) en código y redactar spec Nelson-Narens con `reliability_score` determinista vs LLM opt-in, lagunas, revalidación proactiva, protocolo ECE/Brier pendiente de dataset/owner y Cierre MGR.
 - **Resultado:** ✅ creado `docs/dev/research/mgr-18-meta-memory.md` y `MGR-18.md`; corregida premisa (`SceneMeta.heat` es popularidad, no fiabilidad), cita `src/sdk/types.rs:544-649` (`TagVisitor::visit_str`), `snapshot.rs:79-84,102-107` y `vanta-memory/Cargo.toml:24,73,96` (`remote-inference` en `[dev-dependencies]` y opt-in en feature `embeddings`). `check-links` y `check-docs` exit `0`. Review P2-01 Fast R2: **`APPROVE`**.
 - **Commit:** `7883d69ce` (local, sin push)
+
+### MGR-20: plan de adopción (3–5 design partners, modo seguro `B6-A4`)
+- **Fecha:** 2026-12-26
+- **Objetivo:** redactar `docs/dev/research/mgr-20-adoption-plan.md` enlazando el manual estratégico vigente (`§C11`, `M6`, `L20`, Anexo V) sin duplicarlo ni inventar usuarios beta.
+- **Resultado:** ✅ enlazado a `docs/business/manual-estrategico.md` (evitando puntero deprecado `GOV-05`), matriz fase→entregable, plantilla vacía y `## Cierre MGR` con evidencia externa marcada `owner-required` (`B6-A4`). `check-links` y `check-docs` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `b30e6e616` (local, sin push)
+
+### MGR-15: promoción de lecciones a skills y retención acotada de `reflection/`
+- **Fecha:** 2026-12-26
+- **Objetivo:** verificar premisas reales (`MGR-07`/`08` cerradas, refs `snapshots`/`export` refutadas), especificar promoción determinista a `SkillStore` y retención de `reflection/`, corregir nodos huérfanos en `record_bugfix` y añadir poda por `KEEP_RECENT` en `consolidate_session`.
+- **Resultado:** ✅ creado `docs/dev/research/mgr-15-lessons-to-skills.md` (`## Cierre MGR`), retorno temprano idempotente en `src/skills.rs::record_bugfix` (+ doc de techo parcial), `prune_reflection_runs` ordenado por `(ended_at_ms, run_id)` DESC con guarda runtime `keep_recent == 0` y wired en `consolidate_session` (`tracing::warn!` en `Err`). Fix cruzado HIGH detectado en R1 y separado en `d3f275cc5` (`vanta-memory/src/seed/md_import.rs` preserva `property_sources` de `MEMG-22`). `fmt` 0, `clippy` 0, **5/5** `skills_smoke`, **24/24** `dreaming`/`adr_bugfix_tests`, **4/4** unit R2, **26/26** MCP, `public-api.txt` intacto. Review P2-01 Adversarial R2 (waiver `B6-A4`): **`APPROVE`**.
+- **Commit:** `483e22393` (local, sin push) · fix cruzado `md_import.rs` en `d3f275cc5`

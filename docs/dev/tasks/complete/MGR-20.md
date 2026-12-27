@@ -77,4 +77,5 @@ GEN_INDEX_EXIT=1 (stale solo por archivos nuevos aún no commiteados: docs/index
 - **Estado:** ✅ APPROVE
 - **Revisor:** `P2-01 Batch Reviewer W1 Fast` (`ef5d0809-9dca-417d-9a77-69c5dad2784a`)
 - **Veredicto:** APPROVE
+- **Commit:** `b30e6e616` (local, sin push)
 - **Notas:** Enlaza `docs/business/manual-estrategico.md` (`§C11`, `M6`, `L20`, Anexo V) sin duplicarlo, cero usuarios/testimonios inventados (`B6-A4`), todo externo `owner-required` y `## Cierre MGR` coherente.

@@ -3228,3 +3228,9 @@ podian curar con codigo y el resto no:
 - **Objetivo:** añadir `pgvector` como engine opt-in (`PGVECTOR_DSN` + `psycopg`/`pgvector`) manteniendo defaults no-docker y timers separados `FIND-253` sin inventar mediciones.
 - **Resultado:** ✅ `bench_pgvector`, validación SQL/literal, skip explícito `[SKIP]` sin driver/DSN, teardown `DROP TABLE` + `close()` en `finally` y cobertura offline (`24/24 PASS` en `competitive_bench.py --self-test`, `54/54 PASS` en `beir_recall_bench.py --self-test`). Corrida real condicionada a entorno con PostgreSQL + `pgvector`. Review P2-01 Fast: **`APPROVE`**.
 - **Commit:** `e3343f422` (local, sin push)
+
+### FIND-1065: verificación segura de `.env.tokens` y mapeo en `TOKEN-ROTATION.md`
+- **Fecha:** 2026-12-26
+- **Objetivo:** auditar `.env.tokens` en modo seguro (`B6-A4`, sin imprimir ni rotar secretos), confirmar `.gitignore`/historial vacío y cubrir brechas en `docs/dev/workflow/TOKEN-ROTATION.md`.
+- **Resultado:** ✅ `.gitignore:219:.env.tokens`, `0` commits en historial, `0` tracking; verificadas **7 asignaciones activas** + **4 redactadas** (`DISCORD_*` sin valor antes de `#`, solo booleanos), actualizadas secciones §1.1, §3.6, §3.7, §4.1 y §6 de `TOKEN-ROTATION.md`; rotación externa permanece `owner-gated`. `check-links` y `check-docs` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `5e212745d` (local, sin push)

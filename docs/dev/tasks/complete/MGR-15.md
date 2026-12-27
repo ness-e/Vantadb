@@ -132,4 +132,5 @@ FreeGB_AFTER=6.19
 - **Estado:** ✅ APPROVE (Ronda 2)
 - **Revisor:** `P2-01 Adversarial R2 Reviewer MGR-15` (`c9e092c2-0b53-4566-aae5-0f9b7f875327`)
 - **Veredicto:** APPROVE
+- **Commit:** `483e22393` (local, sin push) · fix cruzado `md_import.rs` (`MEMG-22`) en `d3f275cc5`
 - **Notas:** Ronda 1 (`7108f546-6a50-4fa8-9e2d-7977d60f262f`) detectó 1 HIGH cruzado en `md_import.rs` (`property_sources` en `same_projection` y preservación en re-import, separado en commit `fix(memory)`), 2 MEDIUM (`keep_recent == 0` en runtime y doc de estado parcial en `record_bugfix`) y LOW (`tracing::warn!` + refs de línea). Ronda 2 verificó todos los cierres, 0 `unwrap`/`expect` en producción y `tests/api/public-api.txt` intacto.
