@@ -483,6 +483,15 @@ impl<'a> SkillStore<'a> {
     /// Record a Bug->Fix resolution pattern (PI-3 / MGR-24).
     /// Stores the pattern in the SkillStore and creates causal edges
     /// (`caused_by` and `resolved_by`) in the graph.
+    ///
+    /// **Idempotency & partial-state ceiling (MGR-15):** when `self.create(input)`
+    /// returns `result.idempotent == true`, this method returns early to avoid
+    /// inserting duplicate random-ID causal nodes on normal retries. If a prior
+    /// attempt committed the skill record and crashed before inserting all
+    /// three graph nodes, a retry will not repair the missing graph nodes
+    /// (`query_bugfix` and `query_bugfix_by_file` read `SkillStore` metadata,
+    /// not the causal graph). Full repair requires deterministic node IDs
+    /// derived from `pattern.id` plus batch upsert.
     pub fn record_bugfix(&self, pattern: BugFixPattern) -> Result<SkillWriteResult> {
         let name = if pattern.id.starts_with("bugfix_") {
             pattern.id.clone()
@@ -530,6 +539,9 @@ impl<'a> SkillStore<'a> {
         };
 
         let result = self.create(input)?;
+        if result.idempotent {
+            return Ok(result);
+        }
 
         // Causal graph nodes and edges
         let sym_id = rand::random::<u128>();

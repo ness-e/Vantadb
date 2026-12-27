@@ -27,12 +27,14 @@
 //! 3. **Explicit precondition** — fewer than `ReflectionConfig::min_episodic`
 //!    episodes → `ReflectionError::NotEnoughMaterial` (skip is observable,
 //!    never silent).
-//! 4. **The caller owns retention** — every pass mints a new
-//!    `reflection/<sanitized_session>/<run_id>` (`generate_run_id` hashes
-//!    `now_ms`), and nothing in this crate prunes that prefix: the
-//!    decay/prune maintenance pass walks `l1/` only. A host that runs the pass
-//!    on a schedule must also delete old runs; the count grows with
-//!    `sessions × passes`, not with usage.
+//! 4. **Bounded retention via dream maintenance (MGR-15)** — every pass mints
+//!    a new `reflection/<sanitized_session>/<run_id>` (`generate_run_id` hashes
+//!    `now_ms`). `reflect_session` itself does not delete on write; retention is
+//!    enforced by [`prune_reflection_runs`] (invoked by `consolidate_session`
+//!    with `vantadb::skills::KEEP_RECENT`, ordered by `(ended_at_ms, run_id)`
+//!    descending because `generate_run_id` truncates `now_ms` to 32 bits).
+//!    Hosts that run reflection on a schedule without running dream must call
+//!    pruning explicitly so runs do not grow as `sessions × passes`.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -346,6 +348,68 @@ pub fn load_reflection_run(
     }
 }
 
+/// Prune old reflection runs for `session_id`, keeping the `keep_recent`
+/// most recent runs ordered by `(ended_at_ms, run_id)` descending.
+///
+/// Sorting by `run_id` alone is unsafe because `generate_run_id` truncates
+/// `now_ms` to 32 bits (wraps every ~49.7 days), so this reads `run.json`
+/// from each direct child namespace under `reflection/<sanitized_session>/`.
+/// Corrupt or unreadable entries are skipped (best-effort, matching
+/// `list_dream_runs`) so retention never destroys unreadable audit data.
+/// Empty namespaces whose `run.json` was already deleted are ignored, so a
+/// second pass returns `Ok(0)`.
+///
+/// Never touches `l1/<session>`, `dream/`, `skills_extract/`, or other
+/// sessions (trailing `/` prevents prefix collisions such as `s1` vs `s10`).
+pub(crate) fn prune_reflection_runs(
+    db: &vantadb::sdk::Embedded,
+    session_id: &str,
+    keep_recent: usize,
+) -> Result<usize, ReflectionError> {
+    if session_id.is_empty() {
+        return Err(ReflectionError::InvalidSessionId(
+            "session_id must not be empty".into(),
+        ));
+    }
+    if keep_recent == 0 {
+        tracing::warn!(
+            session = %session_id,
+            "prune_reflection_runs called with keep_recent=0; refusing to erase all runs"
+        );
+        return Ok(0);
+    }
+    let prefix = format!("reflection/{}/", sanitize_component(session_id, 128, false));
+    let all_ns = db
+        .list_namespaces()
+        .map_err(|e| ReflectionError::Read(e.to_string()))?;
+    let mut runs: Vec<(u64, String, String)> = Vec::new();
+    for ns in all_ns {
+        if !ns.starts_with(&prefix) {
+            continue;
+        }
+        let suffix = &ns[prefix.len()..];
+        if suffix.is_empty() || suffix.contains('/') {
+            continue;
+        }
+        if let Some(record) = db
+            .get(&ns, "run.json")
+            .map_err(|e| ReflectionError::Read(e.to_string()))?
+        {
+            if let Ok(run) = serde_json::from_str::<ReflectionRun>(&record.payload) {
+                runs.push((run.ended_at_ms, run.run_id, ns));
+            }
+        }
+    }
+    runs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut deleted = 0usize;
+    for (_, _, ns) in runs.into_iter().skip(keep_recent) {
+        db.delete(&ns, "run.json")
+            .map_err(|e| ReflectionError::Store(format!("prune reflection run: {e}")))?;
+        deleted += 1;
+    }
+    Ok(deleted)
+}
+
 // ── The pass ──
 
 /// Run one reflection pass over a session's episodic memory.
@@ -357,9 +421,9 @@ pub fn load_reflection_run(
 /// declared `ReflectionConfig::min_episodic` precondition, produces lessons
 /// (runner when configured, deterministic digest otherwise) and persists the
 /// [`ReflectionRun`] under `reflection/<session>/<run_id>`. Pull-based — the
-/// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`),
-/// and the owner also owns retention of the runs it creates: this crate has no
-/// pruning rule for `reflection/` (invariant 4 above).
+/// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`);
+/// `reflect_session` never deletes on write, and `consolidate_session` bounds
+/// stored runs via [`prune_reflection_runs`] (invariant 4 above).
 pub fn reflect_session(
     db: &vantadb::sdk::Embedded,
     session_id: &str,
@@ -528,5 +592,112 @@ mod tests {
         // Clone drops the runner by design (hosts reconstruct explicitly).
         let cloned = config.clone();
         assert!(cloned.runner.is_none());
+    }
+
+    fn open_test_db() -> vantadb::sdk::Embedded {
+        vantadb::sdk::Embedded::open_with_config(vantadb::config::Config::in_memory())
+            .expect("open in-memory db")
+    }
+
+    fn seed_run(db: &vantadb::sdk::Embedded, session_id: &str, ended_at_ms: u64) -> ReflectionRun {
+        let run = ReflectionRun {
+            run_id: generate_run_id("mgr15", session_id, ended_at_ms),
+            session_id: session_id.into(),
+            started_at_ms: ended_at_ms,
+            ended_at_ms,
+            episodes_scanned: 3,
+            source_ids: vec!["e1".into(), "e2".into(), "e3".into()],
+            runner_label: "none".into(),
+            lessons: vec![],
+        };
+        write_reflection_run(db, &run).expect("write reflection run");
+        run
+    }
+
+    #[test]
+    fn prune_reflection_runs_sorts_by_ended_at_across_32bit_wrap_and_isolates_sessions() {
+        let db = open_test_db();
+        // Cross the 2^32 ms boundary (~49.7 days): older run has low-32 bits
+        // 0xffff0000 while newer runs wrap to 0x00000001..0x00000003. Sorting
+        // by run_id string alone would keep the oldest run and delete newer ones.
+        let oldest = seed_run(&db, "sess-1", 0x0_FFFF_0000);
+        let old2 = seed_run(&db, "sess-1", 0x0_FFFF_0100);
+        let keep1 = seed_run(&db, "sess-1", 0x1_0000_0001);
+        let keep2 = seed_run(&db, "sess-1", 0x1_0000_0002);
+        let keep3 = seed_run(&db, "sess-1", 0x1_0000_0003);
+
+        // Sibling session sharing prefix must stay untouched.
+        let sibling = seed_run(&db, "sess-10", 0x0_0000_0001);
+
+        // Corrupt entry and nested namespace must be ignored without deletion.
+        let corrupt_ns = reflection_namespace("sess-1", "corrupt-run");
+        db.put(vantadb::sdk::MemoryInput {
+            namespace: corrupt_ns.clone(),
+            key: "run.json".into(),
+            payload: "{not-json".into(),
+            ..Default::default()
+        })
+        .expect("seed corrupt run");
+        let nested_ns = format!("{}/extra", reflection_namespace("sess-1", "nested-run"));
+        db.put(vantadb::sdk::MemoryInput {
+            namespace: nested_ns.clone(),
+            key: "run.json".into(),
+            payload: serde_json::to_string(&ReflectionRun {
+                run_id: "nested-run".into(),
+                session_id: "sess-1".into(),
+                started_at_ms: 1,
+                ended_at_ms: 1,
+                episodes_scanned: 0,
+                source_ids: vec![],
+                runner_label: "none".into(),
+                lessons: vec![],
+            })
+            .expect("serialize nested"),
+            ..Default::default()
+        })
+        .expect("seed nested run");
+
+        let pruned = prune_reflection_runs(&db, "sess-1", 3).expect("prune");
+        assert_eq!(pruned, 2);
+        assert!(load_reflection_run(&db, "sess-1", &oldest.run_id)
+            .expect("load oldest")
+            .is_none());
+        assert!(load_reflection_run(&db, "sess-1", &old2.run_id)
+            .expect("load old2")
+            .is_none());
+        for kept in [&keep1, &keep2, &keep3] {
+            assert!(load_reflection_run(&db, "sess-1", &kept.run_id)
+                .expect("load kept")
+                .is_some());
+        }
+        assert!(load_reflection_run(&db, "sess-10", &sibling.run_id)
+            .expect("load sibling")
+            .is_some());
+        assert!(db.get(&corrupt_ns, "run.json").expect("corrupt").is_some());
+        assert!(db.get(&nested_ns, "run.json").expect("nested").is_some());
+
+        // Idempotent second pass.
+        assert_eq!(
+            prune_reflection_runs(&db, "sess-1", 3).expect("re-prune"),
+            0
+        );
+    }
+
+    #[test]
+    fn prune_reflection_runs_rejects_empty_session_id() {
+        let db = open_test_db();
+        let err = prune_reflection_runs(&db, "", 3).expect_err("empty session id");
+        assert!(matches!(err, ReflectionError::InvalidSessionId(_)));
+    }
+
+    #[test]
+    fn prune_reflection_runs_refuses_zero_window_in_runtime() {
+        let db = open_test_db();
+        let kept = seed_run(&db, "sess-zero", 1_000);
+        let pruned = prune_reflection_runs(&db, "sess-zero", 0).expect("zero window no-op");
+        assert_eq!(pruned, 0);
+        assert!(load_reflection_run(&db, "sess-zero", &kept.run_id)
+            .expect("load kept")
+            .is_some());
     }
 }

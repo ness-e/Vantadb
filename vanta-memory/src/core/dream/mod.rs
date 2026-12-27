@@ -1487,6 +1487,26 @@ pub fn consolidate_session(
         ),
     }
 
+    // MGR-15: keep `reflection/<session>/<run_id>` bounded with the same
+    // shared retention constant (`KEEP_RECENT`). Best-effort maintenance:
+    // never fails the dream run.
+    match crate::core::reflection::prune_reflection_runs(
+        db,
+        session_id,
+        vantadb::skills::KEEP_RECENT,
+    ) {
+        Ok(pruned) => tracing::debug!(
+            session = %session_id,
+            pruned_reflection_runs = pruned,
+            "reflection run retention"
+        ),
+        Err(err) => tracing::warn!(
+            session = %session_id,
+            error = %err,
+            "reflection run retention skipped"
+        ),
+    }
+
     // TEC-18: Continuous autonomous cascade (Dream -> Skill)
     // When auto_promote_safe is enabled and the run clears the gate (inputs
     // scanned, no contradictions, priority score >= 0.85), automatically

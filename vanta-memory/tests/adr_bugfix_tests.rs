@@ -174,3 +174,38 @@ fn test_bugfix_skill_store_and_causal_edges() {
         .expect("query bugfix unrelated file");
     assert!(no_matches.is_empty());
 }
+
+#[test]
+fn test_record_bugfix_idempotent_retry_does_not_duplicate_graph_nodes() {
+    let (engine, _tmp) = open_test_engine();
+    let skill_store = SkillStore::new(&engine);
+
+    let pattern = BugFixPattern {
+        id: "bf_idemp".to_string(),
+        symptom: "Panic on empty batch".to_string(),
+        root_cause: "Missing early return before indexing batch[0]".to_string(),
+        fix_summary: "Return Ok(()) when batch is empty".to_string(),
+        files_touched: vec!["src/storage/batch.rs".into()],
+        regression_test: "test_empty_batch_noop".to_string(),
+    };
+
+    let first = skill_store
+        .record_bugfix(pattern.clone())
+        .expect("first record_bugfix");
+    assert!(!first.idempotent);
+    let nodes_after_first = engine.scan_nodes().expect("scan nodes after first").len();
+    assert_eq!(nodes_after_first, 3, "symptom + root_cause + fix nodes");
+
+    let second = skill_store
+        .record_bugfix(pattern)
+        .expect("idempotent record_bugfix retry");
+    assert!(second.idempotent, "second write must be idempotent");
+    assert_eq!(second.record.skill_id, first.record.skill_id);
+    assert_eq!(second.record.version, 1);
+
+    let nodes_after_second = engine.scan_nodes().expect("scan nodes after second").len();
+    assert_eq!(
+        nodes_after_second, 3,
+        "idempotent retry must not insert duplicate causal graph nodes"
+    );
+}

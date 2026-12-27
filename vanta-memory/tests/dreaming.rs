@@ -1235,3 +1235,67 @@ fn dream_consolidation_writes_no_l2_scene_or_l3_persona_namespaces() {
         "L3 persona is another stage, never written by the dream: {namespaces:?}"
     );
 }
+
+/// MGR-15: `consolidate_session` enforces bounded retention on
+/// `reflection/<session>/<run_id>` using the shared `KEEP_RECENT` constant,
+/// leaving `l1/<session>` and sibling sessions untouched.
+#[test]
+fn consolidate_session_prunes_reflection_runs_to_keep_recent() {
+    use vanta_memory::core::reflection::{load_reflection_run, reflect_session, ReflectionConfig};
+
+    let db = open_db();
+    let session_id = "sess-mgr15-retain";
+    let sibling_id = "sess-mgr15-retain-2";
+
+    // Seed 3 active episodic records (min_episodic = 3).
+    for (i, id) in ["e1", "e2", "e3"].iter().enumerate() {
+        let mut ep = fixture(id, "ops", &format!("episode {i}"), 70);
+        ep.memory_type = MemoryType::Episodic;
+        put_record(&db, session_id, &ep);
+        put_record(&db, sibling_id, &ep);
+    }
+
+    let rcfg = ReflectionConfig::default().with_run_id_salt("mgr15");
+    let mut run_ids = Vec::new();
+    for step in 1..=5u64 {
+        let run = reflect_session(&db, session_id, 1_700_000_000_000 + step * 1_000, &rcfg)
+            .expect("reflect session");
+        run_ids.push(run.run_id);
+    }
+    let sibling_run =
+        reflect_session(&db, sibling_id, 1_700_000_001_000, &rcfg).expect("reflect sibling");
+
+    let dcfg = DreamConfig::default().with_run_id_salt("mgr15-dream");
+    consolidate_session(&db, session_id, 1_700_000_100_000, 0, &dcfg).expect("consolidate session");
+
+    let keep = vantadb::skills::KEEP_RECENT;
+    let prune_count = run_ids.len().saturating_sub(keep);
+    for old_id in &run_ids[..prune_count] {
+        assert!(
+            load_reflection_run(&db, session_id, old_id)
+                .expect("load pruned")
+                .is_none(),
+            "old reflection run {old_id} should be pruned"
+        );
+    }
+    for kept_id in &run_ids[prune_count..] {
+        assert!(
+            load_reflection_run(&db, session_id, kept_id)
+                .expect("load kept")
+                .is_some(),
+            "recent reflection run {kept_id} should be preserved"
+        );
+    }
+    assert!(
+        load_reflection_run(&db, sibling_id, &sibling_run.run_id)
+            .expect("load sibling")
+            .is_some(),
+        "sibling session reflection run must stay untouched"
+    );
+    assert!(
+        db.get(&format!("l1/{session_id}"), "e1")
+            .expect("get l1")
+            .is_some(),
+        "l1 records must stay untouched"
+    );
+}
