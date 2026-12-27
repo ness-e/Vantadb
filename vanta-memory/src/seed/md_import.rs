@@ -173,6 +173,7 @@ fn parse_md_str(raw: &str, path: &Path) -> Result<ParsedMd, MdImportError> {
         quarantine_reason: fm.quarantine_reason,
         quarantined_by: fm.quarantined_by,
         quarantine_review_due_ms: fm.quarantine_review_due_ms,
+        property_sources: std::collections::BTreeMap::new(), // MEMG-22: MD frontmatter does not carry property_sources
     };
     // Single canonical transport: ADR-046 §D7 v1/v2 normalization + validation
     // shared with the JSONL importers (no second schema implementation).
@@ -512,6 +513,13 @@ fn import_md_dir_native(
                 candidate.quarantined_by = existing.quarantined_by;
                 candidate.quarantine_review_due_ms = existing.quarantine_review_due_ms;
             }
+            // MEMG-22 sticky field provenance: MD frontmatter does not carry
+            // `property_sources`, so re-importing an edited `.md` over a
+            // record that accumulated field-level lineage must preserve it
+            // rather than silently wiping it via `put_record_exact`.
+            if candidate.property_sources.is_empty() {
+                candidate.property_sources = existing.property_sources;
+            }
         }
         changed.push(candidate);
         Ok(())
@@ -571,6 +579,12 @@ fn same_projection(existing: &MemoryRecord, candidate: &MemoryRecord) -> bool {
         a.quarantine_reason = None;
         a.quarantined_by = None;
         a.quarantine_review_due_ms = None;
+    }
+    // Mirror the sticky `property_sources` preservation rule (MEMG-22) so
+    // re-importing an unchanged `.md` does not lose idempotency against a
+    // stored record that carries field-level provenance.
+    if b.property_sources.is_empty() {
+        a.property_sources.clear();
     }
     a == b
 }
@@ -979,5 +993,49 @@ This is an architecture document with YAML frontmatter.
             Some(&Value::String("architecture".into()))
         );
         assert_eq!(got.metadata.get("verified"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn import_md_dir_preserves_existing_property_sources_and_stays_idempotent() {
+        let db = open_db();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = "---\n{\"schema_version\":2,\"namespace\":\"ns\",\"key\":\"prov\",\
+\"version\":1,\"node_id\":\"0\",\"created_at_ms\":1000,\"updated_at_ms\":1000,\
+\"metadata\":{},\"valid_at_ms\":1000,\"confidence_class\":\"Asserted\",\
+\"confidence\":1.0,\"derived_from\":[]}\n---\n\nstable body\n";
+        write_md(tmp.path(), "ns/prov.md", base);
+        let first = import_md_dir(&db, tmp.path()).expect("first import");
+        assert_eq!(first.created, 1);
+
+        // Attach field-level provenance (MEMG-22) without altering timestamps
+        // or MD-derived fields, so idempotency depends strictly on
+        // `same_projection` ignoring `property_sources` when empty in MD.
+        let mut stored = db.get("ns", "prov").expect("get").expect("exists");
+        stored.track_property_source("payload", "source-a");
+        let report = db
+            .import_records(vec![stored], false)
+            .expect("attach property_sources");
+        assert_eq!(report.errors, 0);
+        let check_ps = db.get("ns", "prov").expect("get ps").expect("exists");
+        assert_eq!(check_ps.property_source("payload"), Some("source-a"));
+
+        // Re-importing the exact same MD must be idempotent (unchanged) and
+        // preserve `property_sources`.
+        let redo = import_md_dir(&db, tmp.path()).expect("re-import unchanged");
+        assert_eq!(redo.created, 0);
+        assert_eq!(redo.updated, 0);
+        assert_eq!(redo.unchanged, 1);
+        let after_redo = db.get("ns", "prov").expect("get redo").expect("exists");
+        assert_eq!(after_redo.property_source("payload"), Some("source-a"));
+
+        // Editing the MD frontmatter must update the record while STILL
+        // preserving existing `property_sources`.
+        let edited = base.replace("\"confidence\":1.0", "\"confidence\":0.5");
+        write_md(tmp.path(), "ns/prov.md", &edited);
+        let changed = import_md_dir(&db, tmp.path()).expect("re-import edited");
+        assert_eq!(changed.updated, 1);
+        let after_edit = db.get("ns", "prov").expect("get edit").expect("exists");
+        assert_eq!(after_edit.confidence, 0.5);
+        assert_eq!(after_edit.property_source("payload"), Some("source-a"));
     }
 }
