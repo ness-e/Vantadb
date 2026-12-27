@@ -1424,7 +1424,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().to_path_buf();
         let master = material(0xA5);
-        let crypto = Arc::new(BackendKvCrypto::open(&data_dir, &master, None).unwrap());
+        let crypto = Arc::new(BackendKvCrypto::open(&data_dir, &master).unwrap());
         let inner = Arc::new(CountingBackend {
             inner: crate::backends::in_memory::InMemoryBackend::new(),
             full_scans: AtomicUsize::new(0),

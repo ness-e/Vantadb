@@ -3240,3 +3240,9 @@ el propio SDK ya usa— los arregla a los tres.
 - **Objetivo:** añadir `pub property_sources: BTreeMap<String, String>` a `MemoryRecord` y `MemoryExportLine` (`serde default` + `skip_serializing_if`), persistencia en `__vanta_property_sources` (reservado) con cotas y unión determinista en `merge_record_inner` sin tocar `src/sdk/merge.rs`.
 - **Resultado:** ✅ helpers `track_property_source` / `with_property_source` / `property_source`, `validate_property_sources` (`≤256` entradas, clave `≤256 B`, valor `≤1024 B`, sin vacía ni `\0`), `get_property_sources_field` con `tracing::warn!` en JSON inválido o tipo no-string, unión estrictamente en `MergeDecision::Store` (no-write estricto en `KeepExisting`/`Unchanged`), `SnapshotRecord` V2 postcard congelado documentado, `MEMORY_INTERCHANGE_FORMAT.md` actualizado y 6 snapshots `insta` actualizados. `fmt` 0, `clippy -D warnings` 0, **95/95** integración, **18/18** unitarios, **9/9** `public_api` limpio. Drift pre-existente de `public-api.txt` aislado en `c8b5b720f`. Review P2-01 Adversarial R2 (waiver `B6-A4`): **`APPROVE`**.
 - **Commit:** `c300a7be5` (local, sin push)
+
+### FIND-1182: fix de aridad en `BackendKvCrypto::open` (`kv_crypto.rs:1427`) y re-verificación `vantadb --lib`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1182](../../tasks/complete/FIND-1182.md)
+- **Objetivo:** quitar el tercer argumento sobrante `, None` introducido por `bae8af127` (`FIND-1152`) en el test de `src/backends/kv_crypto.rs:1427`, desbloqueando `cargo check --workspace --tests` y `cargo nextest run --profile audit -p vantadb --lib`.
+- **Resultado:** ✅ `cargo fmt --check` exit 0, `cargo check --workspace --tests` exit 0 (`2m 31s`), `cargo clippy -p vantadb --all-targets -- -D warnings` exit 0 (`1m 33s`), `cargo nextest run --profile audit -p vantadb --lib` **`3224 passed, 3 skipped`** (`103.037s`, run ID `75fe6e5a-c656-4cf4-802e-9d7900c92415`). Cero fallos ocultos en Batches 4–6. Review P2-01 Fast: **`APPROVE`**.
