@@ -358,3 +358,10 @@ tags: [vantadb, avance, docs]
 - **Task file:** [FIND-1119](../../tasks/complete/FIND-1119.md)
 - **Objetivo:** cerrar el desfase residual tras `bf03310d9`, mover los 4 task files cerrados en raíz (`FIND-1119`, `CORE-03`, `FIND-1126`, `MGR-07`) a `complete/`, cerrar `FIND-120` en `closed/`, crear registro retroactivo `docs/dev/tasks/closed/FASE-A.md` (`H-08`), reparar enlaces vivos y bajar default de `scripts/docs/check-doc-examples.mjs:90` a `0`.
 - **Resultado:** ✅ `check-doc-examples.mjs` OK (default `0`), `check-links` `0` broken markdown, `check-docs` `GATING: all clear` (`orphans=0/1360`), `check-harness-contract.mjs` **`17/17 OK`**, `check-closure.ps1 -All` **`CLOSURE OK (whole tree)`**.
+- **Commit:** `ea4d3a86a` (local, sin push)
+
+### MKT-19: creada lista curada `docs/user/AWESOME.md` (`awesome-vantadb`)
+- **Fecha:** 2026-12-27
+- **Task file:** [MKT-19](../../tasks/complete/MKT-19.md)
+- **Objetivo:** crear un índice curado de artefactos verificados (SDKs, runtimes, 7 adapters PyPI, 3 providers Rust, 2 skills, demos, benchmarks y guías), omitiendo twins retirados y reflejando `vanta-proxy` como activo para `v0.10.0` (decisión A4).
+- **Resultado:** ✅ `docs/user/AWESOME.md` (`kind: howto`, 33 enlaces internos verificados), `check-docs` `GATING: all clear` (`orphans=0/1365`), `check-links` `0` broken markdown, `gen-index --check` exit 0. Review P2-01 Fast: **`APPROVE`**.

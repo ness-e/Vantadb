@@ -12,7 +12,7 @@ description: "Canonical index of the VantaDB documentation corpus."
      Grouped by kind, then by status, then by title.
      Source of truth: the frontmatter of the files listed below. -->
 
-1427 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
+1429 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
 
 ## Top level (3)
 
@@ -89,7 +89,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | ------------------------------- | ----- | -------------- |
 | [business](./business/index.md) | index | Section index. |
 
-## Internal / contributor (1285)
+## Internal / contributor (1286)
 
 ### Architecture decision records — 73
 
@@ -575,7 +575,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [`release-wheels.yml` — RELEASE: Wheels — Build & Publish](./dev/workflow/release-wheels-60.md)             | runbook | Construye, prueba y publica los wheels Python (vantadb-py) para Linux, macOS y Windows. Incluye smoke tests de importación y funcionales, y verificación de build provenance                                                                                            |
 | [Fuzzing Guide for VantaDB](./dev/operations/FUZZING.md)                                                    | runbook | VantaDB uses a dual fuzzing approach to maximize coverage and compatibility _(archived)_                                                                                                                                                                                |
 
-### Task files — 841
+### Task files — 842
 
 | Document                                                                                                                                                                | Kind | Summary                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1333,6 +1333,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [MGR-20: Plan de adopción (3–5 design partners, modo seguro B6-A4)](./dev/tasks/complete/MGR-20.md)                                                                     | task | Redacta docs/dev/research/mgr-20-adoption-plan.md enlazando el manual estratégico vigente (§C11, M6, L20, Anexo V) sin duplicarlo ni inventar usuarios beta. Incluye Cierre MGR y tabla explícita de evidencia owner-required. _(completed)_                                                                                                                                                                                  |
 | [MGR-23: PI-2 memoria de proyecto (ADRs, convenciones, skills) — Cierre MGR](./dev/tasks/complete/MGR-23.md)                                                            | task | Cierre MGR de MGR-23 (PI-2): re-mide las piezas de §2 contra HEAD (el recall de ADRs/convenciones existe; adr_propose/adr_approve y el store de convenciones no), corrige las cifras stale de la fila y deja preguntas al owner, sin reabrir §8 (MGR-24) ni duplicar §9 (cierre del track) _(completed)_                                                                                                                      |
 | [MGR-24: PI-3 trazabilidad bug-fix + minería de patrones (cierre)](./dev/tasks/complete/MGR-24.md)                                                                      | task | vantadb-mcp/src/skills.rs (tools bugfix), estado de testedby (FIND-1077). _(completed)_                                                                                                                                                                                                                                                                                                                                       |
+| [MKT-19: Crear docs/user/AWESOME.md (lista curada awesome-vantadb)](./dev/tasks/complete/MKT-19.md)                                                                     | task | Creado docs/user/AWESOME.md listando exclusivamente SDKs, runtimes, 7 adapters PyPI, 3 providers Rust, 2 skills, demos, benchmarks y guías verificadas en el repositorio. _(completed)_                                                                                                                                                                                                                                       |
 | [MKT-21 (ex MKT-18i) — Compose multi-servicio Ollama + VantaDB (+ AnythingLLM verificado)](./dev/tasks/closed/MKT-21.md)                                                | task | Plan: docs/dev/plans/2026-09-03-quality-gtm-wave.md · Wave1 · Ruta: vanta-worker · Estado: ⏳ IN PROGRESS (claim server bloqueado por tareas ajenas ERR-TS-01/GOV-TK9 — se ejecuta por asignación explícita, handoff al orquestador) _(completed)_                                                                                                                                                                             |
 | [MOD-11 — Nits agrupados MCP server (mcp.md H4-H8 de P32)](./dev/tasks/closed/MOD-11.md)                                                                                | task | Archivos leídos completos _(completed)_                                                                                                                                                                                                                                                                                                                                                                                       |
 | [MOD-16 — Suite pytest default rota (66 failed: RSS acumulado sin teardown)](./dev/tasks/closed/MOD-16.md)                                                              | task | pytest -q en vantadb-python/tests/ exit 0 (suite default completa verde), con _(completed)_                                                                                                                                                                                                                                                                                                                                   |
@@ -1436,7 +1437,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | ------------------------- | ----- | -------------- |
 | [specs](./specs/index.md) | index | Section index. |
 
-## End-user documentation (62)
+## End-user documentation (63)
 
 ### Concepts & architecture — 2
 
@@ -1445,11 +1446,12 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [VantaDB Architecture & Cognitive Memory Engine](./user/concepts/architecture.md) | concept | Architectural overview of VantaDB as the local-first cognitive memory engine for AI agents                                                                                                           |
 | [What VantaDB is — and what it is not](./user/concepts/what-is-vantadb.md)        | concept | The product in one page: an embedded memory and retrieval engine that runs inside your process, plus the closed list of things it deliberately is not, each with the document that owns the boundary |
 
-### Guides — 22
+### Guides — 23
 
 | Document                                                                                                                        | Kind  | Summary                                                                                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [AI Agent Memory — Durable Memory for Local Agents](./user/blog/campaign-ai-agent-memory.md)                                    | howto | Why agent memory should be a durable embedded database, not a re-ingest of full context on every turn.                                                                                                                                |
+| [Awesome VantaDB](./user/AWESOME.md)                                                                                            | howto | Curated index of verified VantaDB SDKs, framework adapters, Rust providers, MCP server, agent skills, demos, benchmarks, and migration guides                                                                                         |
 | [Choose a runtime](./user/WHICH_RUNTIME.md)                                                                                     | howto | Rust embedded, Python, Node native, TypeScript/WASM, raw WASM, MCP, HTTP or CLI — the criterion for each surface, what it can and cannot do, and the link to its reference                                                            |
 | [Frequently Asked Questions](./user/FAQ.md)                                                                                     | howto | VantaDB is an embedded persistent memory engine for local-first AI applications. It combines vector similarity search (HNSW), full-text lexical search (BM25), hybrid search fusion, and structured metadata filtering in a single... |
 | [Getting Started with VantaDB](./user/guide/getting-started.md)                                                                 | howto | Quick start guide for embedding VantaDB as the local-first cognitive memory engine for AI agents                                                                                                                                      |

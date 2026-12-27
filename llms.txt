@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-586 documentation pages; it deliberately omits the 841 task files,
+587 documentation pages; it deliberately omits the 842 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -172,6 +172,7 @@ is in docs/index.md in the repository.
 ## Guides
 
 - [AI Agent Memory — Durable Memory for Local Agents](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/blog/campaign-ai-agent-memory.md): Why agent memory should be a durable embedded database, not a re-ingest of full context on every turn.
+- [Awesome VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/AWESOME.md): Curated index of verified VantaDB SDKs, framework adapters, Rust providers, MCP server, agent skills, demos, benchmarks, and migration guides
 - [Búsqueda híbrida (vector + BM25 + RRF)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/wiki/user/hybrid-search.md): Cómo funciona la búsqueda híbrida: entradas, fusión RRF, score vs distance, filtros y parámetros verificados.
 - [Choose a runtime](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/WHICH_RUNTIME.md): Rust embedded, Python, Node native, TypeScript/WASM, raw WASM, MCP, HTTP or CLI — the criterion for each surface, what it can and cannot do, and the link to its reference
 - [Frequently Asked Questions](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/FAQ.md): VantaDB is an embedded persistent memory engine for local-first AI applications. It combines vector similarity search (HNSW), full-text lexical search (BM25), hybrid search fusion, and structured metadata filtering in a single...
