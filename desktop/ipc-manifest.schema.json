@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vantadb.dev/schema/ipc-manifest.schema.json",
+  "title": "Vanta Studio IPC manifest",
+  "description": "Single source of truth for every Tauri IPC command in desktop/src-tauri/src/lib.rs. Validated by desktop/scripts/gen-ipc.mjs with a hand-rolled validator mirroring this schema.",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "required": ["name", "family", "args", "returns", "risk", "destructive", "expensive", "transports", "notes"],
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "type": "string",
+        "minLength": 1,
+        "description": "IPC command name as registered in the Tauri invoke_handler."
+      },
+      "family": {
+        "type": "string",
+        "enum": ["Data", "Connection", "Metrics", "Audit", "Memory", "Embed", "Secrets", "Crash", "Jobs", "Snapshots"]
+      },
+      "args": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name", "type", "optional"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "type": {
+              "type": "string",
+              "enum": ["string", "number", "boolean", "object", "array", "null"]
+            },
+            "optional": { "type": "boolean" }
+          }
+        }
+      },
+      "returns": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Short TS-ish return type of the command."
+      },
+      "risk": {
+        "type": "string",
+        "enum": ["read", "write"]
+      },
+      "destructive": {
+        "type": "boolean",
+        "description": "True only for irreversible deletes/wipes."
+      },
+      "expensive": {
+        "type": "boolean",
+        "description": "True for file/export/batch/ML-inference work."
+      },
+      "transports": {
+        "type": "object",
+        "required": ["tauri", "http", "wasm"],
+        "additionalProperties": false,
+        "properties": {
+          "tauri": { "type": "boolean" },
+          "http": { "type": "boolean" },
+          "wasm": { "type": "boolean" }
+        }
+      },
+      "notes": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Why this risk/classification."
+      }
+    }
+  }
+}

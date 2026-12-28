@@ -13,7 +13,9 @@ engine, VantaDB enforces a split Continuous Integration architecture.
 
 ## CI Workflow Inventory
 
-VantaDB has **18 active workflow files** in `.github/workflows/`. Each workflow is documented below. See `docs/dev/workflow/README.md` (inventory) and `docs/dev/workflow/TRIGGERS.md` (trigger matrix - source of truth is each file's `on:` block; matrix covers active files).
+VantaDB has **17 active workflow files** in `.github/workflows/`. Each workflow is documented below. See `docs/dev/workflow/README.md` (inventory) and `docs/dev/workflow/TRIGGERS.md` (trigger matrix - source of truth is each file's `on:` block; matrix covers active files).
+
+> Count corrected 2026-10-29: `release-sbom.yml` was deleted in `ed0b3fff0` without updating this number, which left the inventory gate in `docs-gates.yml` (`test "$actual" = "$expected"`) failing on every run since. `platform-ops.yml` gained five desktop jobs in the same change and stayed a single file, so the count is unaffected by the unfreeze.
 
 ### Local Verification Scripts — Rutas Canónicas
 
@@ -496,9 +498,29 @@ well.
 Lints Markdown files in `docs/**` with `markdownlint-cli2`. Triggered on push/PR to `main`+`develop`
 touching `docs/**` (plus router/scripts paths).
 
-### 5. Security Scan (`sec-codeql.yml`)
+### 5. Platform Ops (`platform-ops.yml`) — desktop + CodeQL
 
-CodeQL analysis for Rust. Runs on push/PR to `main` and weekly. Triggers via `workflow_dispatch`.
+Two responsibilities in one file (consolidated from the former `desktop.yml` and
+`sec-codeql.yml`):
+
+**Desktop (Vanta Studio, `desktop/`).** Restored 2026-10-29 when the app was
+unfrozen back to the repo root (it lived frozen under `feature-freez/desktop`
+from 2026-10-16 to 2026-10-29 with no jobs at all). Five jobs:
+
+| Job | Runner | What it proves |
+|---|---|---|
+| `desktop-frontend` | ubuntu | `npx tsc --noEmit`, `npm test` (vitest), `npm run build`. Gates the other desktop jobs, so a type error fails in ~2 min instead of after a 45 min bundle. |
+| `windows` | windows-latest | builds `vanta-cli` + `vantadb-server` sidecars (mimalloc), `cargo test` in the detached `desktop/src-tauri` workspace, Tauri NSIS+MSI bundle. |
+| `macos` | macos-latest | same with jemalloc, unsigned `app`+`dmg` (no Apple certificate in CI — no signing, no notarization). |
+| `linux` | ubuntu-22.04 | same with jemalloc, AppImage+deb. |
+| `desktop-e2e` | ubuntu | Playwright against the real web build served by the real `vanta-cli server` (`desktop/e2e/serve.mjs`) — no Tauri, no mocks. Traces uploaded on failure. |
+
+The frontend unit suite and the Playwright suite had **never run in CI** before
+the unfreeze; they were local-only (`npm test`, `npm run test:e2e`).
+
+**CodeQL.** Rust, Python and JavaScript/TypeScript at `build-mode: none`. Runs on
+push/PR (paths `src/**`, `vantadb-server/**`, `vantadb-python/**`, `vantadb-ts/**`,
+`vantadb-mcp/**`, `vanta-memory/**`, `desktop/**`, lockfiles) and weekly.
 
 ### 6. Fuzzing (`fuzz.yml`)
 

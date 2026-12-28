@@ -1,31 +1,34 @@
-name: 'OPS: Platform - CodeQL'
+name: 'OPS: Platform - desktop, CodeQL'
 
-# CodeQL static analysis for Rust, Python, and JavaScript/TypeScript.
+# CI-08 Step 4 (SRV-10.md tabla migracion): consolida 4 workflows (8 jobs 1:1).
+# Origenes: desktop.yml, sec-codeql.yml, opencode.yml, ocr-nightly.yml.
+#
+# UNFREEZE 2026-10-29 (decision owner, rama develop-desktop): la app vuelve a
+# `desktop/` en la raiz y sus jobs de build/test vuelven a este workflow. Los
+# jobs restaurados son los de desktop.yml (1:1 con el SHA de acciones pineado
+# del repo), MAS dos jobs que el origen nunca tuvo y que son deuda real:
+#   - `desktop-frontend`: `npm test` (vitest) + `npm run build` nunca corrieron
+#     en CI — 40+ archivos de test unitario del frontend sin gate.
+#   - `desktop-e2e`: `npm run test:e2e` (Playwright contra el web build servido
+#     por el `vanta-cli server` real) nunca corrio en CI.
+# Triggers = push/PR[main, develop, develop-desktop] paths desktop/src/server +
+#    schedule (CodeQL dom 00:00) + dispatch.
+
 on:
   push:
-    branches: [main, develop]
-    paths:
+    branches: [main, develop, develop-desktop]
+    paths: &ops-paths
+      - 'desktop/**'
       - 'src/**'
       - 'vantadb-server/**'
-      - 'vantadb-python/**'
-      - 'vantadb-ts/**'
-      - 'vantadb-mcp/**'
       - 'vanta-memory/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/platform-ops.yml'
+      - '.github/actions/rust-setup/**'
   pull_request:
-    branches: [main, develop]
-    paths:
-      - 'src/**'
-      - 'vantadb-server/**'
-      - 'vantadb-python/**'
-      - 'vantadb-ts/**'
-      - 'vantadb-mcp/**'
-      - 'vanta-memory/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/platform-ops.yml'
+    branches: [main, develop, develop-desktop]
+    paths: *ops-paths
   schedule:
     - cron: '0 0 * * 0'
   workflow_dispatch:
@@ -38,6 +41,337 @@ permissions:
   contents: read
 
 jobs:
+  # ─────────────────────────────────────────────────────────────────────
+  # Desktop — fast gate. Runs before the three bundle jobs: a broken unit
+  # test or a TS error must fail in ~2 min, not after a 45 min Tauri build.
+  # ─────────────────────────────────────────────────────────────────────
+  desktop-frontend:
+    if: github.event_name != 'schedule'
+    name: Desktop — Frontend (lint-free build + unit tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Typecheck (tsc --noEmit)
+        working-directory: desktop
+        run: npm run typecheck
+
+      - name: Unit tests (node:test + vitest)
+        working-directory: desktop
+        run: npm test
+
+      - name: Production build
+        working-directory: desktop
+        run: npm run build
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Desktop — IPC surface gate. The manifest (desktop/ipc-manifest.json) is
+  # the single source of truth for every Tauri command: gen-ipc validates it,
+  # cross-checks it both ways against the invoke_handler, and --check fails
+  # on any drift in the generated files. Standalone: needs nothing, nothing
+  # needs it.
+  # ─────────────────────────────────────────────────────────────────────
+  desktop-ipc:
+    if: github.event_name != 'schedule'
+    name: Desktop — IPC manifest gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: IPC manifest codegen check
+        working-directory: desktop
+        run: npm run gen:ipc -- --check
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Desktop — bundle builds. Per-OS because Tauri links the platform
+  # webview; the sidecars are the same binaries release-binaries ships.
+  # ─────────────────────────────────────────────────────────────────────
+  windows:
+    if: github.event_name != 'schedule'
+    needs: desktop-frontend
+    name: Build & Test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Rust toolchain + rust-cache + sccache. `workspaces` covers the
+      # detached desktop workspace so its target/ is cached too.
+      - uses: ./.github/actions/rust-setup
+        with:
+          workspaces: |
+            . -> target
+            desktop/src-tauri -> desktop/src-tauri/target
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      # Sidecars for the installer bundle AND for the src-tauri sidecar tests.
+      # mimalloc on Windows (tikv-jemallocator does not build there).
+      # BOTH binaries are required: tauri.conf.json resources embeds
+      # binaries/vanta-cli.exe, while the spawn tests exercise
+      # vantadb-server.exe via VANTADB_SERVER_BIN.
+      - name: Build sidecars (vanta-cli + vantadb-server)
+        shell: pwsh
+        run: |
+          cargo build --release --package vantadb-server --features custom-allocator
+          cargo build --release --features "server,custom-allocator" --package vantadb --bin vanta-cli
+          New-Item -ItemType Directory -Force -Path desktop/src-tauri/binaries | Out-Null
+          Copy-Item target/release/vantadb-server.exe desktop/src-tauri/binaries/vantadb-server.exe
+          Copy-Item target/release/vanta-cli.exe desktop/src-tauri/binaries/vanta-cli.exe
+          "VANTADB_SERVER_BIN=$PWD/desktop/src-tauri/binaries/vantadb-server.exe" >> $env:GITHUB_ENV
+          # Canonical override (priority 1 in locate_binary): the MCP sidecar
+          # tests spawn `<bin> server --mcp`, which only vanta-cli accepts.
+          "VANTADB_CLI_BIN=$PWD/desktop/src-tauri/binaries/vanta-cli.exe" >> $env:GITHUB_ENV
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # Detached workspace (own lockfile/target): must be tested in-place.
+      - name: Run src-tauri tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      # Frontend build runs inside tauri build via beforeBuildCommand
+      # (tauri.conf.json: "npm run build") — no separate step needed.
+      - name: Build Tauri bundles (NSIS + MSI)
+        id: tauri
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          args: --target x86_64-pc-windows-msvc
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vantadb-desktop-windows-installers
+          # Recursive glob: `tauri bundle` emits to target/release/bundle while
+          # tauri-action looks under target/<triple>/release/bundle.
+          path: |
+            desktop/src-tauri/target/**/bundle/msi/*.msi
+            desktop/src-tauri/target/**/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  macos:
+    if: github.event_name != 'schedule'
+    needs: desktop-frontend
+    name: Build & Test (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          workspaces: |
+            . -> target
+            desktop/src-tauri -> desktop/src-tauri/target
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      # jemalloc on macOS. Extension-less names match child_process.rs
+      # CANONICAL_EXE/LEGACY_EXE on Unix and the tauri.conf.json resource globs.
+      - name: Build sidecars (vanta-cli + vantadb-server)
+        shell: bash
+        run: |
+          cargo build --release --package vantadb-server --features jemalloc
+          cargo build --release --features "server,jemalloc" --package vantadb --bin vanta-cli
+          mkdir -p desktop/src-tauri/binaries
+          cp target/release/vantadb-server desktop/src-tauri/binaries/vantadb-server
+          cp target/release/vanta-cli desktop/src-tauri/binaries/vanta-cli
+          echo "VANTADB_SERVER_BIN=$PWD/desktop/src-tauri/binaries/vantadb-server" >> "$GITHUB_ENV"
+          echo "VANTADB_CLI_BIN=$PWD/desktop/src-tauri/binaries/vanta-cli" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Run src-tauri tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      # Build-only, unsigned (no Apple certificate in CI -> no signing, no
+      # notarization). Default arch only (arm64 on macos-latest).
+      - name: Build Tauri bundles (app + DMG)
+        id: tauri
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vantadb-desktop-macos-bundles
+          path: |
+            desktop/src-tauri/target/**/bundle/dmg/*.dmg
+            desktop/src-tauri/target/**/bundle/macos/*.app
+          if-no-files-found: error
+
+  linux:
+    if: github.event_name != 'schedule'
+    needs: desktop-frontend
+    name: Build & Test (Linux)
+    runs-on: ubuntu-22.04
+    # 45 min: measured wall time on passing runs is 11-24 min (warm caches);
+    # a cold build was killed at 30m05s (run 37500084174). Matches the macOS
+    # budget (measured + headroom, FIND-135).
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          free-disk: 'true'
+          workspaces: |
+            . -> target
+            desktop/src-tauri -> desktop/src-tauri/target
+
+      # System deps for Tauri WebKit bundling (source: tauri-action README).
+      - name: Install Tauri system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      # jemalloc on Linux. Extension-less names match child_process.rs
+      # CANONICAL_EXE/LEGACY_EXE on Unix and the tauri.conf.json resource globs.
+      - name: Build sidecars (vanta-cli + vantadb-server)
+        shell: bash
+        run: |
+          cargo build --release --package vantadb-server --features jemalloc
+          cargo build --release --features "server,jemalloc" --package vantadb --bin vanta-cli
+          mkdir -p desktop/src-tauri/binaries
+          cp target/release/vantadb-server desktop/src-tauri/binaries/vantadb-server
+          cp target/release/vanta-cli desktop/src-tauri/binaries/vanta-cli
+          echo "VANTADB_SERVER_BIN=$PWD/desktop/src-tauri/binaries/vantadb-server" >> "$GITHUB_ENV"
+          echo "VANTADB_CLI_BIN=$PWD/desktop/src-tauri/binaries/vanta-cli" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Run src-tauri tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Build Tauri bundles (AppImage + deb)
+        id: tauri
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vantadb-desktop-linux-bundles
+          path: |
+            desktop/src-tauri/target/**/bundle/appimage/*.AppImage
+            desktop/src-tauri/target/**/bundle/deb/*.deb
+          if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Desktop — end-to-end. Playwright drives the real web build served by
+  # the real `vanta-cli server` (e2e/serve.mjs): no Tauri, no mocks. This is
+  # the only job that exercises the critical flow end to end.
+  # ─────────────────────────────────────────────────────────────────────
+  desktop-e2e:
+    if: github.event_name != 'schedule'
+    needs: desktop-frontend
+    name: Desktop — E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          install-system-deps: 'false'
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      # serve.mjs resolves VANTA_CLI_BIN, then target/debug|release, then PATH.
+      - name: Build vanta-cli (server feature)
+        run: cargo build --features "server" --package vantadb --bin vanta-cli
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: desktop
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E suite
+        working-directory: desktop
+        env:
+          CI: 'true'
+          VANTA_CLI_BIN: ${{ github.workspace }}/target/debug/vanta-cli
+        run: npm run test:e2e
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vantadb-desktop-playwright-traces
+          path: desktop/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ─────────────────────────────────────────────────────────────────────
+  # CodeQL static analysis.
+  # ─────────────────────────────────────────────────────────────────────
   analyze:
     # Escanea en push/PR (build-mode:none, barato) y en schedule semanal.
     name: Analyze

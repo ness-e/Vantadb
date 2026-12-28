@@ -12,7 +12,7 @@ description: "Canonical index of the VantaDB documentation corpus."
      Grouped by kind, then by status, then by title.
      Source of truth: the frontmatter of the files listed below. -->
 
-166 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
+179 documents. This page is generated from frontmatter, so it cannot fall behind the tree. If a document is missing here, its `kind` or `description` is missing.
 
 ## Top level (2)
 
@@ -66,7 +66,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [Write receipts (VER-10) — attestation of writes](./api/WRITE_RECEIPTS.md)                    | reference | Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan                            |
 | [vanta-proxy Reference (Endpoints, Opt-in Features, Config)](./api/PROXY.md)                  | reference | vanta-proxy is a transparent LLM wire proxy: by default it forwards bytes                                                                                                                                                                                  |
 
-## Internal / contributor (85)
+## Internal / contributor (97)
 
 ### Architecture decision records — 61
 
@@ -134,7 +134,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [ADR-0014: PITR — experimental standalone API, engine integration deferred](./dev/architecture/adr/ADR-0014-pitr.md)                                                                      | adr  | The pitr feature is declared in Cargo.toml (pitr = \[\]) and gates _(superseded)_                                                                                                                                                                                                                                             |
 | [ADR-0015: Coverage policy gate — root crate vs workspace and bindings](./dev/architecture/adr/ADR-0015-coverage-policy.md)                                                               | adr  | Superseded by ADR-0018, which resolves the _(superseded)_                                                                                                                                                                                                                                                                     |
 
-### Concepts & architecture — 17
+### Concepts & architecture — 19
 
 | Document                                                                                                                    | Kind    | Summary                                                                                                                                                                                                                                                               |
 | --------------------------------------------------------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -149,6 +149,8 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [Physical Storage Format Versioning Strategy](./dev/architecture/STORAGE_VERSIONING.md)                                     | concept | Status: Implemented (WEB-04) _(implemented)_                                                                                                                                                                                                                          |
 | [Search Quality v2 Scoping](./dev/architecture/SEARCH_QUALITY_V2_SCOPING.md)                                                | concept | Define the public API surface for snippet generation + highlighting in v0.6,                                                                                                                                                                                          |
 | [Storage Tiers](./dev/architecture/STORAGE-TIERS.md)                                                                        | concept | Vector segments in VantaDB are stored as level-mapped VantaFile (mmap) blocks,                                                                                                                                                                                        |
+| [Vanta Studio — Design System](./dev/desktop/architecture/DESIGN-SYSTEM.md)                                                 | concept | Token, typography, density, motion, component and accessibility contract for the Vanta Studio redesign, with measured contrast ratios for both themes                                                                                                                 |
+| [Vanta Studio — IPC Surface](./dev/desktop/architecture/IPC-SURFACE.md)                                                     | concept | Family-grouped inventory of every Tauri IPC command, its risk flags and its supported transports                                                                                                                                                                      |
 | [VantaDB Internal Architecture](./dev/architecture/ARCHITECTURE.md)                                                         | concept | This document reflects the current repo truth for v0.8.0 (verified 2026-10-15: WAL layout, record variants incl. WAL v2 transactions, HTTP ownership). It describes the embedded core, the durability path, the current retrieval model, and the limits that still... |
 | [VantaDB Module Boundaries](./dev/architecture/BOUNDARIES.md)                                                               | concept | Every top-level module in src/ has exactly one owner. The owner approves                                                                                                                                                                                              |
 | [WASM Storage Review](./dev/architecture/WASM_STORAGE_REVIEW.md)                                                            | concept | Review of all storage backends used when VantaDB runs in a browser WASM environment                                                                                                                                                                                   |
@@ -156,18 +158,38 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [Experimental Governance — Proposed Design (NOT Implemented)](./dev/architecture/EXPERIMENTAL_GOVERNANCE_DESIGN.md)         | concept | The only existing code related to this document is src/gds.rs _(draft)_                                                                                                                                                                                               |
 | [LISP Experimental Analysis — Features to Recover](./dev/architecture/LISP_ANALYSIS.md)                                     | concept | The experimental LISP DSL had fundamental architectural problems _(draft)_                                                                                                                                                                                            |
 
-### Index — 2
+### Index — 4
 
 | Document                                                          | Kind  | Summary                                                                                                                                                                                                                                 |
 | ----------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Architecture Decision Records](./dev/architecture/adr/README.md) | index | Every decision VantaDB has made, with status and supersession links.                                                                                                                                                                    |
+| [Desktop Competitive Research](./dev/desktop/research/README.md)  | index | Three independent research reports on the desktop UX of vector databases, graph/data clients and local-AI apps, plus the 2026 desktop engineering standards they converge on                                                            |
 | [GraphRAG README](./dev/graphrag/README.md)                       | index | VantaDB was designed from day one as a unified vector-graph database. Unlike projects that bolt a graph abstraction on top of a vector store, VantaDB's core primitives — nodes with typed relational fields, labeled weighted edges... |
+| [Vanta Studio — Desktop Engineering](./dev/desktop/README.md)     | index | Index of the desktop app's engineering docs — audit, redesign, design system, roadmap and competitive research                                                                                                                          |
 
-### Research — 1
+### Plans — 4
 
-| Document                                                     | Kind     | Summary                                                                                                                                                   |
-| ------------------------------------------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [WASM Crash and Durability Model](./dev/wasm/CRASH_MODEL.md) | research | Differential persistence changes when work happens, not the durability model. These gaps are tracked in WASMSTANDALONE.md (\\"Known limits (verified)\\") |
+| Document                                                                             | Kind | Summary                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Evolucion Linocut Profesional](./dev/desktop/plans/2026-10-30-evolucion-linocut.md) | plan | Evolucion A del rediseño desktop — tokens shadow-overlay y paneles planos sin romper e2e                                                                                         |
+| [Vanta Studio — Execution Plan](./dev/desktop/plans/EXECUTION-PLAN.md)               | plan | Atomic, verifiable execution plan for the Vanta Studio unfreeze, audit fixes and redesign — every task names its files and its green gate                                        |
+| [Vanta Studio — Redesign](./dev/desktop/plans/REDESIGN.md)                           | plan | Target architecture, information architecture, feature parity and settings surface for the Vanta Studio desktop app, derived from the 2026-10 audit and the competitive research |
+| [Vanta Studio — Roadmap](./dev/desktop/plans/ROADMAP.md)                             | plan | Phased execution plan for the Vanta Studio redesign, with per-phase exit criteria and task IDs, ordered so each phase is shippable on its own                                    |
+
+### Reports — 1
+
+| Document                                                                           | Kind   | Summary                                                                                                                                                            |
+| ---------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Vanta Studio — Code & Architecture Audit](./dev/desktop/reports/AUDIT-2026-10.md) | report | Evidence-based audit of desktop/ (24k LOC React + 6.7k LOC Rust shell) against VantaDB's own engine surface, with severity-graded findings and file-level evidence |
+
+### Research — 4
+
+| Document                                                                                                                               | Kind     | Summary                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Graph and Database GUI UX — Competitive Teardown](./dev/desktop/research/02-graph-and-db-gui-ux.md)                                   | research | Teardown of 20 graph-database and general database clients (Neo4j Browser/Bloom/Aura, Memgraph Lab, FalkorDB, ArangoDB, Surrealist, Kuzu, Ratel, TigerGraph, Cosmos, DBeaver, DataGrip, Compass, Studio 3T, pgAdmin, Beekeeper): connection management, query consoles, graph visualisation, result-set handling, and the failures to avoid |
+| [Local AI Desktop Apps — IA, UX and Desktop Engineering Standards (2026)](./dev/desktop/research/03-local-ai-and-desktop-standards.md) | research | Teardown of 20+ local-first AI/RAG/memory desktop apps (IA, ingestion UX, retrieval explainability, memory management, local server exposure) plus desktop engineering standards for Tauri v2: windows, updates, signing, performance budgets, a11y, theming, motion, keyboard.                                                             |
+| [Vector Database Desktop UX — Competitive Teardown](./dev/desktop/research/01-vector-db-desktop-ux.md)                                 | research | Teardown of 13 vector-database GUIs (Attu, Qdrant, Weaviate, Chroma, Pinecone, LanceDB, Vespa, Atlas, Kibana, Redis Insight, Typesense, Supabase) plus the OSS vector-explorer ecosystem: navigation models, collection and record browsing, search playgrounds, bulk import, monitoring, and the gaps worth exploiting                     |
+| [WASM Crash and Durability Model](./dev/wasm/CRASH_MODEL.md)                                                                           | research | Differential persistence changes when work happens, not the durability model. These gaps are tracked in WASMSTANDALONE.md (\\"Known limits (verified)\\")                                                                                                                                                                                   |
 
 ### Runbooks — 4
 
@@ -193,7 +215,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | ------------------------- | ----- | -------------- |
 | [specs](./specs/index.md) | index | Section index. |
 
-## End-user documentation (45)
+## End-user documentation (46)
 
 ### Guides — 7
 
@@ -207,12 +229,13 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [VantaDB vs Alternatives — Honest Comparison & Practical Limits](./user/COMPARISON.md)    | howto | This page answers \\"why not X?\\" (sqlite-vec, LanceDB, Qdrant, Chroma) with three rules                                                                                                                                             |
 | [VantaDB — Troubleshooting Común (Windows)](./user/troubleshooting.md)                    | howto | Síntoma: error: linking with link.exe failed: exit code: 0xc0000409                                                                                                                                                                   |
 
-### Index — 2
+### Index — 3
 
-| Document                                       | Kind  | Summary                                                                 |
-| ---------------------------------------------- | ----- | ----------------------------------------------------------------------- |
-| [End-user documentation](./user/index.md)      | index | Section index.                                                          |
-| [VantaDB Tutorials](./user/tutorials/index.md) | index | Step-by-step guides for using VantaDB, ordered by increasing complexity |
+| Document                                               | Kind  | Summary                                                                                                                                      |
+| ------------------------------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [End-user documentation](./user/index.md)              | index | Section index.                                                                                                                               |
+| [Vanta Studio (desktop app)](./user/desktop/README.md) | index | What the Vanta Studio desktop app is, how to run it today, and where the installation, surface-by-surface and troubleshooting guidance lives |
+| [VantaDB Tutorials](./user/tutorials/index.md)         | index | Step-by-step guides for using VantaDB, ordered by increasing complexity                                                                      |
 
 ### Runbooks — 25
 
@@ -221,7 +244,7 @@ description: "Canonical index of the VantaDB documentation corpus."
 | [Backup & Restore Guide](./user/operations/BACKUP_RESTORE.md)                                          | runbook | How to back up your embedded VantaDB data and restore it. This is the                                                                                                                                                                         |
 | [Durability Guarantees](./user/operations/DURABILITY_GUARANTEES.md)                                    | runbook | VantaDB is an embedded database, not a client-server DBMS. Durability is                                                                                                                                                                      |
 | [Error Observability — VantaDB](./user/operations/OBSERVABILITY.md)                                    | runbook | Every vantadb::Error (the Rust core error enum; surfaced to Python as an                                                                                                                                                                      |
-| [Experimental Features and Product Boundary](./user/operations/EXPERIMENTAL_FEATURES.md)               | runbook | This document classifies the current v0.7.0 repository surface. It is the operational reference for                                                                                                                                           |
+| [Experimental Features and Product Boundary](./user/operations/EXPERIMENTAL_FEATURES.md)               | runbook | This document classifies the current v0.9.0 repository surface. It is the operational reference for                                                                                                                                           |
 | [Garbage Collection & TTL Guide](./user/operations/GC_TTL.md)                                          | runbook | VantaDB uses a TTL-based garbage collector implemented in src/gc.rs. The GcWorker tracks node expiration timestamps via a BTreeMap<u64, Vec<u64>> that maps expiration timestamps (seconds since UNIX epoch) to lists of node IDs             |
 | [Grafana Dashboard Setup](./user/operations/GRAFANA_SETUP.md)                                          | runbook | VantaDB exposes Prometheus metrics at /metrics on the HTTP port (default 8080)                                                                                                                                                                |
 | [MCP Registry — server.json & ecosystem listings](./user/operations/MCP_REGISTRY.md)                   | runbook | This document covers VantaDB's presence in the Model Context Protocol (MCP)                                                                                                                                                                   |

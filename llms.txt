@@ -6,7 +6,7 @@
 
 Every link below points to the raw Markdown source, not a rendered page. Read the
 page you need; do not read this file end to end. This index covers the
-166 documentation pages; it deliberately omits the 0 task files,
+179 documentation pages; it deliberately omits the 0 task files,
 which are work items rather than documentation. The full inventory of every file
 is in docs/index.md in the repository.
 
@@ -97,6 +97,8 @@ is in docs/index.md in the repository.
 - [Search Quality v2 Scoping](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/SEARCH_QUALITY_V2_SCOPING.md): Define the public API surface for snippet generation + highlighting in v0.6,
 - [Spec: MVP — VantaDB como memoria automática en agentes de código](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/specs/SPEC.md): Contrato del MVP: memoria automática en agentes de código con un comando y cero configuración
 - [Storage Tiers](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/STORAGE-TIERS.md): Vector segments in VantaDB are stored as level-mapped VantaFile (mmap) blocks,
+- [Vanta Studio — Design System](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/architecture/DESIGN-SYSTEM.md): Token, typography, density, motion, component and accessibility contract for the Vanta Studio redesign, with measured contrast ratios for both themes
+- [Vanta Studio — IPC Surface](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/architecture/IPC-SURFACE.md): Family-grouped inventory of every Tauri IPC command, its risk flags and its supported transports
 - [VantaDB Internal Architecture](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/ARCHITECTURE.md): This document reflects the current repo truth for v0.8.0 (verified 2026-10-15: WAL layout, record variants incl. WAL v2 transactions, HTTP ownership). It describes the embedded core, the durability path, the current retrieval model, and the limits that still...
 - [VantaDB Module Boundaries](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/BOUNDARIES.md): Every top-level module in src/ has exactly one owner. The owner approves
 - [WASM Storage Review](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/WASM_STORAGE_REVIEW.md): Review of all storage backends used when VantaDB runs in a browser WASM environment
@@ -118,12 +120,22 @@ is in docs/index.md in the repository.
 
 - [API reference](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/index.md): Section index.
 - [Architecture Decision Records](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/architecture/adr/README.md): Every decision VantaDB has made, with status and supersession links.
+- [Desktop Competitive Research](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/research/README.md): Three independent research reports on the desktop UX of vector databases, graph/data clients and local-AI apps, plus the 2026 desktop engineering standards they converge on
 - [End-user documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/index.md): Section index.
 - [GraphRAG README](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/graphrag/README.md): VantaDB was designed from day one as a unified vector-graph database. Unlike projects that bolt a graph abstraction on top of a vector store, VantaDB's core primitives — nodes with typed relational fields, labeled weighted edges...
+- [Vanta Studio (desktop app)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/desktop/README.md): What the Vanta Studio desktop app is, how to run it today, and where the installation, surface-by-surface and troubleshooting guidance lives
+- [Vanta Studio — Desktop Engineering](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/README.md): Index of the desktop app's engineering docs — audit, redesign, design system, roadmap and competitive research
 - [VantaDB Documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/README.md): Welcome to the VantaDB documentation vault
 - [VantaDB Documentation](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/index.md): Canonical index of the VantaDB documentation corpus.
 - [VantaDB Tutorials](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/tutorials/index.md): Step-by-step guides for using VantaDB, ordered by increasing complexity
 - [specs](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/specs/index.md): Section index.
+
+## Plans
+
+- [Evolucion Linocut Profesional](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/plans/2026-10-30-evolucion-linocut.md): Evolucion A del rediseño desktop — tokens shadow-overlay y paneles planos sin romper e2e
+- [Vanta Studio — Execution Plan](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/plans/EXECUTION-PLAN.md): Atomic, verifiable execution plan for the Vanta Studio unfreeze, audit fixes and redesign — every task names its files and its green gate
+- [Vanta Studio — Redesign](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/plans/REDESIGN.md): Target architecture, information architecture, feature parity and settings surface for the Vanta Studio desktop app, derived from the 2026-10 audit and the competitive research
+- [Vanta Studio — Roadmap](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/plans/ROADMAP.md): Phased execution plan for the Vanta Studio redesign, with per-phase exit criteria and task IDs, ordered so each phase is shippable on its own
 
 ## API reference
 
@@ -158,8 +170,15 @@ is in docs/index.md in the repository.
 - [Write receipts (VER-10) — attestation of writes](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/WRITE_RECEIPTS.md): Verifiable write receipts emitted by put_certified (Rust SDK): content binding (sha256), VER-01 chain reference, canonical surfaces and declared limits; point-in-time verification via schema, integrity hash and live re-scan
 - [vanta-proxy Reference (Endpoints, Opt-in Features, Config)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/api/PROXY.md): vanta-proxy is a transparent LLM wire proxy: by default it forwards bytes
 
+## Reports
+
+- [Vanta Studio — Code & Architecture Audit](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/reports/AUDIT-2026-10.md): Evidence-based audit of desktop/ (24k LOC React + 6.7k LOC Rust shell) against VantaDB's own engine surface, with severity-graded findings and file-level evidence
+
 ## Research
 
+- [Graph and Database GUI UX — Competitive Teardown](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/research/02-graph-and-db-gui-ux.md): Teardown of 20 graph-database and general database clients (Neo4j Browser/Bloom/Aura, Memgraph Lab, FalkorDB, ArangoDB, Surrealist, Kuzu, Ratel, TigerGraph, Cosmos, DBeaver, DataGrip, Compass, Studio 3T, pgAdmin, Beekeeper): connection management, query consoles, graph visualisation, result-set handling, and the failures to avoid
+- [Local AI Desktop Apps — IA, UX and Desktop Engineering Standards (2026)](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/research/03-local-ai-and-desktop-standards.md): Teardown of 20+ local-first AI/RAG/memory desktop apps (IA, ingestion UX, retrieval explainability, memory management, local server exposure) plus desktop engineering standards for Tauri v2: windows, updates, signing, performance budgets, a11y, theming, motion, keyboard.
+- [Vector Database Desktop UX — Competitive Teardown](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/desktop/research/01-vector-db-desktop-ux.md): Teardown of 13 vector-database GUIs (Attu, Qdrant, Weaviate, Chroma, Pinecone, LanceDB, Vespa, Atlas, Kibana, Redis Insight, Typesense, Supabase) plus the OSS vector-explorer ecosystem: navigation models, collection and record browsing, search playgrounds, bulk import, monitoring, and the gaps worth exploiting
 - [WASM Crash and Durability Model](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/wasm/CRASH_MODEL.md): Differential persistence changes when work happens, not the durability model. These gaps are tracked in WASMSTANDALONE.md (\"Known limits (verified)\")
 
 ## Runbooks
@@ -168,7 +187,7 @@ is in docs/index.md in the repository.
 - [Chaos Testing in VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/dev/operations/chaos-testing.md): Chaos testing validates that VantaDB survives injected I/O failures without
 - [Durability Guarantees](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/DURABILITY_GUARANTEES.md): VantaDB is an embedded database, not a client-server DBMS. Durability is
 - [Error Observability — VantaDB](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/OBSERVABILITY.md): Every vantadb::Error (the Rust core error enum; surfaced to Python as an
-- [Experimental Features and Product Boundary](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/EXPERIMENTAL_FEATURES.md): This document classifies the current v0.7.0 repository surface. It is the operational reference for
+- [Experimental Features and Product Boundary](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/EXPERIMENTAL_FEATURES.md): This document classifies the current v0.9.0 repository surface. It is the operational reference for
 - [Garbage Collection & TTL Guide](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/GC_TTL.md): VantaDB uses a TTL-based garbage collector implemented in src/gc.rs. The GcWorker tracks node expiration timestamps via a BTreeMap<u64, Vec<u64>> that maps expiration timestamps (seconds since UNIX epoch) to lists of node IDs
 - [Grafana Dashboard Setup](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/GRAFANA_SETUP.md): VantaDB exposes Prometheus metrics at /metrics on the HTTP port (default 8080)
 - [MCP Registry — server.json & ecosystem listings](https://raw.githubusercontent.com/ness-e/Vantadb/main/docs/user/operations/MCP_REGISTRY.md): This document covers VantaDB's presence in the Model Context Protocol (MCP)
