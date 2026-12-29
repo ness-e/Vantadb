@@ -5,6 +5,8 @@ status: proposed
 description: "Arquitectura, flujos de almacenamiento, incidencias y runners de Weaviate; contratos de adaptación incremental para VantaDB"
 tags: [research, vector, weaviate]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\weaviate` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `weaviate/weaviate` en esa ruta (rama `main`, SHA `85bd085e6fd6bcf2c6269c880dc49181c86bbb92`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # Informe estático — weaviate/weaviate
 

@@ -5,6 +5,8 @@ status: proposed
 description: "Análisis estático de mecanismos locales de TiDB aplicables a un motor embebido sin trasladar su arquitectura distribuida"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\tidb` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `pingcap/tidb` en esa ruta (rama `master`, SHA `41efd866c3801a637ab2d6712b86d8b2cd77ac5b`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # TiDB: atribución de recursos y cancelación con causa
 

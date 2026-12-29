@@ -5,6 +5,8 @@ status: active
 description: "Siete candidatas del informe Hindsight: publicación con fuentes vivas, traza de fusión, outcome de refresh, ventana temporal, partición por ámbito, validación de extracción y reflect con cancelación"
 tags: [extraccion, backlog, hindsight]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\hindsight` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `vectorize-io/hindsight` en esa ruta (rama `main`, SHA `eb963cb5a929d92c081371df64c2d5c2fe3351af`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Hindsight
 

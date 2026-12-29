@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe Quivr: recibo revisionado y retiro absorbente de fuente, publicación por generación, observaciones retractables, entrega durable firmada, resolución viva redactada y anclas de fuente"
 tags: [extraccion, quivr, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\quivr` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `The-Vibe-Company/quivr` en esa ruta (rama `main`, SHA `bb1b19ecf4094dbd1e309e521ce8b5fed4fb539f`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # quivr — dossier de extracción
 

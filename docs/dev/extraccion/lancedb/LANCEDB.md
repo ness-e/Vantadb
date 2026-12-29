@@ -5,6 +5,8 @@ status: proposed
 description: "Inspección estática de LanceDB fijado: arquitectura, escrituras, consultas, incidencias y siete mecanismos candidatos para extender VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\lancedb` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `lancedb/lancedb` en esa ruta (rama `main`, SHA `bff93ff314eee34f625d05bd92b73d95867fe787`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # LanceDB: versiones, derivados y ejecución de retrieval frente a VantaDB
 

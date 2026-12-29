@@ -5,6 +5,8 @@ status: active
 description: "Siete candidatas del informe LightRAG: expansión relacional autorizada, ledger de contribuciones, manifest de entrega citada, degradación por etapa, retirada con intención recuperable, materialización opt-in y derivados multimodales"
 tags: [extraccion, backlog, light-rag]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\LightRAG` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `HKUDS/LightRAG` en esa ruta (rama `main`, SHA `aaebfe1bb8d55deb6a4304d357a3bf4c92fcd40a`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — LightRAG
 

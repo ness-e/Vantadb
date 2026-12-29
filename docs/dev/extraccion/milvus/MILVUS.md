@@ -5,6 +5,8 @@ status: proposed
 description: "Contraste estático de readiness e índices de Milvus con el motor embebido existente de VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\milvus` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `milvus-io/milvus` en esa ruta (rama `master`, SHA `eba8be50f84776210d3946d83840dea18924846f`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Milvus: ciclo de segmentos, consistencia y preparación de ingesta
 

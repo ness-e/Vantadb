@@ -5,6 +5,8 @@ status: active
 description: "Tres candidatas del informe TiDB (recibo de recursos por operación, cancelación con causa y registro de acciones owner-aware) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, tidb, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\tidb` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `pingcap/tidb` en esa ruta (rama `master`, SHA `41efd866c3801a637ab2d6712b86d8b2cd77ac5b`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # tidb — dossier de extracción
 

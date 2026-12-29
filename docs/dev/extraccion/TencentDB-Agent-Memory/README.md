@@ -5,6 +5,8 @@ status: active
 description: "Ocho unidades candidatas del informe TencentDB Agent Memory (captura/cursor, préstamo, derivados, hooks, retención, recall y embeddings) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, tencentdb-agent-memory, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\TencentDB-Agent-Memory` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `TencentCloud/TencentDB-Agent-Memory` en esa ruta (rama `feat/server_team`, SHA `2002196f2d7c22ea267cfcaf67c5a6fa861df681`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # TencentDB-Agent-Memory — dossier de extracción
 

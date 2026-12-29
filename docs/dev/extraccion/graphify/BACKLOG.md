@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe Graphify: importación con evidencia por arista, contrato de productor, consultas con cobertura declarada, reconciliación por capa, publicación de derivados, relaciones paralelas e inspector"
 tags: [extraccion, backlog, graphify]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\graphify` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `Graphify-Labs/graphify` en esa ruta (rama `v8`, SHA `16218bfc80d4ca2799734d045039f7ed1a5fa9fb`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Graphify
 

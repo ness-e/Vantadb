@@ -5,6 +5,8 @@ status: active
 description: "Siete candidatas del informe LlamaIndex: fidelidad del adapter, identidad/recibo de transformación, expansión con trazabilidad, preview de ingesta, recibo por etapa, proyección de metadata por destino y evidencia de copia en compactación"
 tags: [extraccion, backlog, llama-index]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\llama_index` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `run-llama/llama_index` en esa ruta (rama `main`, SHA `444fdf0684707de62ebb447d658dba137dd9cb99`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — LlamaIndex
 

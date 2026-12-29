@@ -5,6 +5,8 @@ status: proposed
 description: "Lectura estática de Qdrant y unidades acotadas para contrastar con el retrieval existente de VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\qdrant` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `qdrant/qdrant` en esa ruta (rama `master`, SHA `222b2e44ab1c3f17e8246396ead6558e45041df7`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Qdrant: planificación filtrada, fusión y visibilidad persistente
 

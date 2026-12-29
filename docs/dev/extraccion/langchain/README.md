@@ -5,6 +5,8 @@ status: active
 description: "Siete candidatas del informe LangChain: grupos causales de compactación, proyección de tools, decisión vs recibo, append por revisión, contabilidad de intentos, score tipado y capa de touch"
 tags: [extraccion, langchain, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\langchain` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `langchain-ai/langchain` en esa ruta (rama `master`, SHA `d9caf083577c43a91c5bf6bd1f7dfc289581184d`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # langchain — dossier de extracción
 

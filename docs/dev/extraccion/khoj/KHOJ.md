@@ -5,6 +5,8 @@ status: proposed
 description: "Evaluación estática de Khoj (asistente/segunda memoria personal) a profundidad ampliada: indexación, búsqueda, conversaciones y clients"
 tags: [research, memory, khoj]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\khoj` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `khoj-ai/khoj` en esa ruta (rama `master`, SHA `ae229ca894c0b80ad84664afcfdde523b5e87057`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Informe estático — khoj-ai/khoj
 

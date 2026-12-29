@@ -5,6 +5,8 @@ status: active
 description: "Candidatas A–G del informe Milvus: readiness compuesto de ingesta, barrera read-after-write, publicación con ownership, prefijo de consumo, retry seguro, motivo de mantenimiento y proyección pública"
 tags: [extraccion, milvus, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\milvus` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `milvus-io/milvus` en esa ruta (rama `master`, SHA `eba8be50f84776210d3946d83840dea18924846f`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # milvus — dossier de extracción
 

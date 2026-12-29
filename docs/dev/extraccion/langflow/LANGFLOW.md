@@ -5,6 +5,8 @@ status: proposed
 description: "Lectura estática acotada del Knowledge actual, filtros, backends, trazas y runner SQLite de Langflow para VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\langflow` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `langflow-ai/langflow` en esa ruta (rama `main`, SHA `60999cc9a7350e44dde3ef641baae864e10861f0`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Langflow: capacidades de backend e inspección de recuperación
 

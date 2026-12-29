@@ -5,6 +5,8 @@ status: proposed
 description: "Estudio de arquitectura, flujos, incidencias públicas, evaluación y mecanismos Rust candidatos de Graphiti sobre revisiones congeladas"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\graphiti` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `getzep/graphiti` en esa ruta (rama `main`, SHA `747b480ec6b12ecb718f1e2bc588b20ee36ea9c2`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Graphiti: hechos temporales, procedencia y recuperación para VantaDB
 

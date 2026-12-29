@@ -5,6 +5,8 @@ status: proposed
 description: "Registro archivístico de la evaluación estática de OpenViking (b8e8895) y propuestas de reimplementación para VantaDB"
 tags: [openviking, backlog, research]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\Open Vikings\OpenViking` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `volcengine/OpenViking` en esa ruta (rama `main`, SHA `b8e88959f3ab437b4d08514eceaa7221cca470dc`; ver la sección «Repositorio validado» de `README.md`; se clonó antes de la campaña y no tiene manifiesto de clones).
+
 
 # Backlog de investigación — OpenViking → VantaDB
 

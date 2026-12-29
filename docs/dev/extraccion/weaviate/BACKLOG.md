@@ -5,6 +5,8 @@ status: active
 description: "Seis fichas del informe Weaviate (recibo por ítem, leases de recursos, capabilities de búsqueda, matriz índice/compresión, publicación revisionada y diagnóstico de recuperación) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, backlog, weaviate]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\weaviate` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `weaviate/weaviate` en esa ruta (rama `main`, SHA `85bd085e6fd6bcf2c6269c880dc49181c86bbb92`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # Backlog de extracción — Weaviate
 

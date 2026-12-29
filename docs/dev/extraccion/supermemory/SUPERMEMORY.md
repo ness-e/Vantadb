@@ -5,6 +5,8 @@ status: proposed
 description: "Clientes, MCP, borrado, caché, UI e incidencias públicas; lectura separada de MemoryBench y propuestas Rust"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\supermemory` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `supermemoryai/supermemory` en esa ruta (rama `main`, SHA `16ed414e0e0c61c946b7687ec813b2064fe75dd4`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Supermemory: integración SaaS y contratos extraíbles para VantaDB
 

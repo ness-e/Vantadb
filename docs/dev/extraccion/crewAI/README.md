@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe CrewAI: conformidad del adapter existente, consolidación con invariantes de propiedad, recibo durable de saves, recall autorizado y capability de herramientas"
 tags: [extraccion, crewai, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\crewAI` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `crewAIInc/crewAI` en esa ruta (rama `main`, SHA `73f48320dbe6e2dc7a9bc54fefc6a13637b9485c`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # crewAI — dossier de extracción
 

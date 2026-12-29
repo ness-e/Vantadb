@@ -5,6 +5,8 @@ status: active
 description: "Cinco fichas del informe pgvector (C7, C15, C9, C16 y C13 condicionado): cobertura de filtro, dominio vectorial por colección, ciclo de rebuild reportado, auditoría de retención y evidencia de proyección"
 tags: [extraccion, backlog, pgvector]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\pgvector` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `pgvector/pgvector` en esa ruta (rama `master`, SHA `724588a5504b0e9c462e3126563370e8d50a01eb`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # Backlog de extracción — pgvector
 

@@ -5,6 +5,8 @@ status: proposed
 description: "Análisis estático de ejecución, colas, estado, memoria, índices derivados y canvas de Flowise frente a los seams existentes de VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\Flowise` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `FlowiseAI/Flowise` en esa ruta (rama `main`, SHA `9291856d1ea4a4ceea9f8fef8ce14f4f6c81e8eb`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Flowise: composición de recuperación y configuración observable
 

@@ -5,6 +5,8 @@ status: proposed
 description: "Contraste estático de contratos de ingesta y ranking sin proponer cambios al repositorio upstream"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\meilisearch` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `meilisearch/meilisearch` en esa ruta (rama `main`, SHA `c18c81973ad5d3e126f4583cdd16a9ec1719aa4a`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Meilisearch: tareas visibles, filtros y explicación híbrida
 

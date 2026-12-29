@@ -5,6 +5,8 @@ status: proposed
 description: "Lectura estática de barreras locales, rollback-check y benchmark embebido con cautela explícita de licencia BSL"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\surrealdb` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `surrealdb/surrealdb` en esa ruta (rama `main`, SHA `9577ac5f0caa60a39d5a334e9352aed0e232f9e6`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # SurrealDB: fronteras de rebuild y diagnóstico de compatibilidad
 

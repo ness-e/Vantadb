@@ -5,6 +5,8 @@ status: proposed
 description: "Investigación estática profunda de Faiss con flujos, incidencias públicas, runners ANN y candidatos de integración sin sustituir el motor"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\faiss` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `facebookresearch/faiss` en esa ruta (rama `main`, SHA `277b3c76b7a1507915eb8f5010dcb367cbc95494`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Faiss: arquitectura, identidad vectorial, filtros y reapertura frente a VantaDB
 

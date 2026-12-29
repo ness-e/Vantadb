@@ -5,6 +5,8 @@ status: active
 description: "Seis fichas del informe Understand Anything (importación C12, freshness, vista de contexto, guías derivadas, mapping de IDs e identidad de fuente) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, understand-anything, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\Understand-Anything` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `Egonex-AI/Understand-Anything` en esa ruta (rama `main`, SHA `a6ea4024767df85ce4f99140d4f12ecfc5a81eb6`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Understand-Anything — dossier de extracción
 

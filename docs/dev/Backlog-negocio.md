@@ -145,7 +145,7 @@ verified_by: Split ejecutado 2026-09-03 por RES-15-C desde docs/dev/Backlog.md (
 
 | ID | Severidad | Hallazgo | Archivo:línea | Esfuerzo | Prioridad | Estado | Descripción | Relaciones | Dependencias |
 |---|---|---|---|---|---|---|---|---|---|
-| `U-11` | — | **Recovery todo-o-nada: revisar si se mantiene** | `src/wal.rs` | — | 🟢 Nice-to-have | 🆕 Pendiente (owner) | Ya decidido en código (`FIND-1052`, salvage opt-in): solo confirmar si se mantiene. **Medición:** revisión firmada por el owner. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1052 |
+| `U-11` | — | **Recovery todo-o-nada: revisar si se mantiene** | `src/wal.rs` | — | 🟢 Nice-to-have | 🆕 Pendiente (owner) | Ya decidido en código (`FIND-1052`, salvage opt-in): solo confirmar si se mantiene. **Medición:** revisión firmada por el owner. | Origen: REVIEW-UNIFICADO-2026-12-18 · Ver: FIND-1052 | — |
 | `U-44` | — | **`AS OF` en subqueries** | `src/parser/` | — | 🟠 Media | 🆕 Pendiente (owner) | Soportarlo o dejar rechazo explícito documentado. **Medición:** decisión escrita + test del comportamiento elegido. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1133 |
 | `U-45` | — | **Semántica de `ROLE` sin `_owner_role`** | — | — | 🟠 Media | 🆕 Pendiente (owner) | A podar / B pasar / C error. **Medición:** decisión escrita + test del comportamiento elegido. | Origen: REVIEW-UNIFICADO-2026-12-18 | FIND-1133 |
 | `U-52` | — | **Cifrado: páginas de 64 KiB o aceptar el coste** | `src/crypto.rs` | — | 🟠 Media | 🆕 Pendiente (owner) | Implementar páginas de 64 KiB o aceptar coste (+43,2 % p99) documentado. **Medición:** decisión + número publicado en BENCHMARKS/DOCS si se acepta. | Origen: REVIEW-UNIFICADO-2026-12-18 | BIZ-09 |

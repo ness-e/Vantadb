@@ -5,6 +5,8 @@ status: proposed
 description: "Estudio de arquitectura RAG, persistencia, filtros, cachés, diagnóstico web y adaptación selectiva a VantaDB con evidencia congelada"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\dify` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `langgenius/dify` en esa ruta (rama `main`, SHA `65b4e17d6ebeff39c7e66c832649afff01666adf`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Dify: configuración efectiva y trazabilidad del retrieval
 

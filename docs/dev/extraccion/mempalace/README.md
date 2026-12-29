@@ -5,6 +5,8 @@ status: active
 description: "Seis candidatas del informe MemPalace: capacidades e identidad de espacio de embedding, piso de evidencia raw, reindexación recuperable por fuente, handle lógico de evidencia, relevo temporal y preview de importación"
 tags: [extraccion, mempalace, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\mempalace` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `MemPalace/mempalace` en esa ruta (rama `develop`, SHA `f8e35362189bd0a5abf4c0df1dd5bf90ba059176`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # mempalace — dossier de extracción
 

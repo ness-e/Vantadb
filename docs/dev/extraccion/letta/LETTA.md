@@ -5,6 +5,8 @@ status: proposed
 description: "Clon landing de Letta y lectura complementaria fijada de Letta Code; contratos Rust sin usar el servidor V1 retirado"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\letta` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `letta-ai/letta` en esa ruta (rama `main`, SHA `8816d3a8516893bfdc0fa14bfb1235226012e295`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # Letta: memoria versionada, publicación de contexto y límites del clon
 

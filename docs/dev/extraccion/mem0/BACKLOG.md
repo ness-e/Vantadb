@@ -5,6 +5,8 @@ status: active
 description: "Seis candidatas del informe Mem0: política de conservación, diagnóstico de candidatura, recibo de mutación parcial, pertenencia inmutable por ID, proyección de entidades reparable y purga verificable"
 tags: [extraccion, backlog, mem0]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\mem0` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `mem0ai/mem0` en esa ruta (rama `main`, SHA `f1791daa86d469249c9b002f62644d58a1eb96a0`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Mem0
 

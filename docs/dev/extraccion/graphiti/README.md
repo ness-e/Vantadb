@@ -5,6 +5,8 @@ status: active
 description: "Cinco candidatas del informe Graphiti: resolución temporal de hechos, identidad en dedup, retirada de soporte, traza por brazo e inspector Studio"
 tags: [extraccion, graphiti, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\graphiti` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `getzep/graphiti` en esa ruta (rama `main`, SHA `747b480ec6b12ecb718f1e2bc588b20ee36ea9c2`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # graphiti — dossier de extracción
 

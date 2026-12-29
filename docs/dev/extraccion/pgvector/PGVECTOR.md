@@ -5,6 +5,8 @@ status: proposed
 description: "Flujos C HNSW/IVFFlat, MVCC, TAP y cinco contratos de adopción incremental contrastados con el snapshot VantaDB"
 tags: [research, vector, pgvector]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\pgvector` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `pgvector/pgvector` en esa ruta (rama `master`, SHA `724588a5504b0e9c462e3126563370e8d50a01eb`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # Informe estático — pgvector/pgvector
 

@@ -12,6 +12,10 @@ Todo el material de la campaña de extracción (OpenViking + 42 proyectos
 comparados) vive en esta carpeta. Los backlogs canónicos están migrados a una
 carpeta propia por repositorio: `docs/dev/extraccion/<repositorio>/BACKLOG.md`.
 
+## Clones locales eliminados
+
+El 2026-12-27 se borraron los 43 clones locales de los proyectos (estaban en `C:\Users\Eros\...`) para liberar almacenamiento. Los dossiers y manifiestos se conservan. Antes de copiar, extraer o leer cualquier proyecto hay que volver a descargarlo en la ruta indicada en la tabla «Repositorio validado» de su `README.md`, con el repo, rama y SHA documentados; los comandos de clonado están en `agent-memory-2026-11-07/clone-manifest.json` y `clone-additions-manifest.json`.
+
 ## Contenido
 
 | Documento / carpeta | Qué contiene |

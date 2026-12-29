@@ -5,6 +5,8 @@ status: proposed
 description: "Estudio estático del snapshot Go de RAGFlow, sus fronteras de ingesta, compilación, consulta y sincronización, y deltas propuestos para VantaDB."
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\ragflow` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `infiniflow/ragflow` en esa ruta (rama `main`, SHA `3c6d2255af06164f0818d0959af10de0afd8b8fa`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # RAGFlow: compilación revisionada, publicación y evidencia servida
 

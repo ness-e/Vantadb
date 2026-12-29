@@ -5,6 +5,8 @@ status: active
 description: "Cinco candidatas del informe Langflow: capacidad de filtro por adaptador, descriptores sin conexión, fencing de generaciones para derivados, recibo de lote conversacional e historial de ingesta por item"
 tags: [extraccion, langflow, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\langflow` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `langflow-ai/langflow` en esa ruta (rama `main`, SHA `60999cc9a7350e44dde3ef641baae864e10861f0`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # langflow — dossier de extracción
 

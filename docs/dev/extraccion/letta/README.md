@@ -5,6 +5,8 @@ status: active
 description: "Candidatas X-LET-01–12 y X-LET-20–22 del informe Letta: publicación por revisión, validación, reparación por firma, compactación, estados separados, recall con cobertura y eco; escritura con recibo, undo/redo, almacén degradable, consolidación por delta e invalidación fan-out de V1 archive; reflection/sleeptime con merge gobernado, validación en frontera y navegación diferida de letta-code"
 tags: [extraccion, letta, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\letta` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `letta-ai/letta` en esa ruta (rama `main`, SHA `8816d3a8516893bfdc0fa14bfb1235226012e295`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # letta — dossier de extracción
 
