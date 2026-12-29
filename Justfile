@@ -81,7 +81,7 @@ machete:
 
 # Feature matrix check (each feature of the core crate in isolation; heavy)
 hack:
-    cargo hack check -p vantadb --no-default-features --each-feature --no-dev-deps
+    cargo hack check -p vantadb --each-feature --locked
 
 # Check outdated dependencies
 outdated:

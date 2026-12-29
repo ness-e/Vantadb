@@ -397,7 +397,7 @@ jobs:
         with:
           tool: cargo-hack
       - name: Check each feature in isolation (vantadb-mcp)
-        run: cargo hack check -p vantadb-mcp --no-default-features --each-feature --no-dev-deps --locked
+        run: cargo hack check -p vantadb-mcp --each-feature --locked
 
   # ---- Informational jobs (CI-08 Step 3: absorbed workflows, PR/dispatch only) ----
 
