@@ -17,8 +17,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+# TOOL-ZIZMOR-01: least privilege at workflow level; only the build job that
+# uploads release assets gets contents: write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   tests:
@@ -57,6 +59,8 @@ jobs:
     needs: [tests]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    permissions:
+      contents: write # gh release upload + asset read-back
 
     strategy:
       fail-fast: false
@@ -111,6 +115,13 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
+      # TOOL-AUDITABLE-01: wrap release builds so shipped binaries carry their
+      # dependency manifest (auditable with `cargo audit bin`).
+      - name: Install cargo-auditable
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-auditable
+
       - name: Build release
         shell: bash
         run: |
@@ -123,8 +134,8 @@ jobs:
           fi
           # AUD-047: published vanta-cli must include the HTTP server (server feature).
           # default features stay lean; release binary is the one place users get server.
-          cargo build --release --locked --target ${{ matrix.target }} --features "server,embed-local,$ALLOC_FEATURES" --package vantadb --bin vanta-cli
-          cargo build --release --locked --target ${{ matrix.target }} --features "embed-local,$ALLOC_FEATURES" --package vantadb-server
+          cargo auditable build --release --locked --target ${{ matrix.target }} --features "server,embed-local,$ALLOC_FEATURES" --package vantadb --bin vanta-cli
+          cargo auditable build --release --locked --target ${{ matrix.target }} --features "embed-local,$ALLOC_FEATURES" --package vantadb-server
 
       - name: Package binaries (Unix)
         if: runner.os != 'Windows'
@@ -172,10 +183,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
+          # TOOL-ZIZMOR-01: tag reaches the shell via env, not `${{ }}`.
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         shell: bash
         run: |
           ext=".tar.gz"; [[ "$TARGET" == *windows* ]] && ext=".zip"
-          gh release upload "${{ inputs.release_tag || github.ref_name }}" \
+          gh release upload "$RELEASE_TAG" \
             "vantadb-${TARGET}${ext}" \
             "vantadb-${TARGET}${ext}.sha256" \
             sbom.json \

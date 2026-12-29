@@ -754,10 +754,19 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
-      - name: Install pydoclint (pinned)
-        run: python -m pip install pydoclint==0.11.0
+      # uv (TOOL-UV-01): uvx replaces pip install; version pin lives in the command.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.23"
       - name: Docstrings must match signatures (numpy style)
-        run: pydoclint --style=numpy vantadb-python/vantadb_py vantadb-python/vantadb
+        run: uvx --from pydoclint==0.11.0 pydoclint --style=numpy vantadb-python/vantadb_py vantadb-python/vantadb
+      # TOOL-MYPY-01: mypy config lives in vantadb-python/pyproject.toml; the
+      # SDK must be the working directory so `packages = ["vantadb", "vantadb_py"]`
+      # resolves. Version pinned to match the local verification run.
+      - name: Type-check Python SDK (mypy)
+        working-directory: vantadb-python
+        run: uvx --from mypy==2.5.0 mypy
   docs-secrets:
     if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')
 
@@ -892,11 +901,15 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          # TOOL-ZIZMOR-01: pass expression values via env, not shell interpolation.
+          WORKFLOW_NAME: ${{ github.workflow }}
+          GIT_REF: ${{ github.ref }}
         run: |
           {
             echo "## Rustdoc Build Summary"
-            echo "- Workflow: ${{ github.workflow }}"
-            echo "- Ref: ${{ github.ref }}"
+            echo "- Workflow: $WORKFLOW_NAME"
+            echo "- Ref: $GIT_REF"
             echo "- Artifact: api-reference-rust.tar.gz (30-day retention)"
             echo "- Command: cargo doc --no-deps --workspace --all-features --document-private-items"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -958,6 +971,17 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # TOOL-ZIZMOR-01: static security audit of workflows/actions (template
+      # injection, overly broad permissions). Gate is high severity AND high
+      # confidence only; lower-confidence heuristics stay non-blocking noise.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.23"
+
+      - name: Audit GitHub Actions workflows (zizmor)
+        run: uvx --from zizmor==1.33.1 zizmor --offline --min-severity high --min-confidence high --format plain .github/workflows .github/actions
 
       - name: Install actionlint v1.7.7 (pinned sha256)
         run: |

@@ -59,6 +59,10 @@ verify-quick:
 deny:
     {{cargo}} deny check
 
+# Audit GitHub Actions workflows (zizmor: high severity + high confidence)
+zizmor:
+    uvx --from zizmor==1.33.1 zizmor --offline --min-severity high --min-confidence high --format plain .github/workflows .github/actions
+
 # Cargo audit advisories only (use `just audit security` for the unified pipeline)
 audit-cargo:
     {{cargo}} audit
@@ -74,6 +78,10 @@ watch-check:
 # Unused dependency check
 machete:
     {{cargo}} machete
+
+# Feature matrix check (each feature of the core crate in isolation; heavy)
+hack:
+    cargo hack check -p vantadb --no-default-features --each-feature --no-dev-deps
 
 # Check outdated dependencies
 outdated:
@@ -111,6 +119,10 @@ python-setup:
 # Run Python SDK tests
 python-test:
     pwsh -NoProfile -File dev-tools/scripts/validate_python_sdk.ps1
+
+# Type-check Python SDK (mypy config lives in vantadb-python/pyproject.toml)
+typecheck:
+    cd vantadb-python && uvx --from mypy==2.5.0 mypy
 
 # Generate changelog (manual escape hatch). WARNING: release-plz OWNS CHANGELOG.md
 # and does NOT read cliff.toml (release-plz.toml has no `changelog_config`), so this

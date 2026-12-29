@@ -376,6 +376,29 @@ jobs:
           cargo test -p vantadb --bench code_index --locked
           cargo test -p vantadb --bench memory_governance --locked
 
+  # TOOL-CARGO-HACK-01: each feature of the MCP crate in isolation. Scope is
+  # deliberately vantadb-mcp (2 features) - `vantadb` itself has 29 features
+  # and each check recompiles the core; the full core matrix stays manual
+  # (`just hack`). Schedule/dispatch only, same as the other heavy lanes.
+  feature-hack:
+    name: "Nightly: cargo-hack feature matrix (vantadb-mcp)"
+    if: github.event_name != 'pull_request'
+    needs: ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-setup
+        with:
+          install-system-deps: true
+          swap-mb: 4096
+      - name: Install cargo-hack (prebuilt)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-hack
+      - name: Check each feature in isolation (vantadb-mcp)
+        run: cargo hack check -p vantadb-mcp --no-default-features --each-feature --no-dev-deps --locked
+
   # ---- Informational jobs (CI-08 Step 3: absorbed workflows, PR/dispatch only) ----
 
   # Origin: arch-metrics-informational.yml. Architecture metrics -
@@ -456,9 +479,12 @@ jobs:
       - name: Perf-path gate (skip unless perf sources changed)
         id: perf
         if: github.event_name == 'pull_request'
+        env:
+          # TOOL-ZIZMOR-01: base ref reaches the shell via env, not `${{ }}`.
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch origin "${{ github.base_ref }}" --depth=1 2>/dev/null || true
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -Eq '^(src/index/|src/storage/|benches/canonical_p99|benchmarks/)'; then
+          git fetch origin "$BASE_REF" --depth=1 2>/dev/null || true
+          if git diff --name-only "origin/${BASE_REF}...HEAD" | grep -Eq '^(src/index/|src/storage/|benches/canonical_p99|benchmarks/)'; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "Perf sources untouched — skipping toolchain compile, keeping fast signals."

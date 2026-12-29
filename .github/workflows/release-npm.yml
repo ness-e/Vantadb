@@ -26,9 +26,10 @@ on:
       - "vantadb/ts/**"
       - ".github/workflows/release-npm.yml"
 
+# TOOL-ZIZMOR-01: least privilege at workflow level; only the publish job
+# speaks to npm and needs OIDC (id-token: write).
 permissions:
   contents: read
-  id-token: write # Required for npm trusted publishing (OIDC)
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -117,6 +118,12 @@ jobs:
       - name: Lint TypeScript (STABLE-06)
         working-directory: vantadb/ts
         run: npm run lint
+
+      # TOOL-PUBLINT-01: validate the packed tarball contract (files field,
+      # exports targets) and TypeScript type resolution before publish.
+      - name: Check packed package (publint + attw)
+        working-directory: vantadb/ts
+        run: npm run check:package
 
       # STABLE-06: fail the Fast Gate here (not only at publish) if the
       # tarball would ship without engines.node or if packing breaks.
@@ -254,6 +261,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: release
+    permissions:
+      contents: read
+      id-token: write # Required for npm trusted publishing (OIDC)
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,6 +385,12 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
             echo "Version ${VERSION} not published — will publish"
           fi
+
+      # TOOL-PUBLINT-01: re-check the exact artifact set assembled from the
+      # downloaded WASM + native artifacts before it reaches npm.
+      - name: Check packed package (publint + attw)
+        working-directory: vantadb/ts
+        run: npm run check:package
 
       - name: Pack for publishing
         working-directory: vantadb/ts

@@ -16,7 +16,7 @@
 //
 // Exit codes: 0 patched or already ok; 1 vendor/wasm/package.json not found.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
@@ -47,4 +47,13 @@ if (changed) {
   console.log("fix-wasm-pkg-files: added snippets/ to vendor/wasm/package.json files");
 } else {
   console.log("fix-wasm-pkg-files: vendor/wasm/package.json already ok (no change)");
+}
+
+// wasm-pack writes a `*` .gitignore inside pkg/. When copied into vendor/wasm/
+// npm pack honors it and silently drops the whole WASM directory even though
+// `files` includes vendor/wasm/ (publint: exports ./wasm file not published).
+const NESTED_GITIGNORE = join(repoRoot, "vantadb", "ts", "vendor", "wasm", ".gitignore");
+if (existsSync(NESTED_GITIGNORE)) {
+  rmSync(NESTED_GITIGNORE);
+  console.log("fix-wasm-pkg-files: removed vendor/wasm/.gitignore");
 }

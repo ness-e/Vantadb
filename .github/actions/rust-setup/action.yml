@@ -102,10 +102,12 @@ runs:
     - name: Add swap space
       if: ${{ inputs.swap-mb != '0' && runner.os == 'Linux' }}
       shell: bash
+      env:
+        SWAP_MB: ${{ inputs.swap-mb }}
       run: |
         sudo swapoff /swapfile || true
         sudo rm -f /swapfile
-        sudo dd if=/dev/zero of=/swapfile bs=1M count=${{ inputs.swap-mb }}
+        sudo dd if=/dev/zero of=/swapfile bs=1M count="$SWAP_MB"
         sudo chmod 600 /swapfile
         sudo mkswap /swapfile
         sudo swapon /swapfile
@@ -127,9 +129,13 @@ runs:
       shell: bash
       # Empty input = keep rust-toolchain.toml as the single source of truth
       # (H06-ARCH-008: exporting an empty RUSTUP_TOOLCHAIN breaks rustup).
+      # TOOL-ZIZMOR-01: inputs reach the shell via env, never via `${{ }}`
+      # interpolation (template-injection audit).
+      env:
+        TOOLCHAIN_INPUT: ${{ inputs.toolchain }}
       run: |
-        if [ -n "${{ inputs.toolchain }}" ]; then
-          echo "RUSTUP_TOOLCHAIN=${{ inputs.toolchain }}" >> "$GITHUB_ENV"
+        if [ -n "$TOOLCHAIN_INPUT" ]; then
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$TOOLCHAIN_INPUT" >> "$GITHUB_ENV"
         fi
 
     - name: Rust cache

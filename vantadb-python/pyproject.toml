@@ -79,3 +79,10 @@ check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 ignore_missing_imports = false
+
+[[tool.mypy.overrides]]
+# Optional migration backends are imported lazily inside vantadb_py/migrate/*
+# and are not installed with the SDK (the ImportError message tells the user
+# which extra to install). They are the only two missing-import findings.
+module = ["lancedb", "chromadb"]
+ignore_missing_imports = true
