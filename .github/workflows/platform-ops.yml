@@ -65,9 +65,13 @@ jobs:
   # Runs on the existing schedule/manual trigger only; results feed GitHub code
   # scanning + the OpenSSF public dataset. Repo is public (scorecard-action
   # publish_results requires it).
+  # scorecard-action only supports the default branch (`main`): a dispatch on
+  # `develop` failed with "validating options: only default branch is supported"
+  # (run 52496469276, 2026-12-29). Guard keeps develop runs green/skipped;
+  # the weekly schedule runs on main and executes the job there.
   scorecard:
     name: OpenSSF Scorecard
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
