@@ -1153,7 +1153,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-windows
-          path: target/nextest/audit/junit.xml
+          # ci-windows profile writes under target/nextest/<profile>/; the
+          # audit/ path never exists for this job (FIND-1037 guard got no artifact).
+          path: target/nextest/ci-windows/junit.xml
           if-no-files-found: warn
 
   test-macos:
