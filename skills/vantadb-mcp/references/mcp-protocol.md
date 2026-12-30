@@ -4,7 +4,7 @@
 
 The Model Context Protocol (MCP) is a standardized protocol for AI agents to interact with external systems through a JSON-RPC interface over stdio.
 
-This document describes the standard MCP wire protocol as implemented by the VantaDB MCP server (`vantadb-mcp`). The server supports the following methods: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`. The full profile lists 84 tools in the verified 0.9.0 build; tool availability is profile- and build-dependent. The concrete tool names are documented in `references/api-reference.md` § "MCP Tools" — the single source of truth.
+This document describes the standard MCP wire protocol as implemented by the VantaDB MCP server (`vantadb-mcp`). The server supports the following methods: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`. The full profile lists 90 tools; tool availability is profile- and build-dependent. The concrete tool names are documented in `references/api-reference.md` § "MCP Tools" — the single source of truth.
 
 ## Protocol Version
 

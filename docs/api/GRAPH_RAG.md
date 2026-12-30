@@ -137,8 +137,8 @@ const result3 = await nativeDb.graphragSearch("docs", "vector database");
 ```
 
 `graphragSearch(namespace, query?, queryVector?)` returns `GraphRagResult`
-(see `vantadb-ts/src/types.ts`). The WASM and Node surfaces emit ids as decimal
-strings. Smoke: `vantadb-ts/src/__tests__/graphrag.test.ts` (includes a
+(see `vantadb/ts/src/types.ts`). The WASM and Node surfaces emit ids as decimal
+strings. Smoke: `vantadb/ts/src/__tests__/graphrag.test.ts` (includes a
 WASM↔Node parity assertion on `context_text` and node ids).
 
 ## Node
@@ -157,7 +157,7 @@ console.log(result.context_text);
 (`spawn_blocking`); an oversized query vector is rejected at the boundary. The
 EGO-15 knobs travel as `maxDegreePerNode` / `minEdgeWeight` at the **end** of the
 signature — after `abort` on the native backend — so existing positional calls
-keep working. Smoke: `vantadb-node/tests/graphrag.test.ts`.
+keep working. Smoke: `vantadb/native/tests/graphrag.test.ts`.
 
 ## Configuration
 

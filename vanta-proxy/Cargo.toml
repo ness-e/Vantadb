@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/ness-e/Vantadb"
+readme = "README.md"
+keywords = ["llm", "proxy", "memory", "anthropic", "openai"]
+categories = ["network-programming", "web-programming::http-server"]
 description = "Transparent LLM wire proxy (OpenAI Chat / Anthropic Messages / Responses API)"
+exclude = [".vanta_profile", "tests/", "config.toml"]
 
 [dependencies]
 axum = { workspace = true }

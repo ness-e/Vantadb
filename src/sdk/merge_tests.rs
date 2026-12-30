@@ -9,7 +9,7 @@
 //! - identical content with an older/equal clock (even with different
 //!   bookkeeping) is a no-op; with a newer clock it advances the order key.
 
-use super::{content_bytes, resolve_merge, MergeDecision};
+use super::{content_bytes, resolve_merge, MergeDecision, MergeOutcome, MergeResult};
 use crate::sdk::types::MemoryRecord;
 
 fn record(payload: &str, updated_at_ms: u64) -> MemoryRecord {
@@ -148,6 +148,30 @@ fn resolve_merge_equal_time_stores_the_lexicographically_greater_content() {
         resolve_merge(Some(winner), loser).expect("resolve loser"),
         MergeDecision::KeepExisting { conflict: true }
     );
+}
+
+#[test]
+fn merge_result_wire_names_are_snake_case_and_roundtrip() {
+    // The HTTP endpoint and the MCP tool both serialize this type: the wire
+    // vocabulary is declared once here, so a rename cannot drift per binding.
+    for (outcome, wire) in [
+        (MergeOutcome::Inserted, "inserted"),
+        (MergeOutcome::Updated, "updated"),
+        (MergeOutcome::StaleRejected, "stale_rejected"),
+        (MergeOutcome::AlreadyCurrent, "already_current"),
+    ] {
+        let result = MergeResult {
+            outcome,
+            conflict: true,
+            winner_updated_at_ms: 7,
+        };
+        let json = serde_json::to_value(result).expect("serialize merge result");
+        assert_eq!(json["outcome"], wire);
+        assert_eq!(json["conflict"], true);
+        assert_eq!(json["winner_updated_at_ms"], 7);
+        let back: MergeResult = serde_json::from_value(json).expect("deserialize merge result");
+        assert_eq!(back, result);
+    }
 }
 
 #[test]

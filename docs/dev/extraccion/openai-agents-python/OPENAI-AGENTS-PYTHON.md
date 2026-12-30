@@ -5,6 +5,8 @@ status: proposed
 description: "Análisis estático de sesiones, cancelación y compactación con contratos mínimos independientes para VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\openai-agents-python` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `openai/openai-agents-python` en esa ruta (rama `main`, SHA `27c75c5f9c5fd957d28c04fb7e9eeacaad4630a9`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # OpenAI Agents Python: propiedad del historial y reemplazo recuperable
 

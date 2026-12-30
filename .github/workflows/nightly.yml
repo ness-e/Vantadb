@@ -160,6 +160,9 @@ jobs:
         with:
           swap-mb: 4096
           free-disk: true
+      # FIND-1036: `regression_certification` was excluded from the required
+      # nextest filter and named by NO lane. Mirror of certification.yml's
+      # storage-persistence list (same suite, same serialized run).
       - name: Run storage persistence & recovery tests
         timeout-minutes: 75
         run: >
@@ -181,6 +184,7 @@ jobs:
           --test multi_process_lock
           --test operational_metrics
           --test prefetch_benchmark
+          --test regression_certification
           --
           --test-threads=1
 
@@ -348,6 +352,53 @@ jobs:
         # (release-npm-61.yml) and is intentionally out of scope here.
         run: cargo publish -p vantadb --dry-run
 
+  # FIND-1167 / FIND-1169: functional smoke (Criterion --test mode, no timing
+  # gate) for synthetic benches that need no external datasets or .gitignore
+  # changes. Kept out of notify-failure until the first scheduled run measures
+  # wall time. Other benches without workflows (backend_compare,
+  # batch_txn_overhead, crash_recovery, encrypted_p99, hnsw_delete,
+  # hnsw_recall_ef, sparse_hot_path, vfile_search) remain manual/deferred.
+  bench-smoke:
+    name: "Nightly: synthetic bench smoke (purge_expired, code_index, memory_governance)"
+    if: github.event_name != 'pull_request'
+    needs: ci-gate
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-setup
+      - name: Run synthetic benches in test mode (no timing noise)
+        run: |
+          cargo test -p vantadb --bench purge_expired --locked
+          cargo test -p vantadb --bench code_index --locked
+          cargo test -p vantadb --bench memory_governance --locked
+
+  # TOOL-CARGO-HACK-01: each feature of the MCP crate in isolation. Scope is
+  # deliberately vantadb-mcp (2 features) - `vantadb` itself has 29 features
+  # and each check recompiles the core; the full core matrix stays manual
+  # (`just hack`). Schedule/dispatch only, same as the other heavy lanes.
+  feature-hack:
+    name: "Nightly: cargo-hack feature matrix (vantadb-mcp)"
+    if: github.event_name != 'pull_request'
+    needs: ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/rust-setup
+        with:
+          install-system-deps: true
+          swap-mb: 4096
+      - name: Install cargo-hack (prebuilt)
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-hack
+      - name: Check each feature in isolation (vantadb-mcp)
+        run: cargo hack check -p vantadb-mcp --each-feature --locked
+
   # ---- Informational jobs (CI-08 Step 3: absorbed workflows, PR/dispatch only) ----
 
   # Origin: arch-metrics-informational.yml. Architecture metrics -
@@ -428,9 +479,12 @@ jobs:
       - name: Perf-path gate (skip unless perf sources changed)
         id: perf
         if: github.event_name == 'pull_request'
+        env:
+          # TOOL-ZIZMOR-01: base ref reaches the shell via env, not `${{ }}`.
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch origin "${{ github.base_ref }}" --depth=1 2>/dev/null || true
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -Eq '^(src/index/|src/storage/|benches/canonical_p99|benchmarks/)'; then
+          git fetch origin "$BASE_REF" --depth=1 2>/dev/null || true
+          if git diff --name-only "origin/${BASE_REF}...HEAD" | grep -Eq '^(src/index/|src/storage/|benches/canonical_p99|benchmarks/)'; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "Perf sources untouched — skipping toolchain compile, keeping fast signals."
@@ -495,12 +549,14 @@ jobs:
           path: toolchain-check.log
           retention-days: 14
 
-  # NOTE (FIND-317): this block documents `bench-informational` (origin: job 2
-  # of 2 of the retired bench-canonical-p99-informational.yml) and is kept next
-  # to its sibling `toolchain-check` for history; it is not the description of
-  # the next job. Regression policy (>10% p99 vs baseline needs ADR-or-revert)
-  # is EVALUATED in `bench-informational` but never enforced: regressions open
-  # an issue, the run stays green (Q5 informativo primero).
+  # NOTE (FIND-317 / FIND-1147): this block documents `bench-informational`
+  # (origin: job 2 of 2 of the retired bench-canonical-p99-informational.yml)
+  # and is kept next to its sibling `toolchain-check` for history; it is not the
+  # description of the next job. Regression policy (>10% p99 vs persisted
+  # baseline needs ADR-or-revert) is ENFORCED on schedule/dispatch in
+  # `bench-informational` (compare step fails the job on regression or missing
+  # report; cold-start/missing baseline exits 0 and seeds the cache). The PR
+  # lane remains compile-only via `toolchain-check` (FIND-317).
   completions-freshness:
     name: "Nightly: completions snapshot freshness"
     # PR/dispatch only, never the daily schedule (FIND-317 moved only
@@ -545,12 +601,14 @@ jobs:
     permissions:
       contents: read
       issues: write # regression finding issue (RULES.md §4: least privilege, job-level)
-    # FIND-664: the job-level `continue-on-error: true` that used to sit here
-    # swallowed EVERYTHING, including the provisioning gate — which is how a
-    # missing `data/benchmark/glove-100/` produced a green run that measured
-    # nothing. The measurement steps keep their own CATEGORY: INFORMATIONAL
-    # markers (a perf regression still opens an issue, never a red PR); what is
-    # blocking now is only "can the number be produced at all".
+    # FIND-664 / FIND-1147: the job-level `continue-on-error: true` that used to
+    # sit here swallowed EVERYTHING, including the provisioning gate — which is
+    # how a missing `data/benchmark/glove-100/` produced a green run that
+    # measured nothing. Provisioning and `Compare against baseline` are blocking
+    # on schedule/dispatch (real regressions fail the job; cold-start/missing
+    # baseline exits 0 and seeds the cache). Raw bench/reporting steps keep
+    # `CATEGORY: INFORMATIONAL` so artifacts and finding issues are still
+    # emitted via `if: always()` after a regression failure.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -560,7 +618,7 @@ jobs:
           free-disk: true
 
       # FIND-720: this job needs its OWN baseline. `benchmarks/criterion_baseline.json`
-      # (the path `scripts/bench_regression.py` hardcodes, no --baseline flag) is
+      # (the default path in `scripts/bench_regression.py`; this job passes `--baseline`) is
       # written by certification.yml job `analyze`, which promotes the
       # hnsw_pure/hybrid_queries family - disjoint from the canonical_p99 labels
       # this job measures. Measured on runs 44228761011 / 44228771621 (2026-11-18):
@@ -640,31 +698,33 @@ jobs:
             --criterion-root target/criterion \
             --output metricas/benchmarks/benchmark_report_canonical_p99.json
 
-      # FIND-720: `scripts/bench_regression.py` resolves the baseline from its own
-      # location (BASELINE_PATH, no flag), so the restored baseline is adopted at
-      # that path for the compare step only. Nothing is written back to git: this
-      # job holds `contents: read`. The versioned file keeps belonging to
-      # certification.yml `analyze`.
-      - name: Adopt persisted baseline
+      # FIND-720 / FIND-1147: inspect this job's own persisted baseline before
+      # comparing via `--baseline` below (no mutation of the repo's tracked
+      # `benchmarks/criterion_baseline.json`, and no accidental fallback to it
+      # on a cold cache).
+      - name: Check persisted baseline
         if: always()
         continue-on-error: true # CATEGORY: INFORMATIONAL
         run: |
           if [ -f metricas/benchmarks/baseline/criterion_baseline.json ]; then
-            cp metricas/benchmarks/baseline/criterion_baseline.json benchmarks/criterion_baseline.json
-            python -c "import json;b=json.load(open('benchmarks/criterion_baseline.json'));print('persisted baseline: commit=%s run=%s labels=%d' % (b['metadata'].get('commit'), b['metadata'].get('run_id'), len(b['benchmarks'])))"
+            python -c "import json;b=json.load(open('metricas/benchmarks/baseline/criterion_baseline.json'));print('persisted baseline: commit=%s run=%s labels=%d' % (b['metadata'].get('commit'), b['metadata'].get('run_id'), len(b['benchmarks'])))"
           else
             echo "::notice::No persisted canonical_p99 baseline yet (cold cache) - this run seeds it."
           fi
 
-      # CATEGORY: INFORMATIONAL - compare may fail with no baseline or format
-      # drift. Non-blocking by design.
+      # FIND-1147: blocking regression gate on schedule/dispatch (FIND-317 keeps
+      # this 240-min job off the PR lane). Comparing strictly against the
+      # job-scoped persisted baseline means:
+      # - cold cache / missing baseline -> all labels new, exit 0 (seeded below)
+      # - regression >10% vs comparable baseline -> exit 1 (job fails)
+      # - missing extracted report -> exit 3 (job fails loudly, never false-green)
       - name: Compare against baseline
         id: compare
         if: always()
-        continue-on-error: true # CATEGORY: INFORMATIONAL
         run: |
           python scripts/bench_regression.py compare \
             metricas/benchmarks/benchmark_report_canonical_p99.json \
+            --baseline metricas/benchmarks/baseline/criterion_baseline.json \
             --format json \
             --output metricas/benchmarks/bench_comparison_canonical_p99.json \
             --fail-on-regression
@@ -719,7 +779,7 @@ jobs:
             echo ""
             echo "Measured corpus (from the labels): \`${CORPUS:-unknown}\` - canonical is \`glove100d\` (BENCHMARKS.md §11)."
             echo "Baseline: this job's own persisted baseline (branch-scoped cache), seeded from a measured run - never from a dev box."
-            echo "Regression policy: p99 >10% vs baseline needs ADR-or-revert - evaluated here, never enforced (Q5)."
+            echo "Regression policy: p99 >10% vs baseline needs ADR-or-revert - enforced on schedule/dispatch (FIND-1147); PR lane stays compile-only (FIND-317)."
             echo ""
             grep -E "canonical_p99 search" metricas/benchmarks/canonical_p99_results.txt || echo "(p50/p95/p99 line not found - see artifact)"
             if [ -n "$CERT" ]; then
@@ -737,7 +797,7 @@ jobs:
             echo "::warning::Measured corpus is '$CORPUS', not the canonical 'glove100d' (BENCHMARKS.md §11). The numbers are valid for that corpus only and are never compared across corpora."
           fi
 
-      - name: Open regression finding (never blocks merge)
+      - name: Open regression finding
         if: always()
         continue-on-error: true # CATEGORY: INFORMATIONAL
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
@@ -754,12 +814,12 @@ jobs:
               const m = txt.match(/canonical_p99 search.*/);
               numbers = m ? m[0] : '(numbers line not found)';
             } catch (e) { numbers = '(results file missing)'; }
-            let body = `## canonical_p99 Regression (informational, non-blocking)\n\n` +
+            let body = `## canonical_p99 Regression (blocking on schedule/dispatch)\n\n` +
               `**Commit:** \`${context.sha}\`\n` +
               `**Workflow:** [${context.workflow}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})\n` +
               `**Numbers:** \`${numbers}\`\n` +
               `**Baseline:** this job's own branch-scoped persisted baseline (measured on a CI runner, seeded by the first run - see BENCHMARKS.md §11)\n` +
-              `**Policy:** p99 >10% vs baseline needs ADR-or-revert (Regla 9). This issue is the finding; the PR stays green (Q5).\n\n` +
+              `**Policy:** p99 >10% vs baseline needs ADR-or-revert (Regla 9). The \`bench-informational\` job fails on schedule/dispatch (FIND-1147); PR lane stays compile-only (FIND-317).\n\n` +
               `### Regressions\n\n| Benchmark | Before (ms) | After (ms) | Change | Severity |\n|---|---|---|---|---|\n`;
             for (const r of cmp.regressions || []) {
               const icon = r.severity === 'critical' ? '!!' : '!';

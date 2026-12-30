@@ -81,7 +81,7 @@ fn redact_url_userinfo(url: &str) -> Cow<'_, str> {
 // underlying engine (HNSW `ef_search`, allocation budget) can safely accept it.
 
 // Maximum length of an f32 vector at the FFI trust boundary.
-// Pre-existing: WASM 10_000_000 (`vantadb-wasm/src/lib.rs` legacy), Node
+// Pre-existing: WASM 10_000_000 (`vantadb/wasm/src/lib.rs` legacy), Node
 // `MAX_VEC_DIM * 4 = 40_000` (10k * sizeof(f32)). Take the larger.
 pub const MAX_F32_VEC_LEN: usize = 10_000_000;
 
@@ -140,7 +140,11 @@ pub enum SyncMode {
     /// prioritized over ingest speed (e.g., financial transactions).
     Always,
     /// Flushes data periodically to disk (default). Combines high throughput with
-    /// reasonable durability guarantees.
+    /// reasonable durability guarantees. With no explicit `flush_threshold`, it
+    /// syncs every 128 appended records (FIND-1045): up to 127 unsynced records
+    /// per shard (≤127 × `wal_shards`, ≈508 with the default 4) can be lost on
+    /// crash — pass an explicit threshold of 1 (or use `Always`) when zero
+    /// extra loss is required.
     #[default]
     Periodic,
     /// Disables explicit flushing to disk. Relies entirely on the OS page cache.
@@ -305,15 +309,161 @@ impl fmt::Debug for RbacCfg {
 pub struct RbacRoleCfg {
     /// Namespaces this role may read (and search/list/export).
     pub namespace_read: Vec<String>,
-    /// Namespaces this role may write (write covers delete in v0.9.0;
-    /// action-level separation is FIND-301).
+    /// Namespaces this role may write.
     pub namespace_write: Vec<String>,
+    /// Namespaces this role may delete (FIND-301). Additive: a role that
+    /// declares nothing here still deletes through [`Self::namespace_write`]
+    /// (backward compatibility); an explicit entry grants delete on its own.
+    pub namespace_delete: Vec<String>,
 }
 
 /// Compat alias: `RbacConfig` es el nombre historico; `RbacCfg` es el canonico F3C.
 // Sin shims de env aqui — solo alias de tipo (cero costo, cero divergencia).
 pub type RbacConfig = RbacCfg;
 pub type StorageConfig = StorageCfg;
+
+/// FIND-304: load [`RbacCfg`] from the TOML file named by
+/// `VANTADB_RBAC_FILE` (`None`/empty = no file, the default).
+///
+/// Accepted shape (the `[rbac_config.*]` spelling is what
+/// `docs/user/operations/hardening.md` documented before this loader existed;
+/// `[rbac]` is the canonical short form):
+///
+/// ```toml
+/// [rbac.token_role_map]
+/// "sk-tenant-a" = "tenant_alpha"
+///
+/// [rbac.roles.tenant_alpha]
+/// namespace_read = ["alpha"]
+/// namespace_write = ["alpha"]
+/// namespace_delete = []
+/// ```
+///
+/// A document whose top level is the RBAC table itself (`[token_role_map]` /
+/// `[roles.<name>]`) is also accepted. Every failure (unreadable file,
+/// malformed TOML, wrong types) warns and falls back to
+/// [`RbacCfg::default`] — fail closed: a broken file grants no credential,
+/// and tokens are never logged.
+fn rbac_config_from_path(path: Option<&str>) -> RbacCfg {
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return RbacCfg::default();
+    };
+    #[cfg(feature = "cli")]
+    {
+        match std::fs::read_to_string(path) {
+            Ok(content) => match rbac_config_from_toml(&content) {
+                Ok(cfg) => {
+                    debug!(
+                        tokens = cfg.token_role_map.len(),
+                        roles = cfg.roles.len(),
+                        "VANTADB_RBAC_FILE"
+                    );
+                    cfg
+                }
+                Err(error) => {
+                    warn!("Invalid VANTADB_RBAC_FILE={path:?} ({error}) - ignoring");
+                    RbacCfg::default()
+                }
+            },
+            Err(error) => {
+                warn!("Cannot read VANTADB_RBAC_FILE={path:?} ({error}) - ignoring");
+                RbacCfg::default()
+            }
+        }
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        // `toml` is an optional dependency of the `cli` feature: without it
+        // the file cannot be parsed. Fail closed loudly instead of silently.
+        warn!(
+            "VANTADB_RBAC_FILE={path:?} is set but TOML support is not compiled in \
+             (the `toml` dependency ships with the `cli` feature) - ignoring"
+        );
+        RbacCfg::default()
+    }
+}
+
+/// FIND-304: parse the RBAC TOML document (shape documented on
+/// [`rbac_config_from_path`]).
+#[cfg(feature = "cli")]
+fn rbac_config_from_toml(content: &str) -> Result<RbacCfg, String> {
+    // `Error::message()` only: its `Display` echoes the offending document line
+    // (a token lives there) and this error reaches a `warn!`.
+    let document: toml::Table = toml::from_str(content).map_err(|e| e.message().to_string())?;
+    match (document.get("rbac"), document.get("rbac_config")) {
+        (Some(_), Some(_)) => Err("declare either [rbac] or [rbac_config], not both".to_string()),
+        (Some(section), None) | (None, Some(section)) => rbac_section_from_toml(section),
+        // Bare document: the top level is the RBAC table itself.
+        (None, None) => {
+            let value = toml::Value::Table(document);
+            rbac_section_from_toml(&value)
+        }
+    }
+}
+
+/// FIND-304: one RBAC table (`token_role_map` + `roles`).
+#[cfg(feature = "cli")]
+fn rbac_section_from_toml(section: &toml::Value) -> Result<RbacCfg, String> {
+    let table = section
+        .as_table()
+        .ok_or("the `rbac` section must be a TOML table")?;
+    let mut cfg = RbacCfg::default();
+
+    if let Some(map) = table.get("token_role_map") {
+        for (token, role) in map
+            .as_table()
+            .ok_or("rbac.token_role_map must be a table")?
+        {
+            if token.is_empty() {
+                // An empty key would authenticate `Authorization: Bearer `
+                // (empty token) for whatever role it maps to.
+                return Err("rbac.token_role_map keys must be non-empty tokens".to_string());
+            }
+            let role = role
+                .as_str()
+                .ok_or("rbac.token_role_map values must be strings")?;
+            cfg.token_role_map.insert(token.clone(), role.to_string());
+        }
+    }
+
+    if let Some(roles) = table.get("roles") {
+        for (name, role) in roles.as_table().ok_or("rbac.roles must be a table")? {
+            cfg.roles
+                .insert(name.clone(), rbac_role_from_toml(name, role)?);
+        }
+    }
+
+    Ok(cfg)
+}
+
+/// FIND-304: one operator-declared role (`namespace_{read,write,delete}`).
+#[cfg(feature = "cli")]
+fn rbac_role_from_toml(name: &str, role: &toml::Value) -> Result<RbacRoleCfg, String> {
+    let role = role
+        .as_table()
+        .ok_or_else(|| format!("rbac.roles[{name:?}] must be a table"))?;
+    let mut cfg = RbacRoleCfg::default();
+    for (field, target) in [
+        ("namespace_read", &mut cfg.namespace_read),
+        ("namespace_write", &mut cfg.namespace_write),
+        ("namespace_delete", &mut cfg.namespace_delete),
+    ] {
+        let Some(list) = role.get(field) else {
+            continue;
+        };
+        for item in list
+            .as_array()
+            .ok_or_else(|| format!("rbac.roles[{name:?}].{field} must be an array"))?
+        {
+            target.push(
+                item.as_str()
+                    .ok_or_else(|| format!("rbac.roles[{name:?}].{field} entries must be strings"))?
+                    .to_string(),
+            );
+        }
+    }
+    Ok(cfg)
+}
 
 /// Storage domain view (F3C C2): organizacion interna; fuente unica sigue en [`Config`] plano.
 #[derive(Clone)]
@@ -573,6 +723,9 @@ impl LlmCfg {
     ///
     /// A non-empty `model_dir` overrides `VANTADB_LOCAL_MODEL` (an explicit
     /// argument wins over the environment); an empty one keeps the env value.
+    ///
+    /// The path it carries is raw: [`resolve_model_location`] decides where it
+    /// lives (cwd → exe dir → data dir) at the point of use.
     // Compiled only where it is used: the local provider (`embed-local` /
     // `remote-inference`) and the unit tests that pin the contract.
     // `LocalOnnxProvider` (el unico consumidor) es `embed-local`: en un build solo
@@ -625,33 +778,353 @@ fn home_data_dir(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     crate::utils::env_value(home).map(|h| PathBuf::from(h).join(".vantadb"))
 }
 
+/// Discovery defaults (model dirs) applied ONLY when no path is configured.
+///
+/// FIND-698: these are a fallback for `Unset`, never a repair for a wrong
+/// configured path.
+const DISCOVERY_MODEL_DIRS: [&str; 3] = [
+    "embeddings/models/multilingual-e5-small/onnx",
+    "embeddings/models/embeddinggemma-2/onnx",
+    "embeddings/models/embeddinggemma-300m/onnx",
+];
+
+/// Discovery defaults (tokenizer dirs), mirroring [`DISCOVERY_MODEL_DIRS`].
+const DISCOVERY_TOKENIZER_DIRS: [&str; 3] = [
+    "embeddings/models/multilingual-e5-small",
+    "embeddings/models/embeddinggemma-2",
+    "embeddings/models/embeddinggemma-300m",
+];
+
+fn discovery_model_dirs() -> Vec<PathBuf> {
+    DISCOVERY_MODEL_DIRS.iter().map(PathBuf::from).collect()
+}
+
+/// Where the local ONNX model lives, decided by ONE contract (FIND-704).
+///
+/// Precedence, in order:
+/// 1. an empty/whitespace path → [`Unset`](ModelLocation::Unset): the
+///    discovery defaults apply;
+/// 2. an absolute path → [`Resolved`](ModelLocation::Resolved) exactly as
+///    configured (the user owns absolute paths; whether it loads is the
+///    loader's business);
+/// 3. a relative path → the first existing candidate under
+///    `local_model_bases` (cwd → executable dir → `~/.vantadb`);
+/// 4. nothing exists → [`ConfiguredMissing`](ModelLocation::ConfiguredMissing),
+///    preserving the configured value and, for diagnosis only, the first
+///    discovery default present on disk.
+///
+/// The discovery defaults are NEVER applied to a configured path: doing so
+/// loaded an unrelated model in strict mode and returned real vectors
+/// (FIND-698).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelLocation {
+    /// The path exists (absolute paths are taken as configured).
+    Resolved(PathBuf),
+    /// A non-empty path was configured but no base contains it.
+    ConfiguredMissing {
+        /// What the user configured, untouched.
+        configured: PathBuf,
+        /// First hardcoded discovery default present on disk. Diagnostic
+        /// only: it is reported, never loaded.
+        discovered: Option<PathBuf>,
+    },
+    /// No path configured: the discovery defaults apply.
+    Unset,
+}
+
+impl ModelLocation {
+    /// The model dir the loader uses.
+    ///
+    /// Preserves the historical `resolve_local_model_path` output: a
+    /// configured-but-missing path is returned as configured so the error
+    /// message keeps naming what the user set.
+    pub fn model_dir(&self) -> &Path {
+        match self {
+            Self::Resolved(path) => path,
+            Self::ConfiguredMissing { configured, .. } => configured,
+            Self::Unset => Path::new(""),
+        }
+    }
+
+    /// One-line explanation naming every path involved (configured and, when
+    /// present, the discovery default that will NOT be used).
+    pub fn diagnostic(&self) -> String {
+        match self {
+            Self::Resolved(path) => format!("model dir '{}'", path.display()),
+            Self::ConfiguredMissing {
+                configured,
+                discovered: Some(discovered),
+            } => format!(
+                "configured model dir '{}' not found under cwd, exe dir or data dir; \
+                 a default model exists at '{}' but is never applied to a configured path",
+                configured.display(),
+                discovered.display()
+            ),
+            Self::ConfiguredMissing {
+                configured,
+                discovered: None,
+            } => format!(
+                "configured model dir '{}' not found under cwd, exe dir or data dir",
+                configured.display()
+            ),
+            Self::Unset => "no local model path configured: discovery defaults apply".to_string(),
+        }
+    }
+
+    /// Pure resolver: `bases` and `discovery` are injected so the precedence
+    /// table is testable without mutating the process cwd or environment.
+    fn resolve(raw: &str, bases: &[PathBuf], discovery: &[PathBuf]) -> Self {
+        // FIND-703: an unset path must stay unset. `Path::new("").join("..")`
+        // resolves to the cwd, which made every "is it empty?" discovery branch
+        // unreachable and silently pointed the loader at the launch directory.
+        if raw.trim().is_empty() {
+            return Self::Unset;
+        }
+        let configured = Path::new(raw);
+        if configured.is_absolute() {
+            return Self::Resolved(configured.to_path_buf());
+        }
+        if let Some(found) = bases
+            .iter()
+            .map(|b| b.join(configured))
+            .find(|c| c.exists())
+        {
+            return Self::Resolved(found);
+        }
+        Self::ConfiguredMissing {
+            configured: configured.to_path_buf(),
+            discovered: discovery.iter().find(|d| d.is_dir()).cloned(),
+        }
+    }
+}
+
+/// Resolve `local_model_path` with the documented precedence (FIND-704).
+pub fn resolve_model_location(raw: &str) -> ModelLocation {
+    let location = ModelLocation::resolve(raw, &local_model_bases(), &discovery_model_dirs());
+    if let ModelLocation::ConfiguredMissing { configured, .. } = &location {
+        debug!(
+            model_path = %configured.display(),
+            "local model path not found under cwd, exe dir or data dir; keeping the configured value"
+        );
+    }
+    location
+}
+
 /// Resolve `local_model_path` against `local_model_bases`.
 ///
 /// Absolute paths are returned untouched, and so is a relative path that no
 /// candidate contains: the error message must keep naming what the user
 /// configured instead of a path this function invented.
+///
+/// Thin wrapper over [`resolve_model_location`] for the callers that only
+/// need the dir (FIND-704 keeps the historical output byte for byte).
+///
+/// Kept for compatibility: new code should use [`resolve_model_location`],
+/// which distinguishes a resolved dir from a configured-but-missing one.
 pub fn resolve_local_model_path(raw: &str) -> PathBuf {
-    // FIND-703: an unset path must stay unset. `Path::new("").join("..")`
-    // resolves to the cwd, which made every "is it empty?" discovery branch
-    // unreachable and silently pointed the loader at the launch directory.
-    if raw.trim().is_empty() {
-        return PathBuf::new();
+    resolve_model_location(raw).model_dir().to_path_buf()
+}
+
+/// Candidate ONNX weights paths in commit order (FIND-704: the single list).
+///
+/// `llm` loads from it, `embedding_health` probes it and the MCP crate checks
+/// presence through [`model_files_present`] — no caller keeps its own copy.
+/// The hardcoded model dirs are a DISCOVERY fallback for an unset model dir,
+/// never a repair for a wrong one (FIND-698).
+pub(crate) fn model_path_candidates(model_dir: &str) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        Path::new(model_dir).join("model.onnx"),
+        Path::new(model_dir).join("onnx/model.onnx"),
+        Path::new(model_dir).join("model_int8.onnx"),
+    ];
+    if model_dir.trim().is_empty() {
+        candidates.extend(
+            DISCOVERY_MODEL_DIRS
+                .iter()
+                .map(|d| Path::new(d).join("model.onnx")),
+        );
     }
-    let configured = Path::new(raw);
-    if configured.is_absolute() {
-        return configured.to_path_buf();
+    candidates
+}
+
+/// Tokenizer candidates that mirror [`model_path_candidates`] (FIND-703):
+/// same discovery gate, so a partial install can never pair model A's weights
+/// with model B's tokenizer.
+pub(crate) fn tokenizer_candidates(model_dir: &str) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        Path::new(model_dir).join("tokenizer.json"),
+        Path::new(model_dir).join("../tokenizer.json"),
+        Path::new(model_dir).join("../../tokenizer.json"),
+    ];
+    if model_dir.trim().is_empty() {
+        candidates.extend(
+            DISCOVERY_TOKENIZER_DIRS
+                .iter()
+                .map(|d| Path::new(d).join("tokenizer.json")),
+        );
     }
-    for base in local_model_bases() {
-        let candidate = base.join(configured);
-        if candidate.exists() {
-            return candidate;
+    candidates
+}
+
+/// The ONNX weights file a session would commit, in candidate order plus the
+/// recursive fallback.
+///
+/// FIND-642: the budget estimate must price the file that actually loads.
+/// FIND-179: "is a model installed here?" must be the loader's answer, not a
+/// second copy of the candidate list.
+pub(crate) fn resolve_model_path(model_dir: &str) -> Option<PathBuf> {
+    for p in model_path_candidates(model_dir) {
+        if p.exists() {
+            return Some(p);
         }
     }
-    debug!(
-        model_path = raw,
-        "local model path not found under cwd, exe dir or data dir; keeping the configured value"
-    );
-    configured.to_path_buf()
+    // Recursive fallback (mirrors the loader): first *.onnx under model_dir,
+    // else model.onnx one level down.
+    if let Ok(dir) = std::fs::read_dir(model_dir) {
+        for e in dir.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("onnx") {
+                return Some(path);
+            }
+            let sub = path.join("model.onnx");
+            if sub.exists() {
+                return Some(sub);
+            }
+        }
+    }
+    None
+}
+
+/// True when both weights and a tokenizer would be found for `model_dir`.
+///
+/// One answer for the MCP presence check (FIND-704) instead of a third copy
+/// of the candidate list in `vantadb-mcp`.
+pub fn model_files_present(model_dir: &str) -> bool {
+    resolve_model_path(model_dir).is_some()
+        && tokenizer_candidates(model_dir).iter().any(|p| p.exists())
+}
+
+/// Resolve which ONNX Runtime dylib `ort` would load.
+///
+/// Mirrors `ort`'s own selection (`ORT_DYLIB_PATH` wins, else the platform
+/// default searched via PATH): pure, touches no `ort` globals, unit-tested.
+///
+/// FIND-704: the ONE implementation. `llm` (session loader) and
+/// `embedding_health` (probe) consume it instead of keeping literal copies
+/// that can drift.
+///
+/// Gated on `embed-local`: outside that feature nothing loads `ort`, and an
+/// ungated copy trips `-D dead-code` in the default build (measured by the
+/// pre-commit clippy gate).
+#[cfg(feature = "embed-local")]
+pub(crate) fn resolve_ort_dylib_path() -> PathBuf {
+    match env::var("ORT_DYLIB_PATH") {
+        Ok(s) if !s.is_empty() => PathBuf::from(s),
+        _ => {
+            #[cfg(target_os = "windows")]
+            {
+                let candidates = [
+                    Path::new(".venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"),
+                    Path::new(
+                        "vantadb-python/.venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll",
+                    ),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return c.to_path_buf();
+                    }
+                }
+                PathBuf::from("onnxruntime.dll")
+            }
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+            {
+                let candidates = [
+                    Path::new(".venv/lib/site-packages/onnxruntime/capi/libonnxruntime.so"),
+                    Path::new(
+                        "vantadb-python/.venv/lib/site-packages/onnxruntime/capi/libonnxruntime.so",
+                    ),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return c.to_path_buf();
+                    }
+                }
+                PathBuf::from("libonnxruntime.so")
+            }
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                let candidates = [
+                    Path::new(".venv/lib/site-packages/onnxruntime/capi/libonnxruntime.dylib"),
+                    Path::new(
+                        "vantadb-python/.venv/lib/site-packages/onnxruntime/capi/libonnxruntime.dylib",
+                    ),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return c.to_path_buf();
+                    }
+                }
+                PathBuf::from("libonnxruntime.dylib")
+            }
+            #[cfg(not(any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "android",
+                target_os = "freebsd",
+                target_os = "macos",
+                target_os = "ios"
+            )))]
+            {
+                PathBuf::from("onnxruntime")
+            }
+        }
+    }
+}
+
+/// Base directories tried for repository assets (`embeddings/...`), in order.
+///
+/// The assets live in the checkout, are junctioned into the data dir by
+/// `scripts/setup-embeddings.ps1`, and the MCP server runs with both the repo
+/// root and a package dir as cwd (`vantadb-mcp`), so the parent of the cwd and
+/// the compile-time crate root are real answers too. cwd first: a checkout in
+/// the launch directory wins.
+fn asset_bases() -> Vec<PathBuf> {
+    let mut bases = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        bases.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            bases.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bases.push(dir.to_path_buf());
+        }
+    }
+    if let Some(data_dir) = home_data_dir(crate::utils::env_chain(
+        env::var_os("HOME"),
+        env::var_os("USERPROFILE"),
+    )) {
+        bases.push(data_dir);
+    }
+    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    bases
+}
+
+/// Candidate paths for an asset relative to `embeddings/` (e.g. `manifest.json`
+/// or `models/<id>/onnx`), in precedence order.
+pub fn embeddings_asset_candidates(rel: &str) -> Vec<PathBuf> {
+    asset_bases()
+        .into_iter()
+        .map(|base| base.join("embeddings").join(rel))
+        .collect()
+}
+
+/// First existing candidate for `rel` under `embeddings/`.
+pub fn resolve_embeddings_asset(rel: &str) -> Option<PathBuf> {
+    embeddings_asset_candidates(rel)
+        .into_iter()
+        .find(|p| p.exists())
 }
 
 impl Default for EvictionCfg {
@@ -681,6 +1154,63 @@ impl Default for PoolCfg {
             batch_size: None,
             insert_lock_timeout_ms: 5000,
             file_lock_timeout_ms: 1000,
+        }
+    }
+}
+
+/// Audit requirement for the memory surface (proof-of-write).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryGovernanceAudit {
+    /// Append the audit event synchronously before the commit; a missing sink
+    /// fails the write. The default.
+    #[default]
+    Required,
+    /// A sink failure is logged (`warn!`) and the write continues — a declared
+    /// degraded mode, never a silent no-op.
+    BestEffort,
+}
+
+impl MemoryGovernanceAudit {
+    /// Parse from an env value (case-insensitive). Unknown values fall back to
+    /// [`MemoryGovernanceAudit::Required`] (fail-closed).
+    pub fn from_env_value(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "best_effort" | "best-effort" => MemoryGovernanceAudit::BestEffort,
+            _ => MemoryGovernanceAudit::Required,
+        }
+    }
+}
+
+/// Memory-governance configuration (proof-of-write admission policy).
+///
+/// The nested `memory_governance` block of [`Config`]. The `strict` and `audit`
+/// defaults make the memory surface fail-closed: a rejection is an error, and a
+/// required-but-unavailable audit sink rejects the write before commit.
+#[derive(Debug, Clone)]
+pub struct MemoryGovernanceCfg {
+    /// When `true` (default), a policy rejection is a hard `Err`. `false` keeps
+    /// audit and classification but does not block the write on a policy
+    /// rejection — the only rollback valve.
+    pub strict: bool,
+    /// Whether the audit event is required (default) or best-effort.
+    pub audit: MemoryGovernanceAudit,
+    /// External instruction origins that **extend** the immutable pipeline
+    /// built-ins; never replaces them. Empty by default.
+    pub instruction_origins: Vec<String>,
+    /// Hard payload ceiling in bytes. `None` (default) = no limit.
+    pub max_payload_bytes: Option<usize>,
+    /// Namespaces explicitly denied. Empty by default.
+    pub denied_namespaces: Vec<String>,
+}
+
+impl Default for MemoryGovernanceCfg {
+    fn default() -> Self {
+        Self {
+            strict: true,
+            audit: MemoryGovernanceAudit::Required,
+            instruction_origins: Vec::new(),
+            max_payload_bytes: None,
+            denied_namespaces: Vec::new(),
         }
     }
 }
@@ -793,6 +1323,12 @@ impl From<&Config> for RbacCfg {
     }
 }
 
+impl From<&Config> for MemoryGovernanceCfg {
+    fn from(cfg: &Config) -> Self {
+        cfg.memory_governance.clone()
+    }
+}
+
 impl Config {
     /// Vista de dominio storage (F3C fachada A: sin duplicar estado, construida al vuelo).
     pub fn storage_cfg(&self) -> StorageCfg {
@@ -817,6 +1353,10 @@ impl Config {
     /// Vista de dominio rbac (Q1=B propio).
     pub fn rbac_cfg(&self) -> RbacCfg {
         RbacCfg::from(self)
+    }
+    /// Vista de dominio memory_governance (proof-of-write).
+    pub fn memory_governance_cfg(&self) -> MemoryGovernanceCfg {
+        MemoryGovernanceCfg::from(self)
     }
 }
 
@@ -957,9 +1497,10 @@ pub struct Config {
     /// updates and same-key rewrites never count). `None` (default) =
     /// unlimited. Configured via `VANTADB_MAX_RECORDS_PER_NAMESPACE`
     /// (`0` also means unlimited). Enforced on `put`/`put_batch`/
-    /// `put_record_exact` (the JSONL import path); the `.vdbdump` bulk-import
-    /// path is exempt in 0.9.0 — it bypasses both the check and the
-    /// text-index counter (FIND-304). Best-effort under concurrency — the
+    /// `put_record_exact` (the JSONL import path) and on the `.vdbdump`
+    /// bulk-import path (pre-checked over the whole payload before any chunk
+    /// is written; the text namespace counter is updated as it imports,
+    /// FIND-304). Best-effort under concurrency — the
     /// isolation barrier is namespace-scoped RBAC, this is a resource control.
     pub max_records_per_namespace: Option<u64>,
     /// Hard limit on records per namespace (TEC-14b). None = unlimited.
@@ -1107,6 +1648,14 @@ pub struct Config {
     /// disables the automatic deadline. Never promotes by itself (I1).
     /// Configured via `VANTADB_QUARANTINE_REVIEW_DEFAULT_DAYS` (default: 30).
     pub quarantine_review_default_days: u32,
+    /// FIND-1066: per-namespace cap on quarantined records. When set, a write
+    /// that would enter a NEW record into quarantine (admission auto-quarantine
+    /// or explicit `quarantine_apply`) is rejected with `ResourceLimit` once
+    /// the namespace queue is full — the explicit policy for a full queue is
+    /// "reject, never silently drop content under review" (ADR-046 §D5).
+    /// `None` (default) = unbounded (legacy behavior). Configured via
+    /// `VANTADB_MAX_QUARANTINED_RECORDS` (`0` disables).
+    pub max_quarantined_records: Option<usize>,
     /// Selective-abstention threshold (ADR-046 §D2, SCH-05): when set (finite,
     /// within `[0,1]`), search results below the threshold are dropped and an
     /// empty result set carries an explicit `abstained` signal instead of
@@ -1256,6 +1805,9 @@ pub struct Config {
     /// feature instead of storing a vectorless record. Configured via
     /// `VANTADB_EMBED_ON_PUT`.
     pub embed_on_put: bool,
+    /// Memory-governance admission policy (proof-of-write). See
+    /// [`MemoryGovernanceCfg`].
+    pub memory_governance: MemoryGovernanceCfg,
     /// Hot-reloadable config snapshot.
     ///
     /// When `cfg(feature = "hot-reload")` is enabled, a background watcher
@@ -1329,6 +1881,7 @@ impl fmt::Debug for Config {
                 "quarantine_review_default_days",
                 &self.quarantine_review_default_days,
             )
+            .field("max_quarantined_records", &self.max_quarantined_records)
             .field("confidence_threshold", &self.confidence_threshold)
             .field("ttl_sweep_interval_ms", &self.ttl_sweep_interval_ms)
             .field("self_healing", &self.self_healing)
@@ -1358,7 +1911,8 @@ impl fmt::Debug for Config {
             .field("segment_optimizer", &self.segment_optimizer)
             .field("enable_json_shredding", &self.enable_json_shredding)
             .field("dedup_policy", &self.dedup_policy)
-            .field("embed_on_put", &self.embed_on_put);
+            .field("embed_on_put", &self.embed_on_put)
+            .field("memory_governance", &self.memory_governance);
         #[cfg(feature = "hot-reload")]
         s.field("hot_reload_config", &self.hot_reload_config);
         s.finish()
@@ -1789,6 +2343,15 @@ impl Default for Config {
                 debug!(val = v, "VANTADB_QUARANTINE_REVIEW_DEFAULT_DAYS");
                 v
             },
+            max_quarantined_records: {
+                // `VANTADB_MAX_QUARANTINED_RECORDS=0` disables the cap entirely.
+                let v = parse_env_or::<u32>("VANTADB_MAX_QUARANTINED_RECORDS", 0)
+                    .try_into()
+                    .ok()
+                    .filter(|&n: &usize| n > 0);
+                debug!(val = ?v, "VANTADB_MAX_QUARANTINED_RECORDS");
+                v
+            },
             confidence_threshold: {
                 let raw = env::var("VANTADB_CONFIDENCE_THRESHOLD").ok();
                 let v = raw.as_deref().and_then(|s| match s.trim().parse::<f32>() {
@@ -1960,7 +2523,7 @@ impl Default for Config {
                 debug!(?v, "VANTADB_DASHBOARD_DIR");
                 v
             },
-            rbac_config: RbacConfig::default(),
+            rbac_config: rbac_config_from_path(env::var("VANTADB_RBAC_FILE").ok().as_deref()),
             segment_optimizer: SegmentOptimizerConfig::default(),
             enable_json_shredding: {
                 match env::var("VANTADB_ENABLE_JSON_SHREDDING") {
@@ -1984,6 +2547,41 @@ impl Default for Config {
                     }
                     Err(_) => false,
                 }
+            },
+            memory_governance: {
+                let v = MemoryGovernanceCfg {
+                    strict: match env::var("VANTADB_MEMORY_GOVERNANCE_STRICT") {
+                        Ok(s) => !matches!(s.trim().to_lowercase().as_str(), "0" | "false" | "no"),
+                        Err(_) => true,
+                    },
+                    audit: env::var("VANTADB_MEMORY_GOVERNANCE_AUDIT")
+                        .ok()
+                        .map(|s| MemoryGovernanceAudit::from_env_value(&s))
+                        .unwrap_or(MemoryGovernanceAudit::Required),
+                    instruction_origins: env::var("VANTADB_MEMORY_GOVERNANCE_INSTRUCTION_ORIGINS")
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    max_payload_bytes: parse_env_or::<u32>(
+                        "VANTADB_MEMORY_GOVERNANCE_MAX_PAYLOAD_BYTES",
+                        0,
+                    )
+                    .try_into()
+                    .ok()
+                    .filter(|&n: &usize| n > 0),
+                    denied_namespaces: env::var("VANTADB_MEMORY_GOVERNANCE_DENIED_NAMESPACES")
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                };
+                debug!(?v, "VANTADB_MEMORY_GOVERNANCE_*");
+                v
             },
             #[cfg(feature = "hot-reload")]
             hot_reload_config: Arc::new(RwLock::new(HotReloadConfig::default())),
@@ -2645,6 +3243,71 @@ mod tests {
         assert!(cfg.allowed_origins.is_empty());
     }
 
+    // ── Memory governance (proof-of-write) ────────────────────
+
+    #[test]
+    fn test_memory_governance_defaults_are_fail_closed() {
+        let cfg = Config::default().memory_governance;
+        assert!(cfg.strict, "strict defaults true");
+        assert_eq!(cfg.audit, MemoryGovernanceAudit::Required);
+        assert!(cfg.instruction_origins.is_empty());
+        assert_eq!(cfg.max_payload_bytes, None);
+        assert!(cfg.denied_namespaces.is_empty());
+    }
+
+    #[test]
+    fn test_memory_governance_cfg_default_matches_config_default() {
+        assert_eq!(
+            MemoryGovernanceCfg::default().strict,
+            Config::default().memory_governance.strict
+        );
+        assert_eq!(
+            MemoryGovernanceCfg::default().audit,
+            Config::default().memory_governance.audit
+        );
+    }
+
+    #[test]
+    fn test_memory_governance_audit_from_env_value() {
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("required"),
+            MemoryGovernanceAudit::Required
+        );
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("best_effort"),
+            MemoryGovernanceAudit::BestEffort
+        );
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("best-effort"),
+            MemoryGovernanceAudit::BestEffort
+        );
+        assert_eq!(
+            MemoryGovernanceAudit::from_env_value("garbage"),
+            MemoryGovernanceAudit::Required,
+            "unknown audit values fail closed to Required"
+        );
+    }
+
+    #[test]
+    fn test_memory_governance_cfg_view_matches_field() {
+        let cfg = Config::default();
+        let view = cfg.memory_governance_cfg();
+        assert_eq!(view.strict, cfg.memory_governance.strict);
+        assert_eq!(view.audit, cfg.memory_governance.audit);
+        assert_eq!(
+            view.instruction_origins,
+            cfg.memory_governance.instruction_origins
+        );
+        assert_eq!(
+            view.max_payload_bytes,
+            cfg.memory_governance.max_payload_bytes
+        );
+        assert_eq!(
+            view.denied_namespaces,
+            cfg.memory_governance.denied_namespaces
+        );
+    }
+
     // ── Builder methods ───────────────────────────────────────
 
     #[test]
@@ -3065,6 +3728,143 @@ mod tests {
         assert_eq!(with.rbac_cfg().token_role_map.get("tok").unwrap(), "admin");
     }
 
+    // ── FIND-304: RBAC desde TOML (VANTADB_RBAC_FILE) ─────────
+
+    /// Write `content` to a temp `rbac.toml` and return (dir guard, path).
+    #[cfg(feature = "cli")]
+    fn rbac_toml_fixture(content: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rbac.toml");
+        std::fs::write(&path, content).expect("write rbac fixture");
+        (dir, path)
+    }
+
+    /// Canonical `[rbac]` section: N tokens + operator-declared roles.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_loads_token_role_map_and_roles() {
+        let (_dir, path) = rbac_toml_fixture(
+            r#"
+[rbac.token_role_map]
+"sk-tenant-a" = "tenant_alpha"
+
+[rbac.roles.tenant_alpha]
+namespace_read = ["alpha"]
+namespace_write = ["alpha", "beta"]
+namespace_delete = ["alpha"]
+"#,
+        );
+
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+
+        assert_eq!(
+            cfg.token_role_map.get("sk-tenant-a").map(String::as_str),
+            Some("tenant_alpha")
+        );
+        let role = cfg.roles.get("tenant_alpha").expect("role parsed");
+        assert_eq!(role.namespace_read, vec!["alpha"]);
+        assert_eq!(role.namespace_write, vec!["alpha", "beta"]);
+        assert_eq!(role.namespace_delete, vec!["alpha"]);
+    }
+
+    /// The `[rbac_config.*]` spelling documented in hardening.md keeps working.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_accepts_documented_rbac_config_section() {
+        let (_dir, path) = rbac_toml_fixture(
+            r#"
+[rbac_config.token_role_map]
+"sk-reader" = "reader"
+"#,
+        );
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert_eq!(
+            cfg.token_role_map.get("sk-reader").map(String::as_str),
+            Some("reader")
+        );
+    }
+
+    /// A bare document (no wrapper section) is the RBAC table itself.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_accepts_bare_document() {
+        let (_dir, path) = rbac_toml_fixture(
+            r#"
+[roles.tenant_beta]
+namespace_read = ["beta"]
+"#,
+        );
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert_eq!(
+            cfg.roles
+                .get("tenant_beta")
+                .map(|r| r.namespace_read.clone()),
+            Some(vec!["beta".to_string()])
+        );
+    }
+
+    /// Broken input fails closed: no credentials, no panic.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_invalid_input_falls_back_to_default() {
+        let missing = rbac_config_from_path(Some("no/such/rbac-file.toml"));
+        assert!(missing.token_role_map.is_empty() && missing.roles.is_empty());
+
+        let (_dir, path) = rbac_toml_fixture("this is [ not toml");
+        let malformed = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert!(malformed.token_role_map.is_empty() && malformed.roles.is_empty());
+    }
+
+    /// No env value (or an empty one) keeps the pre-FIND-304 default.
+    #[test]
+    fn rbac_toml_unset_is_default() {
+        assert!(rbac_config_from_path(None).token_role_map.is_empty());
+        assert!(rbac_config_from_path(Some("  ")).token_role_map.is_empty());
+    }
+
+    /// Wrong types are config mistakes, not credentials: fail closed.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_wrong_types_fail_closed() {
+        for content in [
+            "[rbac]\ntoken_role_map = \"not-a-table\"\n",
+            "[rbac.token_role_map]\n\"sk-x\" = 1\n",
+            "[rbac.roles.tenant]\nnamespace_read = \"alpha\"\n",
+            "[rbac.roles]\ntenant = \"not-a-table\"\n",
+        ] {
+            let (_dir, path) = rbac_toml_fixture(content);
+            let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+            assert!(
+                cfg.token_role_map.is_empty() && cfg.roles.is_empty(),
+                "malformed config must grant nothing: {content}"
+            );
+        }
+    }
+
+    /// Two wrapper sections for the same table is ambiguous: rejected whole.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_rejects_both_sections() {
+        let (_dir, path) = rbac_toml_fixture(
+            "[rbac.token_role_map]\n\"sk-a\" = \"admin\"\n\
+             [rbac_config.token_role_map]\n\"sk-b\" = \"admin\"\n",
+        );
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert!(
+            cfg.token_role_map.is_empty(),
+            "an ambiguous document must grant nothing"
+        );
+    }
+
+    /// An empty token key would authenticate an empty Bearer: rejected.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn rbac_toml_rejects_empty_token_key() {
+        let (_dir, path) = rbac_toml_fixture("[rbac.token_role_map]\n\"\" = \"admin\"\n");
+        let cfg = rbac_config_from_path(Some(path.to_str().expect("utf8 path")));
+        assert!(cfg.token_role_map.is_empty());
+    }
+
     #[test]
     fn test_f3c_hot_reload_subset_intacto() {
         // Constraint inviolable C2D0: apply_to cubre los 8 campos, warn+default intactos.
@@ -3314,5 +4114,200 @@ mod tests {
             home_data_dir(Some(home.clone().into_os_string())),
             Some(home.join(".vantadb"))
         );
+    }
+
+    // ── FIND-704: one contract for the local model location ────────────
+    // The table is tested on injected bases (temp dirs), so it is
+    // deterministic: no test mutates the process cwd or HOME.
+
+    fn f704_tmp_base(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vantadb-f704-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn model_location_precedence_table() {
+        let b1 = f704_tmp_base("b1");
+        let b2 = f704_tmp_base("b2");
+        let b3 = f704_tmp_base("b3");
+        std::fs::create_dir_all(b2.join("m/onnx")).unwrap();
+        std::fs::create_dir_all(b3.join("m/onnx")).unwrap();
+        let bases = [b1.clone(), b2.clone(), b3.clone()];
+        let no_discovery: [PathBuf; 0] = [];
+
+        // 1. empty/whitespace → Unset (an unset path must stay unset, FIND-703).
+        assert_eq!(
+            ModelLocation::resolve("", &bases, &no_discovery),
+            ModelLocation::Unset
+        );
+        assert_eq!(
+            ModelLocation::resolve("   ", &bases, &no_discovery),
+            ModelLocation::Unset
+        );
+
+        // 2. absolute → taken as configured, even when it does not exist.
+        let abs = std::env::temp_dir().join("f704-no-such-abs");
+        assert_eq!(
+            ModelLocation::resolve(&abs.to_string_lossy(), &bases, &no_discovery),
+            ModelLocation::Resolved(abs.clone())
+        );
+
+        // 3. relative present in 2 bases → the FIRST base in order wins.
+        assert_eq!(
+            ModelLocation::resolve("m/onnx", &bases, &no_discovery),
+            ModelLocation::Resolved(b2.join("m/onnx"))
+        );
+
+        // 4. relative present nowhere → ConfiguredMissing keeps what was configured.
+        assert_eq!(
+            ModelLocation::resolve("nope", &bases, &no_discovery),
+            ModelLocation::ConfiguredMissing {
+                configured: PathBuf::from("nope"),
+                discovered: None,
+            }
+        );
+
+        // 5. discovery is diagnostic only: it is reported, never resolved.
+        let discovered = b3.join("default-model");
+        std::fs::create_dir_all(&discovered).unwrap();
+        let discovery = [discovered.clone()];
+        assert_eq!(
+            ModelLocation::resolve("nope", &bases, &discovery),
+            ModelLocation::ConfiguredMissing {
+                configured: PathBuf::from("nope"),
+                discovered: Some(discovered),
+            }
+        );
+
+        // 6. model_dir() preserves the historical resolve_local_model_path output.
+        assert_eq!(
+            ModelLocation::resolve("", &bases, &no_discovery).model_dir(),
+            Path::new("")
+        );
+        assert_eq!(
+            ModelLocation::resolve("nope", &bases, &no_discovery).model_dir(),
+            Path::new("nope")
+        );
+        assert_eq!(
+            ModelLocation::resolve("m/onnx", &bases, &no_discovery).model_dir(),
+            b2.join("m/onnx").as_path()
+        );
+
+        for d in [b1, b2, b3] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn model_location_diagnostic_names_both_paths() {
+        let missing = ModelLocation::ConfiguredMissing {
+            configured: PathBuf::from("cfg/onnx"),
+            discovered: Some(PathBuf::from("default/onnx")),
+        };
+        let msg = missing.diagnostic();
+        assert!(msg.contains("cfg/onnx"), "{msg}");
+        assert!(msg.contains("default/onnx"), "{msg}");
+
+        let solo = ModelLocation::ConfiguredMissing {
+            configured: PathBuf::from("cfg/onnx"),
+            discovered: None,
+        };
+        assert!(solo.diagnostic().contains("cfg/onnx"), "{solo:?}");
+
+        assert!(ModelLocation::Unset.diagnostic().contains("discovery"));
+        assert!(ModelLocation::Resolved(PathBuf::from("ok/onnx"))
+            .diagnostic()
+            .contains("ok/onnx"));
+    }
+
+    // FIND-703: the hardcoded defaults are discovery for an UNSET model dir
+    // only; a non-empty (even invalid) dir must resolve to nothing so strict
+    // mode fails closed instead of loading an unrelated model.
+    #[test]
+    fn model_path_candidates_gate_the_hardcoded_defaults() {
+        let unset = model_path_candidates("");
+        assert_eq!(
+            unset.len(),
+            6,
+            "unset dir must keep the 3 discovery fallbacks: {unset:?}"
+        );
+        let configured = model_path_candidates("no/such/model-dir-xyz");
+        assert_eq!(
+            configured.len(),
+            3,
+            "a configured dir must not fall back: {configured:?}"
+        );
+        assert!(
+            configured
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("embeddings/models")),
+            "configured dir leaked a hardcoded default: {configured:?}"
+        );
+        let tokens = tokenizer_candidates("no/such/model-dir-xyz");
+        assert!(
+            tokens
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("embeddings/models")),
+            "tokenizer candidates leaked a hardcoded default: {tokens:?}"
+        );
+        assert_eq!(tokenizer_candidates("").len(), 6);
+        // The two discovery lists must stay mirrored: each tokenizer dir is
+        // the parent of its ONNX dir (drift here re-opens FIND-703).
+        assert_eq!(DISCOVERY_MODEL_DIRS.len(), DISCOVERY_TOKENIZER_DIRS.len());
+        for (model, tokenizer) in DISCOVERY_MODEL_DIRS.iter().zip(DISCOVERY_TOKENIZER_DIRS) {
+            assert_eq!(
+                Path::new(model).parent(),
+                Some(Path::new(tokenizer)),
+                "discovery lists drifted: {model} vs {tokenizer}"
+            );
+        }
+    }
+
+    // FIND-100: la resolución del dylib respeta `ORT_DYLIB_PATH` (pura, sin globals ORT).
+    #[cfg(feature = "embed-local")]
+    #[test]
+    #[serial_test::serial]
+    fn f100_resolve_ort_dylib_path_honors_env() {
+        let env = crate::test_env::EnvScope::new();
+        env.set("ORT_DYLIB_PATH", "C:/custom/onnxruntime.dll");
+        assert_eq!(
+            resolve_ort_dylib_path(),
+            PathBuf::from("C:/custom/onnxruntime.dll")
+        );
+    }
+
+    #[test]
+    fn model_files_present_requires_weights_and_tokenizer() {
+        let dir = f704_tmp_base("files");
+        let dir_s = dir.to_string_lossy().into_owned();
+        assert!(!model_files_present(&dir_s), "empty dir has nothing");
+        std::fs::write(dir.join("model.onnx"), b"x").unwrap();
+        assert!(
+            !model_files_present(&dir_s),
+            "weights without tokenizer is a partial install"
+        );
+        std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
+        assert!(model_files_present(&dir_s), "weights + tokenizer = present");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The precedence the real bases give: cwd first (a checkout wins), then the
+    // executable dir and the data dir. Only the cwd case is deterministic in a
+    // test, and it is the one that documents the order.
+    #[test]
+    fn model_location_uses_cwd_first_for_the_checkout() {
+        let location = resolve_model_location("src");
+        match location {
+            ModelLocation::Resolved(path) => {
+                assert!(path.is_absolute() && path.ends_with("src"), "{path:?}");
+                assert_eq!(path, std::env::current_dir().unwrap().join("src"));
+            }
+            other => panic!("the checkout's src must resolve from the cwd: {other:?}"),
+        }
+        // Nothing matches: the configured string survives in the diagnostic.
+        let missing = resolve_model_location("no/such/model-dir-xyz");
+        assert!(matches!(missing, ModelLocation::ConfiguredMissing { .. }));
+        assert!(missing.diagnostic().contains("no/such/model-dir-xyz"));
     }
 }

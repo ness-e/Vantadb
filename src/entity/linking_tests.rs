@@ -259,6 +259,11 @@ fn linking_manual_mark_duplicate_forces_cluster() {
     assert_eq!(manual_decision.verdict, LinkVerdict::AutoLink);
     // The score is still reported for auditability (it was below threshold).
     assert!(manual_decision.bits < 0.0, "got {}", manual_decision.bits);
+    assert_eq!(
+        report.canonical_of("c"),
+        Some("a"),
+        "manual merges resolve like auto ones"
+    );
     assert!(
         !report
             .decisions
@@ -363,6 +368,85 @@ fn linking_rejects_invalid_input() {
     assert!(link_entities(std::slice::from_ref(&c), &config, &unknown).is_err());
     let self_link = [ManualLink::new("c", "c")];
     assert!(link_entities(std::slice::from_ref(&c), &config, &self_link).is_err());
+}
+
+#[test]
+fn linking_canonical_of_maps_members_and_none_for_unresolved() {
+    // a–b agree on two signals → auto cluster {a, b}, canonical "a".
+    let a = entity("a", vec![name("Alice Smith"), email("alice@x.com")]);
+    let b = entity("b", vec![name("alice smith"), email("ALICE@x.com")]);
+    // c shares one strong signal with a/b → review band, never merged.
+    let c = entity("c", vec![email("alice@x.com")]);
+    // z shares nothing → singleton, omitted from clusters.
+    let z = entity("z", vec![name("Zoe Quinn")]);
+
+    let report = link_entities(&[a, b, c, z], &LinkConfig::default(), &[]).expect("link");
+
+    assert_eq!(report.clusters.len(), 1);
+    assert_eq!(
+        report.canonical_of("a"),
+        Some("a"),
+        "the canonical member maps to itself (idempotent)"
+    );
+    assert_eq!(
+        report.canonical_of("b"),
+        Some("a"),
+        "a member maps to its cluster's canonical"
+    );
+    assert_eq!(
+        report.canonical_of("c"),
+        None,
+        "review-band-only ids are not resolved"
+    );
+    let c_verdicts: Vec<LinkVerdict> = report
+        .decisions
+        .iter()
+        .filter(|d| d.left == "c" || d.right == "c")
+        .map(|d| d.verdict)
+        .collect();
+    assert!(
+        !c_verdicts.is_empty() && c_verdicts.iter().all(|v| *v == LinkVerdict::Review),
+        "c stays in the review band, never merged: {c_verdicts:?}"
+    );
+    assert_eq!(
+        report.canonical_of("z"),
+        None,
+        "singletons are not resolved"
+    );
+    assert_eq!(
+        report.canonical_of("missing"),
+        None,
+        "unknown ids are not resolved"
+    );
+}
+
+#[test]
+fn linking_canonical_of_handles_multiple_clusters_and_empty_reports() {
+    // Two disjoint clusters: each member must resolve to ITS cluster's canonical,
+    // not to the first/last cluster in the report.
+    let a1 = entity("a1", vec![name("Alice Smith"), email("alice@x.com")]);
+    let a2 = entity("a2", vec![name("alice smith"), email("ALICE@x.com")]);
+    let b1 = entity("b1", vec![name("Bob Jones"), phone("+1 555 0100")]);
+    let b2 = entity("b2", vec![name("bob jones"), phone("15550100")]);
+
+    // Insertion order shuffled: the answer must not depend on it.
+    let entities = vec![a2, b2, a1, b1];
+    let report = link_entities(&entities, &LinkConfig::default(), &[]).expect("link");
+    assert_eq!(report.clusters.len(), 2);
+    assert_eq!(report.canonical_of("a1"), Some("a1"));
+    assert_eq!(report.canonical_of("a2"), Some("a1"));
+    assert_eq!(report.canonical_of("b1"), Some("b1"));
+    assert_eq!(report.canonical_of("b2"), Some("b1"));
+
+    // Reversing the input order yields the same resolution.
+    let mut reversed = entities;
+    reversed.reverse();
+    let report_reversed = link_entities(&reversed, &LinkConfig::default(), &[]).expect("link");
+    assert_eq!(report, report_reversed);
+
+    // Empty report: nothing resolves, no panic.
+    let empty = LinkReport::default();
+    assert_eq!(empty.canonical_of("anything"), None);
 }
 
 // ── field mapping helper ──

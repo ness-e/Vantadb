@@ -27,20 +27,23 @@ Default: `http://127.0.0.1:8080`
 
 ## Authentication
 
-Endpoints under `/api/` require a Bearer token if `api_key` is configured:
+Endpoints under `/api/` require a Bearer token when `api_key` (or `jwt_secret`) is configured:
 
 ```
 Authorization: Bearer <VANTADB_API_KEY>
 ```
 
-Without an API key (dev mode), requests pass through unauthenticated.
+Without an API key **and** without a JWT secret the server fails closed: protected
+requests are rejected with `401`. The explicit dev override `--allow-insecure`
+(`allow_insecure: true`) restores unauthenticated local serving and logs a warning
+once. `/health` is always public (liveness).
 
 ### Three identity levels
 
 | Level | Credential | Notes |
 |-------|-----------|-------|
 | **L1 — transport** | `Authorization: Bearer <token>` | The token is matched against `api_key` / `alt_api_key` (or a JWT via `jwt_secret`). |
-| **L2 — service** | Bearer token mapped to a service principal | Resolved by the auth middleware; authorizes downstream via its principal. |
+| **L2 — service** | Bearer token **plus** `x-vanta-service-id: <id>` | Registry-gated: a service id is only honored against a configured service registry. None exists today, so the header is rejected with `401` and never grants an identity. |
 | **L3 — user** | Bearer token **plus** `x-vanta-user-key: <user key>` | The key is resolved against the `user` principal (`src/server/state.rs`, `USER_KEY_HEADER`). Resolution is **deny-by-default**: a missing or unknown key fails closed with `401` and the hint `"Provide a valid x-vanta-user-key header."` |
 
 `x-vanta-user-key` is declared as the `userKey` security scheme in
@@ -58,9 +61,9 @@ authorizes it.
 loader yet). Two tenant credentials can be provisioned per server (primary
 `VANTADB_API_KEY` + rotation/alt `VANTADB_ALT_API_KEY`); N-credential
 provisioning is future work (FIND-304). Namespace-scoped roles are declared in
-`rbac.roles` (role name → `namespace_read` / `namespace_write` lists) and are
-registered **in addition to** the built-in `admin`/`reader`/`writer` roles —
-built-in names cannot be overridden.
+`rbac.roles` (role name → `namespace_read` / `namespace_write` /
+`namespace_delete` lists) and are registered **in addition to** the built-in
+`admin`/`reader`/`writer` roles — built-in names cannot be overridden.
 
 **Enforcement.** A credential whose role holds no global permission can only
 touch its granted namespaces. The namespace is read from the request path
@@ -87,6 +90,11 @@ Two clarifications on the semantics:
   to the coarse global check and was allowed; it now returns `403`.
 - `POST /api/v2/search` is a read operation: it requires a **read** grant
   (`namespace_read`), not a write grant.
+- **Delete is its own action (FIND-301).** `DELETE` requires
+  `namespace_delete` for the namespace; a role that does not declare it keeps
+  deleting through `namespace_write` (backward compatibility). The coarse
+  global check for delete stays write-class, so the built-in `writer` role
+  keeps its global semantics.
 
 | Surface | Namespace source | Scoped credential |
 |---|---|---|
@@ -94,6 +102,7 @@ Two clarifications on the semantics:
 | `POST /api/v2/records/{ns}/{key}/quarantine` | path | enforced (`apply`/`promote`/`reject` are namespace-scoped like the record ops) |
 | `POST /api/v2/records` | body (`namespace`) | enforced |
 | `POST /api/v2/records/batch` | body (every item) | enforced — any foreign namespace denies the whole batch |
+| `POST /api/v2/records/merge` | body (`namespace`) | enforced |
 | `DELETE /api/v2/records/{ns}/{key}` | path | enforced |
 | `DELETE /api/v2/records?namespace=&filter=` | query | enforced |
 | `GET /api/v2/list?namespace=` | query | enforced; no `namespace` → denied (all-namespaces fan-out needs a global role) |
@@ -120,13 +129,18 @@ belongs to the host/proxy layer (see `vanta-proxy` cost tracking).
 
 ## Response conventions
 
-- **Success envelope:** write endpoints return `{ "success": true, ... }`; errors return
-  `{ "success": false, "error": "<message>" }` with an optional `"hint"`.
+- **Success envelope:** write endpoints return `{ "success": true, ... }`.
+- **Errors:** engine/handler failures return RFC 9457 Problem Details as
+  `application/problem+json` (`type`/`title`/`status`/`detail`, plus the canonical
+  `VANTADB_*` `code` as an extension member). The auth/rate-limit middleware still
+  returns the legacy `{ "success": false, "error": "<message>" }` envelope with an
+  optional `"hint"`. See [Error responses](#error-responses).
 - **Metadata values are typed.** Record metadata values are tagged enums:
-  `{"topic": {"String": "intro"}}`. Plain JSON scalars (`{"topic": "intro"}`) are rejected
-  with a deserialization error listing the valid variants: `String`, `Int`, `Float`,
+  `{"topic": {"String": "intro"}}`; nested values use recursive
+  `{"Map": {…}}` / `{"Array": […]}`. The valid variants are `String`, `Int`, `Float`,
   `Bool`, `DateTime`, `ListString`, `ListInt`, `ListFloat`, `ListBool`, `ListDateTime`,
-  `Null`.
+  `Null`, `Map`, `Array`; plain JSON values are accepted on input and normalized to
+  that tagged form (EGO-05/EGO-10).
 - **Namespaces may contain `/`** (e.g. `agent/main`) — URL-encode path segments as
   `agent%2Fmain`.
 - **Rate limiting:** configurable via `rate_limit_rpm` (default 600 req/min). Exceeding it
@@ -236,7 +250,8 @@ query/import counters) plus per-namespace collection counts.
 
 Query the audit event log written when auditing is enabled. Query parameters: `namespace`,
 `op`, `outcome`, `limit` and the opaque `cursor`. Returns a newest-first page
-(`{events, next_cursor, has_more}`); HTTP 404 if the audit log is not configured.
+(`{events, next_cursor, has_more}`); a `404` problem (`application/problem+json`) if
+the audit log is not configured.
 
 Audit events carry an optional `request_id` field: when the caller sends
 `x-request-id`, `x-tracing-id` or `traceparent` (first match wins, truncated to
@@ -299,7 +314,8 @@ Execute an IQL (Interactive Query Language) statement against the database.
 }
 ```
 
-Parse failures return `{"success": false, "data": "Execution Error: IQL parse error ..."}`.
+Parse failures return a `400` problem (`application/problem+json`) whose `detail` is
+`"Execution Error: IQL parse error ..."` and whose `code` is `VANTADB_VALIDATION_ERROR`.
 
 ## Records
 
@@ -375,11 +391,47 @@ curl -X DELETE "http://127.0.0.1:8080/api/v2/records?namespace=agent/main&filter
 Upsert multiple records in one call. Body is an array of the same record objects used by
 `POST /api/v2/records`; the response is an array of stored records.
 
+### `POST /api/v2/records/merge`
+
+Multi-writer merge (`MEMG-05`, [ADR-0055](../dev/architecture/adr/ADR-0055-multi-writer-merge-lww.md)):
+resolves an incoming writer's record against the stored one with explicit last-write-wins over
+`(updated_at_ms, canonical content bytes)` and conflict detection at equal time.
+
+The body is a **complete** `MemoryRecord` — the shape `GET /api/v2/records/{ns}/{key}` returns, so a
+sync client can read from one store and merge into another unchanged. It carries the **writer's**
+`updated_at_ms` (the clock that decides the order). `node_id` is re-derived from namespace+key;
+`created_at_ms` and `version` are store-local bookkeeping (on update the stored creation time is
+kept and the version advances past the record it replaces; on first insert the incoming values are
+persisted as-is, so a sync client should send the source record verbatim).
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v2/records/merge \
+  -H 'content-type: application/json' \
+  -d '{"namespace":"agent/main","key":"note-1","payload":"v2","metadata":{},
+       "created_at_ms":0,"updated_at_ms":1787432600000,"version":1,"node_id":"0",
+       "vector":null,"expires_at_ms":null}'
+```
+
+The response is the non-silent decision:
+
+```json
+{ "outcome": "updated", "conflict": false, "winner_updated_at_ms": 1787432600000 }
+```
+
+`outcome` is one of `inserted` (no current record), `updated` (incoming won), `stale_rejected`
+(stored record is newer or won the tie-break — the incoming record was **not** stored), or
+`already_current` (identical content, older/equal clock — no write). `conflict: true` marks an
+equal-time collision resolved by the deterministic content tie-break.
+
+Declared limits (ADR-0055): wall-clock skew between writers can invert the true causal order; the
+equal-time tie-break is arbitrary-but-convergent, not semantic; and `put` racing a merge on the same
+key is outside v1 coverage (the merge lock serializes merge-vs-merge only).
+
 ### `GET /api/v2/records/{ns}/{key}`
 
 Fetch a single record by namespace and key (URL-encode `/` inside the namespace as
-`%2F`). Returns the same wire shape as the PUT response; missing records return
-`{"error":"record not found: <key>","success":false}` with HTTP 404 semantics.
+`%2F`). Returns the same wire shape as the PUT response; missing records return a
+`404` problem (`application/problem+json`) with `detail` `"record not found: <key>"`.
 
 ### `DELETE /api/v2/records/{ns}/{key}`
 
@@ -563,7 +615,7 @@ namespaces (merged by score).
 {
   "records": [
     {
-      "record": { "...record wire shape (incl. v2 bitemporal/confidence/quarantine fields)..." : "" },
+      "record": { "...record wire shape (incl. v2 valid-time/confidence/quarantine fields)..." : "" },
       "score": 0.57536423,
       "explanation": null
     }
@@ -788,11 +840,63 @@ The response envelope is `{success: true, data: <result>}` on success and
 `{success: false, error: {code, message, data}}` on failure.
 
 > **Scope note:** this route lives in the **MCP server's** HTTP router
-> (`vantadb-mcp/src/server.rs`), not in `src/server/router.rs` — which is why
-> `scripts/check_openapi_parity.mjs` (that scans only the core router) does not
-> cover it, and why it has no `openapi.yaml` path entry. It is loopback-only
-> and, when `api_key`/`alt_api_key` is configured, requires a matching
-> `Authorization: Bearer` header (a mismatch answers `401` with `-32005`).
+> (`vantadb-mcp/src/server.rs`), not in `src/server/router.rs`. It is
+> loopback-only and, when `api_key`/`alt_api_key` is configured, requires a
+> matching `Authorization: Bearer` header (a mismatch answers `401` with
+> `-32005`). Since FIND-446 `scripts/check_openapi_parity.mjs` scans both
+> routers and `openapi.yaml` documents the path as `x-internal: true` (internal
+> route, not part of the public surface).
+
+## Code indexing (R11)
+
+### `POST /api/v2/code/index`
+
+Indexes a source tree into a memory namespace and returns the pass report.
+Same pipeline as the MCP `code_index` tool (`vantadb-code`): chunks files by
+symbol (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`), writes `file:`/`sym:`
+records plus `defines` edges, and is idempotent by content hash (unchanged
+files are skipped, changed files reconcile stale symbols).
+
+Request:
+
+```json
+{ "namespace": "code", "path": "src", "max_files": 200 }
+```
+
+`namespace` and `path` are required; `max_files` is optional (default `200`,
+hard cap `2000`). Response (`200`):
+
+```json
+{
+  "namespace": "code",
+  "root": "src",
+  "indexed_files": 1,
+  "skipped_unchanged": 0,
+  "symbols_indexed": 3,
+  "stale_symbols_removed": 0,
+  "orphans_removed": 0,
+  "files_skipped": 0,
+  "truncated": false,
+  "symbols_truncated": false
+}
+```
+
+Errors: `400` for an invalid body or path, `401`/`403` from the auth/RBAC
+layers, `503` when this server has no indexer mounted (read-only deployments),
+and the standard `5xx` problem for engine failures. Engine/handler errors are
+`application/problem+json` (RFC 9457); auth-layer errors keep the legacy JSON
+envelope.
+
+> **Security note.** `path` arrives over the network, so it is validated as
+> untrusted input before touching the filesystem: empty paths, NUL bytes and
+> `..` components are rejected, and the path must be an existing directory.
+> It is still a **server-local** path (the endpoint has the server's own
+> filesystem trust, like the other `/api/v2/*` write routes) — expose the
+> server only on loopback or behind the configured auth.
+>
+> Long-running: served under the extended request timeout. The indexing
+> pipeline is injected by `vantadb-server` (`ServerHooks::code_index`); the
+> core crate cannot depend on `vantadb-code` (Cargo cycle).
 
 ## Web Console (stable)
 
@@ -993,6 +1097,7 @@ refuses to start without a key regardless of host.
 | `POST` | `/api/v2/records` | Bearer (if configured) | Records | Put record (upsert) |
 | `DELETE` | `/api/v2/records` | Bearer (if configured) | Records | Delete records by metadata filter |
 | `POST` | `/api/v2/records/batch` | Bearer (if configured) | Records | Put records batch |
+| `POST` | `/api/v2/records/merge` | Bearer (if configured) | Records | Multi-writer merge (ADR-0055) |
 | `GET` | `/api/v2/records/{ns}/{key}` | Bearer (if configured) | Records | Get record |
 | `DELETE` | `/api/v2/records/{ns}/{key}` | Bearer (if configured) | Records | Delete record (tombstone) |
 | `GET` | `/api/v2/records/{ns}/{key}/versions` | Bearer (if configured) | Records | List record versions |
@@ -1033,20 +1138,40 @@ refuses to start without a key regardless of host.
 
 ## Error responses
 
-All error bodies share the base shape `{ "success": false, "error": "<message>" }`:
+Engine and handler errors are RFC 9457 Problem Details, served as
+`application/problem+json`:
 
-- Engine/handler errors add the stable machine-readable `code` (`VANTADB_*` — see
-  [`ERROR_HANDLING.md`](ERROR_HANDLING.md)); match on `code`, never on the message text.
-- The query/IQL path carries the message under `data` instead of `error`.
-- Auth failures (`401`) add a `hint` with remediation guidance.
+```json
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "record not found: note-1",
+  "code": "VANTADB_NOT_FOUND"
+}
+```
 
-> **RFC 9457 (Problem Details) — adopted 2026-09-27 by owner decision (FIND-161),
-> not yet implemented.** The agreed direction is to migrate this error surface to
-> RFC 9457 `application/problem+json` (`type` / `title` / `status` / `detail` /
-> `instance`), keeping the canonical `code` as an extension member so cross-binding
-> consumers still branch on the same stable identifier. Implementation is tracked
-> as `FIND-165` in `docs/dev/Backlog.md`. **Until it lands, the envelope above is
-> the wire contract** — keep matching on `code`, never on message text.
+- `type` is `about:blank` (no problem-type catalogue yet), so `title` is the HTTP
+  status phrase and the status carries the semantics (RFC 9457 §4.2.1).
+- `status` mirrors the HTTP status code of the response.
+- `detail` is the human-readable explanation; never parse it.
+- `code` is an extension member carrying the stable machine-readable code
+  (`VANTADB_*` — full table in [`ERROR_HANDLING.md`](ERROR_HANDLING.md)).
+  **Match on `code`**, never on `detail`.
+- `instance` is omitted while there is no per-occurrence URI to point at.
+- The query/IQL path used to carry its message under `data`; it now uses `detail`
+  like every other problem.
+- `5xx` problems are sanitized: the internal error chain stays in the server logs
+  and clients receive a generic `detail` plus `code`.
+- **Legacy envelope:** the auth, rate-limit and circuit-breaker middleware still
+  returns `{ "success": false, "error": "<message>" }` (plus an optional `"hint"`)
+  as `application/json` on `400`/`401`/`403`/`413`/`429`/`503` (the 400/413 come
+  from the namespace-scoping body gate); its migration to problem details is
+  tracked separately.
+
+> **Breaking change (FIND-165):** the error body no longer carries
+> `success`/`error`/`data`. Clients that parsed those members must switch to
+> `detail`/`code`.
 
 | Status | Meaning |
 |--------|---------|
@@ -1055,8 +1180,10 @@ All error bodies share the base shape `{ "success": false, "error": "<message>" 
 | `403` | Authenticated but insufficient RBAC permissions |
 | `404` | Referenced resource (node, record, namespace, thread) not found |
 | `409` | Conflict (e.g. stale `expected_version` on a skill update) |
+| `422` | Validation error (e.g. empty vector or invalid field value) |
 | `429` | Rate limit exceeded (`Retry-After` header included) |
 | `500` | Internal server error |
+| `503` | Query pool closed/exhausted, or circuit breaker open |
 
 ## CORS
 

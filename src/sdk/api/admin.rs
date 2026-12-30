@@ -162,6 +162,14 @@ impl Embedded {
                 0,
             );
         }
-        crate::metrics::operational_metrics_snapshot().into()
+        let mut snapshot: OperationalMetrics =
+            crate::metrics::operational_metrics_snapshot().into();
+        // FIND-1066: live quarantine gauges (no process-counter counterpart).
+        // A failed count reports 0 rather than failing the metrics read.
+        if let Ok((total, overdue)) = self.quarantine_counts(None) {
+            snapshot.quarantined_records = total as u64;
+            snapshot.quarantine_overdue_records = overdue as u64;
+        }
+        snapshot
     }
 }

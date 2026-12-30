@@ -4,13 +4,14 @@
   discover after ~40 minutes of Rust measurement that was already green.
 
 .DESCRIPTION
-  Measured 2026-11-28 (this machine; TOTAL 22-27 s with the six gates green):
+  Measured 2026-11-28 (this machine; TOTAL 22-27 s with the seven gates green):
 
     gen-index --check ............ 1.5 s   947 docs indexed, 6 generated files
+    version-sync --check ......... 0.1 s   21 manifests synchronized (FIND-958)
     check-docs ................... 5.0 s   999 documents
     check-harness-contract ....... 7.0 s   11 checks
     check-links .................. 2.2 s   999 files, ~3745 internal links
-    check-closure -Diff .......... 2.0 s   (1.5 s when it stops on a violation)
+    check-closure -Close ......... 1.4 s   the closure SEQUENCE, verify skipped (the hook verifies after); 0.9 s plain -Diff
     actionlint (21 workflows) .... 8.4 s
     disk guard (target/) ......... 6.8 s   idle; up to 45 s under I/O load
                                         ~26 s total
@@ -39,7 +40,7 @@
   from the same checkout, so 14 s here buys the CI round-trip.
 
 .PARAMETER Skip
-  Gate ids to skip: gen-index, check-docs, harness-contract, check-links,
+  Gate ids to skip: gen-index, version-sync, check-docs, harness-contract, check-links,
   check-closure, actionlint, disk-guard. Same idiom as verify.ps1 -Skip /
   SKIP=<id>. A skipped gate NAMES itself; it is never silently absent.
 
@@ -245,12 +246,39 @@ $nodePresent = [bool](Get-Command node -ErrorAction SilentlyContinue)
 # the invariant is judged about what travels instead of about the whole shared
 # worktree. Paths that do not exist are dropped: `-Paths` exits 2 on a typo and
 # a file deleted in the range is not a typo.
+# -Close (H3-08) = the closure SEQUENCE (verify -> review -> commit -> learnings
+# -> state -> progreso -> retrospectiva) over the rows retired in the range.
+# ONLY with a range: a standalone run has no notion of "what travels", and the
+# sequence would judge every lane's in-flight closure in the shared worktree -
+# the FIND-792/829 class (review H1 of H3-08). Without a range this gate keeps
+# exactly its previous -Diff semantics.
+# verify is SKIPPED in the sequence on purpose: this battery runs FIRST in
+# pre-push and the hook runs verify.ps1 right after it - running the Rust gate
+# twice would double a ~40 min step for no verdict. Every other step is cheap.
 $closureArgs = @("-NoProfile", "-File", (Join-Path $ProjectRoot "dev-tools/check-closure.ps1"), "-Diff")
+if ($ClosureBase -or $ClosurePaths) {
+    $closureArgs = @("-NoProfile", "-File", (Join-Path $ProjectRoot "dev-tools/check-closure.ps1"), "-Close", "-Skip", "verify")
+}
 if ($ClosureBase) { $closureArgs += @("-Base", $ClosureBase) }
 # Accepts `-ClosurePaths "a,b"` (one string, as the hook passes it) and the
 # array form — same idiom as `verify.ps1 -Skip` and the commit helper's -Paths.
 $closureFlat = @($ClosurePaths | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $closureExisting = @($closureFlat | Where-Object { Test-Path -LiteralPath $_ })
+if ($closureArgs -contains "-Close") {
+    # The retrospective step judges completed plans: include ONLY the plan files
+    # that TRAVEL in this range (committed only). The whole directory would match
+    # every plan in the shared worktree and red the sequence on foreign uncommitted
+    # work (FIND-792/829, review H2).
+    if ($ClosureBase) {
+        $planTravels = @(& git -C $ProjectRoot diff --name-only "$ClosureBase..HEAD" -- docs/dev/plans 2>$null | Where-Object { $_ })
+        foreach ($p in $planTravels) {
+            if ((Test-Path -LiteralPath $p) -and ($closureExisting -notcontains $p)) { $closureExisting += $p }
+        }
+    }
+    # A sentinel keeps the sequence scoped when nothing else is (the hook does the
+    # same with docs/index.md): an unscoped sequence is the cross-lane red.
+    if ($closureExisting.Count -eq 0) { $closureExisting = @("docs/index.md") }
+}
 if ($closureExisting.Count -gt 0) { $closureArgs += @("-Paths", ($closureExisting -join ',')) }
 
 $gates = @(
@@ -258,6 +286,13 @@ $gates = @(
         Id = "gen-index"; Desc = "docs index vs frontmatter"
         File = "node"; Args = @("scripts/docs/gen-index.mjs", "--check")
         Subject = $null   # parsed from the gate's own "documents indexed"
+    },
+    @{
+        # FIND-958: a manifest bump that misses one of the 21 sync targets
+        # otherwise travels to GitHub and reds ~10 checks (PR #295). 0.1 s.
+        Id = "version-sync"; Desc = "workspace version coherence across manifests and standalone locks"
+        File = "node"; Args = @("scripts/docs/sync-workspace-version.mjs", "--check")
+        Subject = $null   # own census line: "OK: All N manifests synchronized"
     },
     @{
         Id = "check-docs"; Desc = "frontmatter + link syntax contract"

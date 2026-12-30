@@ -19,7 +19,7 @@
  *
  * Dependencies (install first):
  *   npm install edgevec @rckflr/minimemory
- *   (VantaDB uses the local vantadb-wasm/pkg)
+ *   (VantaDB uses the local vantadb/wasm/pkg)
  */
 
 import { createRequire } from "module";
@@ -146,7 +146,7 @@ function generateDataset() {
 // ── VantaDB ────────────────────────────────────────────────────────────────
 
 async function benchVantaDB(dataset) {
-  const pkg = path.join(ROOT, "vantadb-wasm", "pkg");
+  const pkg = path.join(ROOT, "vantadb", "wasm", "pkg");
   // Node ESM loader needs file:// URLs; wasm-bindgen init needs raw bytes
   // (fetch() of a file path fails under plain node).
   // The web-target pkg self-initializes on import (imports its .wasm directly,

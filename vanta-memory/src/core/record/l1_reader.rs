@@ -26,6 +26,21 @@ pub fn l1_namespace(session_key: &str) -> String {
     format!("l1/{}", sanitize_component(session_key, 128, false))
 }
 
+/// Metadata key of an L1 record declaring the erasure scope that seals its
+/// payload (FIND-302). Records without it are stored verbatim.
+pub const ERASURE_SCOPE_METADATA_KEY: &str = "erasure_scope";
+
+/// Prefix of a sealed L1 payload envelope. `utils::erasure` serializes
+/// `SealedPayload`, whose first field is the marker `vanta_sealed_payload`.
+const SEALED_PAYLOAD_PREFIX: &str = "{\"vanta_sealed_payload\":";
+
+/// Cheap structural gate for a sealed L1 payload envelope (FIND-302): a prefix
+/// check on the common plain-payload path; the full parse belongs to the
+/// opener (`utils::erasure::open_payload`).
+pub(crate) fn is_sealed_payload(payload: &str) -> bool {
+    payload.trim_start().starts_with(SEALED_PAYLOAD_PREFIX)
+}
+
 /// Read all persisted L1 records of a session (idempotent, paged via list).
 pub fn read_session_records(
     db: &vantadb::sdk::Embedded,
@@ -238,7 +253,11 @@ fn read_namespace_records_impl(
     loop {
         let page: MemoryListPage = db.list(namespace, base.clone())?;
         for record in page.records {
-            match serde_json::from_str::<MemoryRecord>(&record.payload) {
+            let Some(payload) = decode_stored_payload(db, &record.payload)? else {
+                tracing::debug!(key = %record.key, "l1 record cryptographically erased; skipped");
+                continue;
+            };
+            match serde_json::from_str::<MemoryRecord>(&payload) {
                 Ok(mut mem) => {
                     mem.vector = usable_vector_filter(record.vector.as_deref());
                     if !active_only || is_active_record(&mem) {
@@ -249,9 +268,12 @@ fn read_namespace_records_impl(
                     // FIND-259: the fallback below keeps the record, but the
                     // declared `type` is gone — count the cause so an invalid
                     // L1 write is visible instead of just absent from recall.
-                    note_decode_failure(&record.payload);
+                    note_decode_failure(&payload);
                     // Fallback: construct MemoryRecord from raw SDK record (e.g. ADRs or documents)
-                    let mem = sdk_to_memory_record(record);
+                    let mem = sdk_to_memory_record(vantadb::sdk::MemoryRecord {
+                        payload: payload.into_owned(),
+                        ..record
+                    });
                     if !active_only || is_active_record(&mem) {
                         records.push(mem);
                     }
@@ -354,6 +376,34 @@ pub fn run_decay_pass(
     Ok(scan_decay(&records, policy, now_ms))
 }
 
+/// Decode one stored L1 payload (FIND-302): legacy plain payloads pass through
+/// borrowed; sealed envelopes are opened under their scope's DEK.
+///
+/// `Ok(None)` = cryptographically erased (the scope's DEK is gone): the record
+/// reads as absent, never as ciphertext. A tamper or a missing master while the
+/// DEK exists is an error, never mistaken for erasure. Without the `erasure`
+/// feature a sealed payload cannot be opened and is an explicit error.
+///
+/// Shared with the `dream` consolidation scan (it must not turn an envelope
+/// into `content`).
+pub(crate) fn decode_stored_payload<'a>(
+    db: &vantadb::sdk::Embedded,
+    payload: &'a str,
+) -> Result<Option<std::borrow::Cow<'a, str>>, L1Error> {
+    if !is_sealed_payload(payload) {
+        return Ok(Some(std::borrow::Cow::Borrowed(payload)));
+    }
+    #[cfg(feature = "erasure")]
+    {
+        Ok(crate::utils::erasure::open_payload(db, payload)?.map(std::borrow::Cow::Owned))
+    }
+    #[cfg(not(feature = "erasure"))]
+    {
+        let _ = db;
+        Err(L1Error::ErasureUnsupported)
+    }
+}
+
 /// Read a single L1 record by id, if present.
 pub fn read_record(
     db: &vantadb::sdk::Embedded,
@@ -364,7 +414,10 @@ pub fn read_record(
     let key = sanitize_key(record_id);
     match db.get(&ns, &key)? {
         Some(record) => {
-            let mut mem: MemoryRecord = serde_json::from_str(&record.payload)?;
+            let Some(payload) = decode_stored_payload(db, &record.payload)? else {
+                return Ok(None);
+            };
+            let mut mem: MemoryRecord = serde_json::from_str(&payload)?;
             mem.vector = usable_vector_filter(record.vector.as_deref());
             Ok(Some(mem))
         }
@@ -403,7 +456,9 @@ pub fn read_record_versions(
     let key = sanitize_key(record_id);
     let mut versions = Vec::new();
     for stored in db.versions(&ns, &key)? {
-        versions.push(decode_version(&stored)?);
+        if let Some(version) = decode_version(db, &stored)? {
+            versions.push(version);
+        }
     }
     Ok(versions)
 }
@@ -419,20 +474,27 @@ pub fn read_record_version(
     let ns = l1_namespace(session_key);
     let key = sanitize_key(record_id);
     match db.get_version(&ns, &key, version)? {
-        Some(stored) => Ok(Some(decode_version(&stored)?)),
+        Some(stored) => decode_version(db, &stored),
         None => Ok(None),
     }
 }
 
 /// Map one stored core record (payload + node vector) to a [`RecordVersion`],
-/// mirroring [`read_record`]'s payload→record decoding.
-fn decode_version(stored: &vantadb::sdk::MemoryRecord) -> Result<RecordVersion, L1Error> {
-    let mut mem: MemoryRecord = serde_json::from_str(&stored.payload)?;
+/// mirroring [`read_record`]'s payload→record decoding. `None` when the payload
+/// was cryptographically erased (FIND-302).
+fn decode_version(
+    db: &vantadb::sdk::Embedded,
+    stored: &vantadb::sdk::MemoryRecord,
+) -> Result<Option<RecordVersion>, L1Error> {
+    let Some(payload) = decode_stored_payload(db, &stored.payload)? else {
+        return Ok(None);
+    };
+    let mut mem: MemoryRecord = serde_json::from_str(&payload)?;
     mem.vector = usable_vector_filter(stored.vector.as_deref());
-    Ok(RecordVersion {
+    Ok(Some(RecordVersion {
         version: stored.version,
         record: mem,
-    })
+    }))
 }
 
 /// One changed top-level field between two versions of an L1 record.

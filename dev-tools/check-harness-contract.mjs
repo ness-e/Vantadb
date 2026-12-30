@@ -11,6 +11,7 @@
  *   node dev-tools/check-harness-contract.mjs              # all checks
  *   node dev-tools/check-harness-contract.mjs --self-test  # rule fixtures
  *   node dev-tools/check-harness-contract.mjs --plan <file> --verbose
+ *   node dev-tools/check-harness-contract.mjs --task-allow <a,b>  # root-completed allowlist
  *
  * Exit: 0 = contract holds, 1 = violation(s), 2 = usage/IO error.
  *
@@ -22,7 +23,15 @@
  * the mechanical checks: git-commit-isolated.ps1 content verification,
  * check-closure.ps1, and node --test for the campaign parser.
  */
-import { readFileSync, readdirSync, statSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  readFileSync,
+  readdirSync,
+  statSync,
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -459,6 +468,201 @@ export function rustLaneCensus(rows) {
   return [...byWave]
     .filter(([, n]) => n > 2)
     .map(([w, n]) => `wave ${w}: ${n} rust lanes declared (compiler quota is 2)`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIND-470: a required check must not be skipped by an actor guard
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// GitHub counts a job skipped by `if:` as a SATISFIED required status check:
+// `skipped` reports success and does not block the merge
+// (docs.github.com/en/pull-requests/reference/status-checks, quoted in
+// ci-rust.yml:47-50). A required job guarded by
+// `github.actor != 'dependabot[bot]'` is therefore green-by-omission on every
+// Dependabot PR: nothing ran and the merge is allowed. Measured 2026-12-15:
+// 3 of develop's 15 required contexts were in that state (MSRV Check,
+// Experimental Crates Check, Miri (UB Detection)) and the two Dependabot PR
+// runs (47817504353, 47705241743) reported all 3 as skipped. The exemption
+// must be by MEASURED SCOPE (`rust-scope`), never by actor.
+//
+// Required contexts come from the ruleset snapshots under `.opencode/ops/`
+// (`ruleset-*.now.json` = the GitHub API response the ops runbook keeps), so
+// the list cannot rot into a hardcoded copy. CEILING, declared:
+//   - only rulesets WITH a snapshot are judged (main/16844590 has none today);
+//   - the YAML scan is textual: job-level `if:` is read per job key with block
+//     scalars joined, but an `if:` inherited via a YAML anchor/alias is
+//     invisible;
+//   - a job `name:` built from an expression (`Tests (${{ matrix.os }})`) is
+//     matched by the literal prefix before `${{` (`Tests (`), so a context
+//     sharing that prefix is judged too (conservative, never silent-off); a
+//     `name:` that STARTS with an expression (`${{ matrix.os }} Miri`) is not
+//     judged at all (no required context can be matched);
+//   - mapping indentation is derived from the file (2 or 4 spaces alike); if a
+//     job's keys are not all at the SAME child indent, only the first one is read;
+//   - only job-level `if:`: a step-level actor guard does not skip the job;
+//   - only actor guards are judged (event/paths guards are a different hole).
+
+/** Drop a trailing YAML `# comment`, but only outside quotes. */
+function stripYamlComment(v) {
+  let q = null;
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (q) {
+      if (c === q) q = null;
+    } else if (c === "'" || c === '"') q = c;
+    else if (c === "#" && (i === 0 || /\s/.test(v[i - 1]))) return v.slice(0, i);
+  }
+  return v;
+}
+
+/** Jobs of a workflow as `{id, name, cond}`; mapping indentation is detected. */
+export function workflowJobs(text) {
+  const lines = text.split(/\r?\n/);
+  const jobs = [];
+  let inJobs = false;
+  let jobIndent = -1;
+  let propIndent = -1;
+  let job = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^jobs:\s*(#.*)?$/.test(line)) {
+      inJobs = true;
+      jobIndent = -1;
+      job = null;
+      continue;
+    }
+    if (!inJobs || /^\s*#/.test(line) || /^\s*$/.test(line)) continue;
+    if (/^\S/.test(line)) {
+      inJobs = false; // a top-level key after `jobs:` ends the block
+      job = null;
+      continue;
+    }
+    const indent = line.match(/^ */)[0].length;
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line.slice(indent));
+    if (!kv) continue;
+    if (jobIndent < 0 || indent === jobIndent) {
+      jobIndent = indent; // the first mapping key after `jobs:` sets the indent
+      propIndent = -1;
+      job = { id: kv[1], name: kv[1], cond: "" };
+      jobs.push(job);
+      continue;
+    }
+    if (!job || indent <= jobIndent) continue;
+    if (propIndent < 0) propIndent = indent; // first child key = job property level
+    if (indent !== propIndent || (kv[1] !== "name" && kv[1] !== "if")) continue;
+    let value = stripYamlComment(kv[2]).trim();
+    if (/^[>|][-+]?$/.test(value)) {
+      // block scalar (`if: >-`): join every following more-indented line
+      const parts = [];
+      let j = i + 1;
+      while (
+        j < lines.length &&
+        (/^\s*$/.test(lines[j]) || lines[j].match(/^ */)[0].length > indent)
+      ) {
+        parts.push(lines[j].trim());
+        j++;
+      }
+      value = parts.join(" ");
+      i = j - 1;
+    } else if (/^(['"]).*\1$/.test(value)) {
+      value = value.slice(1, -1); // a MATCHED quote pair only
+    }
+    if (kv[1] === "name") job.name = value;
+    else job.cond = value;
+  }
+  return jobs;
+}
+
+/** Literal match, or literal-prefix match for `name:` built from an expression. */
+export function requiredContextMatch(name, required) {
+  if (required.has(name)) return true;
+  const expr = name.indexOf("${{");
+  if (expr <= 0) return false;
+  const prefix = name.slice(0, expr);
+  return [...required].some((c) => c.startsWith(prefix));
+}
+
+/** Required contexts whose job is skipped by an actor guard (`github.actor`). */
+export function actorGuardViolations(workflows, required) {
+  const bad = [];
+  for (const { file, text } of workflows) {
+    for (const job of workflowJobs(text)) {
+      if (!/\bgithub\.(actor|triggering_actor)\b/.test(job.cond)) continue;
+      if (!requiredContextMatch(job.name, required)) continue;
+      bad.push(
+        `${file}: job "${job.id}" reports required context "${job.name}" and is skipped by an actor guard in its if: -- a skipped job counts as SUCCESS in GitHub, so the required check is green by omission; gate it on the measured scope (rust-scope) instead`,
+      );
+    }
+  }
+  return bad;
+}
+
+/** Required contexts declared in `.github/workflows/ci-gate.yml` `REQUIRED=(...)`. */
+export function ciGateRequiredContexts(text) {
+  const m = text.match(/^[ \t]*REQUIRED=\(([\s\S]*?)^[ \t]*\)/m);
+  if (!m) return [];
+  const out = [];
+  for (const line of m[1].split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) continue;
+    const item = /^\s*"([^"]+)"/.exec(line);
+    if (item) out.push(item[1]);
+  }
+  return out;
+}
+
+/**
+ * FIND-1148: `ci-gate.yml`'s verdict `case` must preserve EST-03 for legitimate
+ * skips and `<missing>`, while failing closed on unknown conclusions instead of
+ * treating them as never-run warnings.
+ */
+export function ciGateVerdictViolations(text) {
+  const m = text.match(/^[ \t]*case "\$\{CONCLUSION\}" in\r?\n([\s\S]*?)^[ \t]*esac/m);
+  if (!m) {
+    return [
+      'ci-gate-verdict: missing `case "${CONCLUSION}" in ... esac` verdict block in ci-gate.yml',
+    ];
+  }
+  const body = m[1];
+  const bad = [];
+  const arms = [];
+  let cur = null;
+  for (const line of body.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const open = /^([^)]*)\)\s*(.*)$/.exec(t);
+    if (open && (!cur || cur.closed)) {
+      cur = { pattern: open[1].trim(), body: open[2], closed: open[2].includes(";;") };
+      arms.push(cur);
+    } else if (cur) {
+      cur.body += `\n${t}`;
+      if (t.includes(";;")) cur.closed = true;
+    }
+  }
+  const passArm = arms.find((a) => /\bskipped\b/.test(a.pattern));
+  if (!passArm || /\bFAILED=1\b/.test(passArm.body)) {
+    bad.push(
+      "ci-gate-verdict: EST-03 broken — `skipped` must remain in a non-failing arm for legitimate path-filtered skips",
+    );
+  }
+  const missingArm = arms.find((a) => /^["']?<missing>["']?$/.test(a.pattern));
+  if (!missingArm || /\bFAILED=1\b/.test(missingArm.body)) {
+    bad.push(
+      "ci-gate-verdict: `<missing>` must have its own non-failing EST-03 arm (distinct from unknown conclusions)",
+    );
+  }
+  const failArm = arms.find(
+    (a) => /\bstartup_failure\b/.test(a.pattern) && /\bstale\b/.test(a.pattern),
+  );
+  if (!failArm || !/\bFAILED=1\b/.test(failArm.body)) {
+    bad.push("ci-gate-verdict: `startup_failure` and `stale` must explicitly set FAILED=1");
+  }
+  const catchAll = arms.find((a) => a.pattern === "*");
+  if (!catchAll || !/\bFAILED=1\b/.test(catchAll.body)) {
+    bad.push(
+      "ci-gate-verdict: catch-all `*)` arm must fail closed (FAILED=1) — unknown conclusions must not be tolerated as EST-03 warnings",
+    );
+  }
+  return bad;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -965,6 +1169,234 @@ function checkPlanLote() {
   return bad;
 }
 
+// Campos obligatorios de cada task BLOCK del plan (plan.md §"Para cada tarea ✅ DO").
+//
+// 2026-12-10 — UNA forma por campo. La TABLA es el estado (wave, zona exclusiva,
+// prerequisito, contrato, task file, appetite/effort/prioridad, Cynefin, `Estado`);
+// el BLOQUE es el análisis (verificación, medición, gates, riesgos). Ningún campo
+// vive en los dos lados: lo que es columna NO se exige como bullet. El formato
+// viejo (17 bullets por bloque) no podía satisfacerse junto con el gate de waves,
+// y ningún plan real lo satisfacía.
+const PLAN_TASK_FIELDS = [
+  ["Verificación real", /^- \*\*Verificación real:\*\*\s*\S/m],
+  ["Medición", /^- \*\*Medición:\*\*\s*\S/m],
+  ["Gate Justificación", /^- \*\*Gate Justificación:\*\*\s*\S/m],
+  ["Gate Result", /^- \*\*Gate Result:\*\*\s*\S/m],
+  ["Top 3 riesgos", /^- \*\*Top 3 riesgos:\*\*\s*\S/m],
+  ["Pre-mortem", /^- \*\*Pre-mortem:\*\*\s*\S/m],
+  ["Stop conditions", /^- \*\*Stop conditions:\*\*\s*\S/m],
+  ["Uphill/Downhill", /^- \*\*Uphill\/Downhill:\*\*\s*\S/m],
+  ["DoD multi-nivel", /^- \*\*DoD multi-nivel:\*\*\s*\S/m],
+  ["Risk Register", /\*\*Risk Register:\*\*/],
+];
+
+// Columnas obligatorias de la tabla de tareas (plan.md §"Formato del plan file").
+// Se reporta por NOMBRE la que falte, no por índice: un header renombrado es el
+// fallo real, y un índice solo dice "columna 7".
+const PLAN_TABLE_COLS = [
+  ["ID", /^id$/],
+  ["Wave", /wave/],
+  ["Ficheros / zona exclusiva", /ficheros|zona/],
+  ["Prerequisito declarado", /prerequisito/],
+  ["Contrato", /contrato/],
+  ["Task file", /task\s*file/],
+  ["Appetite", /appetite/],
+  ["Esfuerzo", /esfuerzo/],
+  ["Prioridad", /prioridad/],
+  ["Cynefin", /cynefin/],
+  ["Estado", /estado/],
+];
+
+// El `Estado` de una tarea es UN token canónico, no prosa.
+const ESTADO_TOKEN = /[⬜⏳✅❌]/;
+// `### Task 1: FIND-955 — descripción` → `FIND-955`
+const TASK_HEADING = /^###\s+Task\s+\d+\s*:\s*`?([^\s`—–]+)/;
+
+/**
+ * La tabla de tareas del plan: la cabecera que más columnas canónicas satisface.
+ * Las otras tablas del plan (Resumen, Risk Register, Iteraciones) no compiten —
+ * ninguna llega a tantas coincidencias.
+ */
+export function planTaskTable(text) {
+  const lines = text.split(/\r?\n/);
+  let best = null;
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!/^\s*\|/.test(lines[i]) || !isSeparator(lines[i + 1])) continue;
+    const header = splitCells(lines[i]).map(normHeader);
+    const cols = {};
+    const missing = [];
+    for (const [name, re] of PLAN_TABLE_COLS) {
+      const k = header.findIndex((h) => re.test(h));
+      if (k >= 0) cols[name] = k;
+      else missing.push(name);
+    }
+    const score = PLAN_TABLE_COLS.length - missing.length;
+    if (!best || score > best.score) best = { line: i + 1, cols, missing, score };
+  }
+  return best;
+}
+
+/** Filas de datos de la tabla de tareas (1-based `line`, `id` sin backticks). */
+export function planTaskRows(text, table) {
+  if (!table) return [];
+  const lines = text.split(/\r?\n/);
+  const rows = [];
+  for (let i = table.line + 1; i < lines.length && /^\s*\|/.test(lines[i]); i++) {
+    if (isSeparator(lines[i])) continue;
+    const cells = splitCells(lines[i]).map((c) => c.trim());
+    const id = (cells[table.cols.ID] || "").replace(/`/g, "").trim();
+    if (!id) continue;
+    rows.push({ line: i + 1, id, cells });
+  }
+  return rows;
+}
+
+function hoursFromAppetite(cell) {
+  const line = String(cell || "");
+  if (line.includes("|"))
+    return { value: null, reason: "placeholder con alternativas (elegí UN appetite)" };
+  if (/max\s*1h/i.test(line)) return { value: 1 };
+  if (/\b3d\b/i.test(line)) return { value: 24 };
+  if (/\b1d\b/i.test(line)) return { value: 8 };
+  return { value: null, reason: "no parseable (max 1h | 1d | 3d)" };
+}
+
+function hoursFromEffort(cell) {
+  // `u` es obligatorio: sin él, `[🟢🟡🔴]` se descompone en surrogates y `🔴`
+  // matchea DOS veces → `marks.length !== 1` → todo esfuerzo era "inválido"
+  // (medido 2026-12-10 con el fixture de abajo, que es el que lo cazó).
+  const marks = String(cell || "").match(/[🟢🟡🔴]/gu) || [];
+  if (marks.length !== 1) return { value: null, reason: "elegí UN esfuerzo (🟢|🟡|🔴)" };
+  return { value: marks[0] === "🟢" ? 1 : marks[0] === "🟡" ? 8 : 16 };
+}
+
+/** Legacy in-diff blocks (Appetite/Esfuerzo as bullets) keep working. */
+function appetiteHours(block) {
+  return hoursFromAppetite((block.match(/^- \*\*Appetite:\*\*(.*)$/m) || [])[1]);
+}
+
+function effortHours(block) {
+  return hoursFromEffort((block.match(/^- \*\*Esfuerzo:\*\*(.*)$/m) || [])[1]);
+}
+
+/**
+ * Forma del plan file (diff-scoped: solo lo AGREGADO en este diff).
+ *
+ * Tres reglas, todas sobre el mismo defecto — un plan que se escribe en un lado
+ * y se lee en el otro:
+ *   (a) la tabla de tareas existe y trae TODAS las columnas canónicas;
+ *   (b) cada fila declara `Estado` como token canónico (⬜ ⏳ ✅ ❌), no prosa;
+ *   (c) tabla y bloques se referencian en las DOS direcciones por ID — un ID sin
+ *       bloque no tiene análisis, un bloque sin fila no tiene estado.
+ */
+export function planShapeViolations(file, text, added) {
+  const bad = [];
+  const hasBlock = added.some((r) => /^### Task\s/.test(r.text));
+  // "una fila de la tabla de tareas" = fila bajo una cabecera con columna `ID`.
+  const hasRow = added.some(
+    ({ line, text: l }) => /^\s*\|/.test(l) && (governingHeader(text, line) || []).includes("id"),
+  );
+  if (!hasBlock && !hasRow) return bad; // el diff no toca nada con forma de tarea
+  const table = planTaskTable(text);
+  if (!table) {
+    bad.push(
+      `${file}: declares tasks but has no task table — the canonical header is | ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |`,
+    );
+    return bad;
+  }
+  for (const name of table.missing) bad.push(`${file}: task table missing column "${name}"`);
+  const rows = planTaskRows(text, table);
+  if (table.cols.Estado != null) {
+    for (const r of rows) {
+      const cell = (r.cells[table.cols.Estado] || "").trim();
+      if (!ESTADO_TOKEN.test(cell))
+        bad.push(
+          `${file}:${r.line}: ${
+            r.id
+          } → Estado must be one canonical token (⬜ | ⏳ | ✅ | ❌) — got ${
+            cell ? `"${cell.slice(0, 40)}"` : "(empty)"
+          }`,
+        );
+    }
+  }
+  const headings = [];
+  text.split(/\r?\n/).forEach((l, i) => {
+    if (!/^### Task\s/.test(l)) return;
+    const m = l.match(TASK_HEADING);
+    if (m) headings.push(m[1]);
+    else bad.push(`${file}:${i + 1}: ### Task heading carries no ID — ${l.trim().slice(0, 70)}`);
+  });
+  const ids = rows.map((r) => r.id);
+  for (const id of ids)
+    if (!headings.includes(id))
+      bad.push(`${file}: ${id} → task table row has NO "### Task N: ${id}" block (no analysis)`);
+  for (const id of headings)
+    if (!ids.includes(id))
+      bad.push(`${file}: ${id} → "### Task" block has NO row in the task table (no state)`);
+  return bad;
+}
+
+/**
+ * H-09: los campos que plan.md declara obligatorios no pueden existir solo en prosa.
+ * Se valida cada `### Task` NUEVO (header en el diff), no los planes históricos:
+ * un gate retroactivo rompería todo commit por planes escritos antes del template.
+ * (Los 54 planes archivados y los 4 planes legacy de la raíz quedan fuera por la
+ * misma razón: el gate juzga lo que este diff AGREGA.)
+ */
+function checkPlanFields() {
+  const bad = [];
+  const byFile = new Map();
+  for (const r of addedDiffRows()) {
+    if (!/^docs\/dev\/plans\/.*\.md$/.test(r.file)) continue;
+    if (!byFile.has(r.file)) byFile.set(r.file, []);
+    byFile.get(r.file).push(r);
+  }
+  for (const [file, added] of byFile) {
+    const path = join(ROOT, file);
+    if (!exists(path)) continue;
+    const text = read(path);
+    bad.push(...planShapeViolations(file, text, added));
+    const table = planTaskTable(text);
+    const rowsById = new Map(planTaskRows(text, table).map((r) => [r.id, r]));
+    for (const header of added.filter((r) => /^### Task\s/.test(r.text)).map((r) => r.text)) {
+      const start = text.indexOf(header);
+      if (start < 0) continue;
+      const rest = text.slice(start);
+      const next = rest.slice(header.length).search(/^### Task\s/m);
+      const block = next >= 0 ? rest.slice(0, header.length + next) : rest;
+      const label = header.trim().slice(0, 80);
+      for (const [name, re] of PLAN_TASK_FIELDS) {
+        if (!re.test(block)) bad.push(`${file}: ${label} → falta "${name}"`);
+      }
+      const rrSection = (block.split(/\*\*Risk Register:\*\*/)[1] || "").split(/\n\s*\n/)[0];
+      const rrRows = rrSection
+        .split(/\r?\n/)
+        .filter((l) => /^\s*\|/.test(l) && !/\|\s*-{2,}/.test(l) && !/Prob×Impacto/i.test(l));
+      if (!rrRows.some((l) => !/\|\s*[—–-]\s*\|/.test(l))) {
+        bad.push(`${file}: ${label} → Risk Register vacío (mínimo un riesgo con Prob×Impacto)`);
+      }
+      // Appetite/Esfuerzo viven en la TABLA; el bloque es el fallback legacy para
+      // un plan que todavía los escribe como bullet dentro de este diff.
+      const id = (header.match(TASK_HEADING) || [])[1];
+      const row = (id && rowsById.get(id)) || null;
+      const cell = (name) => {
+        const k = table && table.cols[name];
+        if (!row || k == null) return null;
+        return (row.cells[k] || "").trim() || null;
+      };
+      const a = cell("Appetite") ? hoursFromAppetite(cell("Appetite")) : appetiteHours(block);
+      const e = cell("Esfuerzo") ? hoursFromEffort(cell("Esfuerzo")) : effortHours(block);
+      if (a.value == null) bad.push(`${file}: ${label} → Appetite inválido: ${a.reason}`);
+      if (e.value == null) bad.push(`${file}: ${label} → Esfuerzo inválido: ${e.reason}`);
+      if (a.value != null && e.value != null && a.value < e.value)
+        bad.push(
+          `${file}: ${label} → Appetite (${a.value}h) < Effort (${e.value}h) — la tarea no cabe`,
+        );
+    }
+  }
+  return bad;
+}
+
 function checkMedicion() {
   const bad = [];
   // (a) the canonical header must exist where claim rows are defined. If it is
@@ -997,9 +1429,9 @@ function checkMedicion() {
       'plan template lost the "Medición:" field (H-02)',
     ],
     [
-      "task-system/prompts/task.md",
+      "task-system/prompts/pipeline-full.md",
       /Medici[oó]n/i,
-      'task template lost the "Medición:" field (H-02)',
+      'definition mode lost the "Medición:" field (H-02)',
     ],
     [
       "task-system/prompts/findings.md",
@@ -1031,7 +1463,7 @@ function checkReverify() {
 
 function checkPremise() {
   const bad = [];
-  const taskPrompt = join(OPENCODE, "task-system/prompts/task.md");
+  const taskPrompt = join(OPENCODE, "task-system/prompts/pipeline-full.md");
   if (
     !exists(taskPrompt) ||
     !/Alcance obligatorio del review[\s\S]{0,600}?premisa/i.test(read(taskPrompt))
@@ -1100,13 +1532,136 @@ function checkTaskFile() {
     return ["taskfile: cannot read docs/dev/Backlog.md at base/HEAD (H-08)"];
   }
   for (const id of [...before].filter((x) => !head.has(x)).sort()) {
-    const rel = `docs/dev/tasks/${id}.md`;
-    if (!exists(join(ROOT, rel))) {
+    // El task file vive en la raíz mientras la tarea está viva, y se archiva al
+    // cerrarse (RULES.md Apéndice B): completed → complete/, failed → closed/.
+    // Aceptar sólo la raíz declaraba "sin contract" una tarea que SÍ lo tenía.
+    const rels = [
+      `docs/dev/tasks/${id}.md`,
+      `docs/dev/tasks/complete/${id}.md`,
+      `docs/dev/tasks/closed/${id}.md`,
+    ];
+    if (!rels.some((rel) => exists(join(ROOT, rel)))) {
       bad.push(
-        `${id}: row closed in ${base}..HEAD with NO task file (${rel}) — a closure without a contract cannot be audited (H-08)`,
+        `${id}: row closed in ${base}..HEAD with NO task file (${rels.join(
+          " | ",
+        )}) — a closure without a contract cannot be audited (H-08)`,
       );
     }
   }
+  return bad;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIND-274: a task file has ONE home
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The task file is the contract of a task (campaign-server.mjs: "docs/dev/tasks/
+// <ID>.md es la SPEC de la tarea, no un segundo store"). Three ways the tree
+// lies about it, all measured 2026-12-16:
+//   - 233 of 350 root files carried `status: completed`: the archive lives in
+//     complete/ (moved by campaign_update_task_state), so a completed file at
+//     the root is a stale contract that shadows the archived one;
+//   - 8 basenames existed in root AND complete/ byte-identical (FIND-1055,
+//     1062, 1103, 211, 470, 759, 941, 943) -- two copies, one contract;
+//   - 2 IDs were REUSED with different content (FIND-98 and FIND-343, root vs
+//     closed/) -- one ID, two different contracts, and `rg FIND-98` answers
+//     with both.
+//
+// CEILING (ponytail), declared rather than hidden: `completed` is judged from
+// the frontmatter `status:` when the file has one -- a body-only COMPLETED under
+// a frontmatter `active` is NOT judged (measured 2026-12-16: 71 root files carry
+// such a marker; FIND-937 is the shape and an active plan references it);
+// non-`.md` files are ignored; and the allowlist covers only the root-completed
+// rule (a duplicate or a reused ID has no legitimate exception).
+
+/** `status:` of a task file: frontmatter wins; no frontmatter -> whole file. */
+export function taskStatus(text) {
+  const s = String(text);
+  const fm = s.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const scope = fm ? fm[1] : s;
+  const m = scope.match(/^status:\s*([^\s#]+)/m);
+  return m ? m[1].trim().toLowerCase() : null;
+}
+
+const TASK_SECTIONS = ["", "complete", "closed"];
+
+/**
+ * FIND-274: violations of the task-file tree under `dir`.
+ * `allow` holds basenames (with `.md`) exempt from the root-completed rule.
+ */
+export function taskFileViolations(dir, allow = new Set()) {
+  const out = [];
+  const tree = new Map();
+  for (const section of TASK_SECTIONS) {
+    const files = new Map();
+    const p = section ? join(dir, section) : dir;
+    try {
+      for (const e of readdirSync(p)) {
+        if (!e.endsWith(".md")) continue;
+        const fp = join(p, e);
+        if (statSync(fp).isFile()) files.set(e, read(fp));
+      }
+    } catch {
+      /* missing section: nothing to judge there */
+    }
+    tree.set(section, files);
+  }
+  const where = (s) => (s ? `docs/dev/tasks/${s}` : "docs/dev/tasks");
+  for (const [name, text] of tree.get("")) {
+    if (allow.has(name)) continue;
+    if (taskStatus(text) === "completed")
+      out.push(
+        `${where(
+          "",
+        )}/${name}: status completed at the root -- archive it (move it to complete/) or the root keeps a stale contract (allowlist: --task-allow ${name.replace(
+          /\.md$/,
+          "",
+        )} / HARNESS_TASK_ALLOW)`,
+      );
+  }
+  for (let i = 0; i < TASK_SECTIONS.length; i++) {
+    for (let j = i + 1; j < TASK_SECTIONS.length; j++) {
+      const a = TASK_SECTIONS[i];
+      const b = TASK_SECTIONS[j];
+      for (const [name, text] of tree.get(a)) {
+        const other = tree.get(b).get(name);
+        if (other === undefined) continue;
+        const pair = `${where(a)}/${name} ∩ ${where(b)}/${name}`;
+        // Line endings are not content: a CRLF copy and an LF copy of the same
+        // contract are a duplicate, not two different contracts.
+        const same = other === text || other.replace(/\r\n/g, "\n") === text.replace(/\r\n/g, "\n");
+        if (same) out.push(`${pair}: duplicate task file (same content) -- delete one copy`);
+        else
+          out.push(
+            `${pair}: ID reused with DIFFERENT content -- rename one (e.g. ${name.replace(
+              /\.md$/,
+              "",
+            )}-<campaign>.md) so the ID names one contract`,
+          );
+      }
+    }
+  }
+  return out;
+}
+
+/** Allowlist of root-completed basenames: `--task-allow a,b` + HARNESS_TASK_ALLOW. */
+function taskAllowSet() {
+  const out = new Set();
+  const add = (v) =>
+    String(v || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((s) => out.add(/\.md$/.test(s) ? s : `${s}.md`));
+  for (let i = 0; i < args.length; i++) if (args[i] === "--task-allow") add(args[i + 1]);
+  add(process.env.HARNESS_TASK_ALLOW);
+  return out;
+}
+
+function checkTaskTree() {
+  const bad = taskFileViolations(join(ROOT, "docs/dev/tasks"), taskAllowSet());
+  if (verbose && !bad.length)
+    console.log("  task-tree: root/complete/closed are disjoint and no completed file at the root");
   return bad;
 }
 
@@ -1225,6 +1780,74 @@ function checkNextestSelect() {
   return bad;
 }
 
+/** FIND-470 + FIND-1148: no required context may be skipped by an actor guard. */
+function checkRequiredActorGuards() {
+  const bad = [];
+  const ops = join(OPENCODE, "ops");
+  let snapshots = [];
+  try {
+    snapshots = readdirSync(ops).filter((f) => /^ruleset-.*\.now\.json$/.test(f));
+  } catch {
+    /* no ops dir: reported below */
+  }
+  if (!snapshots.length)
+    return [
+      "required-actor-guard: no ruleset snapshot under .opencode/ops (ruleset-*.now.json) — cannot judge required contexts against actor guards",
+    ];
+  const required = new Set();
+  for (const f of snapshots) {
+    let data;
+    try {
+      data = JSON.parse(read(join(ops, f)));
+    } catch (e) {
+      bad.push(`required-actor-guard: cannot parse .opencode/ops/${f}: ${e.message}`);
+      continue;
+    }
+    for (const rule of data.rules || []) {
+      if (rule.type !== "required_status_checks") continue;
+      for (const c of (rule.parameters || {}).required_status_checks || []) required.add(c.context);
+    }
+  }
+  if (!required.size)
+    bad.push("required-actor-guard: ruleset snapshot(s) carry no required_status_checks contexts");
+  const wf = join(ROOT, ".github/workflows");
+  let files;
+  try {
+    files = readdirSync(wf).filter((f) => /\.ya?ml$/.test(f));
+  } catch {
+    bad.push("required-actor-guard: cannot list .github/workflows");
+    return bad;
+  }
+  const workflows = files.map((f) => ({ file: `.github/workflows/${f}`, text: read(join(wf, f)) }));
+  // FIND-1148: `main` ruleset (16844590) has no local snapshot in .opencode/ops,
+  // so also merge the declared REQUIRED=(...) list from ci-gate.yml (which
+  // mirrors main's required checks + declared pre-ruleset entries).
+  const ciGate = workflows.find((w) => w.file === ".github/workflows/ci-gate.yml");
+  if (ciGate) {
+    const gateContexts = ciGateRequiredContexts(ciGate.text);
+    if (!gateContexts.length) {
+      bad.push(
+        "required-actor-guard: .github/workflows/ci-gate.yml carries no REQUIRED=(...) contexts — cannot judge main required contexts against actor guards",
+      );
+    }
+    for (const c of gateContexts) required.add(c);
+  }
+  bad.push(...actorGuardViolations(workflows, required));
+  return bad;
+}
+
+/** FIND-1148: ci-gate.yml verdict case must preserve EST-03 and fail closed on unknown conclusions. */
+function checkCiGateVerdict() {
+  const path = join(ROOT, ".github/workflows/ci-gate.yml");
+  let text;
+  try {
+    text = read(path);
+  } catch (e) {
+    return [`ci-gate-verdict: cannot read .github/workflows/ci-gate.yml: ${e.message}`];
+  }
+  return ciGateVerdictViolations(text);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // JS/TS test laxity (2026-11-28)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1243,6 +1866,12 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const TEST_DIR = /(^|\/)__tests__\//;
 const LAX_ASSERTION = /\bto(BeFalsy|BeTruthy)\s*\(/;
 const HAS_ASSERTIONS = /\bexpect\s*\.\s*hasAssertions\s*\(/;
+// `node:test` files assert with `node:assert` (hard throws), not vitest's
+// `expect` — for those, a file-level `assert.*` call is the equivalent guard
+// the file-granular rule asks for (FIND-1101: smoke.test.mjs is the only
+// node:test suite; the rename touched one path line in it).
+const NODE_ASSERT_IMPORT = /from\s+"node:assert[^"]*"|require\(\s*"node:assert[^"]*"\s*\)/;
+const NODE_ASSERT_CALL = /\bassert\s*\.\s*[A-Za-z]/;
 const isJsTestPath = (p) => TEST_FILE.test(p) || (TEST_DIR.test(p) && /\.[cm]?[jt]sx?$/.test(p));
 const isCommentLine = (line) => /^\s*(\/\/|\/\*|\*)/.test(line);
 
@@ -1333,7 +1962,11 @@ function checkJsTestHasAssertions() {
   try {
     // -HEAD so staged and unstaged both count: a test file staged for the
     // commit under review is exactly what this rule is about.
-    diff = execFileSync("git", ["diff", "--name-only", "HEAD"], {
+    // FIND-1101: `--name-status -M` so a PURE rename (R100, content
+    // byte-identical) is not mistaken for a touched test body — a mass
+    // directory move flagged 38 unchanged test files. Renames with edits
+    // (R<100) and plain modifications still count as touched.
+    diff = execFileSync("git", ["diff", "--name-status", "-M", "HEAD"], {
       cwd: ROOT,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -1347,16 +1980,281 @@ function checkJsTestHasAssertions() {
       }) — cannot tell which test files this change touches`,
     ];
   }
-  const touched = diff.split(/\r?\n/).filter((p) => p && isJsTestPath(p));
+  const touched = [];
+  for (const line of diff.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const status = parts[0].trim();
+    if (status === "R100") continue; // pure rename: body untouched
+    const p = parts[parts.length - 1];
+    if (p && isJsTestPath(p)) touched.push(p);
+  }
   for (const p of touched) {
     const abs = join(ROOT, p);
     if (!exists(abs)) continue; // deleted by this change: nothing to assert
-    if (!HAS_ASSERTIONS.test(read(abs)))
+    const content = read(abs);
+    const hardAssertions =
+      HAS_ASSERTIONS.test(content) ||
+      (NODE_ASSERT_IMPORT.test(content) && NODE_ASSERT_CALL.test(content));
+    if (!hardAssertions)
       bad.push(
         `${p} is modified but never calls expect.hasAssertions() — a test whose assertions all sit ` +
           `behind a branch passes with ZERO assertions executed. Add it to the test body you touched.`,
       );
   }
+  return bad;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Anti-drift de references (2026-12-14): copied numbers/lists freeze and diverge
+// (default features 9 vs 5, campaign tools 39 vs 36, permission matrix vs
+// frontmatter). Each check compares the doc against its live source. Pure
+// helpers below are fixture-tested by --self-test.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Default features from Cargo.toml text, or null. */
+function featuresFromCargo(text) {
+  const m = text.match(/^\s*default\s*=\s*\[([^\]]*)\]/m);
+  if (!m) return null;
+  return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]).sort();
+}
+
+/** Backticked tokens of the list under "## Default Features" (first paragraph). */
+function featuresFromDoc(text) {
+  const lines = text.split(/\r?\n/);
+  const h = lines.findIndex((l) => /^##\s+Default Features/.test(l));
+  if (h < 0) return null;
+  const para = [];
+  for (let i = h + 1; i < lines.length; i++) {
+    if (!lines[i].trim()) {
+      if (para.length) break;
+      continue;
+    }
+    para.push(lines[i]);
+  }
+  return [...para.join("\n").matchAll(/`([a-z0-9-]+)`/g)].map((x) => x[1]).sort();
+}
+
+/** Distinct quoted campaign_* tool names registered in campaign-server.mjs. */
+function campaignToolsFromServer(text) {
+  return [...new Set([...text.matchAll(/"(campaign_[a-z_0-9]+)"/g)].map((x) => x[1]))].sort();
+}
+
+/** The `**campaign (N):**` inventory line from mcp-tools.md. */
+function parseCampaignDoc(text) {
+  const m = text.match(/^\*\*campaign \((\d+)\):\*\*(.*)$/m);
+  if (!m) return null;
+  const names = [...m[2].matchAll(/`(campaign_[a-z_0-9]+)`/g)].map((x) => x[1]);
+  return { declared: Number(m[1]), names };
+}
+
+/** Isolate YAML frontmatter body if present; otherwise return input verbatim (for bare fixtures). */
+function frontmatterOf(text) {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  return m ? m[1] : text;
+}
+
+/** Parse V2 `permissions:` Ruleset entries as `{ action, resource, effect }` tuples. */
+function v2PermissionRules(fmText) {
+  const rules = [];
+  const lines = frontmatterOf(fmText).split(/\r?\n/);
+  const start = lines.findIndex((l) => /^permissions:\s*(?:#.*)?$/.test(l.trim()));
+  if (start < 0) return rules;
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^---\s*$/.test(line)) break;
+    if (/^[A-Za-z0-9_-]+:/.test(line)) break;
+    const act = line.match(/^\s*-\s*action:\s*["']?([^"'#\s]+)["']?(?:\s*#.*)?$/);
+    if (!act) continue;
+    let resource = "*";
+    let effect = null;
+    for (let j = i + 1; j < Math.min(i + 4, lines.length); j++) {
+      const next = lines[j];
+      if (/^\s*-\s*action:/.test(next) || /^[A-Za-z0-9_-]+:/.test(next) || /^---\s*$/.test(next)) {
+        break;
+      }
+      const res = next.match(/^\s*resource:\s*["']?([^"'#]+?)["']?\s*(?:#.*)?$/);
+      if (res) resource = res[1].trim();
+      const eff = next.match(/^\s*effect:\s*["']?(allow|deny|ask)["']?\b/);
+      if (eff) effect = eff[1];
+    }
+    if (effect) rules.push({ action: act[1], resource, effect });
+  }
+  return rules;
+}
+
+/** `"cargo-mcp_*": allow|deny` from V2 `permissions:` Ruleset or V1 `permission:` map, or null. */
+function permissionOf(fmText, key) {
+  const fm = frontmatterOf(fmText);
+  const v2 = v2PermissionRules(fm);
+  if (v2.length > 0) {
+    const matches = v2.filter((r) => r.action === `${key}_*` && r.resource === "*");
+    if (matches.length === 0) return null;
+    const last = matches[matches.length - 1].effect;
+    return last === "allow" || last === "deny" ? last : null;
+  }
+  const m = fm.match(new RegExp(`["']?${key}_\\*["']?\\s*:\\s*(allow|deny)`));
+  return m ? m[1] : null;
+}
+
+/** subagent: deny | allow from V2 `permissions:` Ruleset (last-rule-wins) or V1 `permission:` map. */
+function subagentOf(fmText) {
+  const fm = frontmatterOf(fmText);
+  const v2 = v2PermissionRules(fm);
+  if (v2.length > 0) {
+    const subs = v2.filter((r) => r.action === "subagent");
+    if (subs.length === 0) return null;
+    const relevant = subs.filter((r) => r.resource === "*" || r.resource === "vanta-*");
+    const last = relevant.length > 0 ? relevant[relevant.length - 1] : subs[subs.length - 1];
+    return last.effect === "allow" || last.effect === "deny" ? last.effect : null;
+  }
+  if (/^\s*subagent:\s*deny\b/m.test(fm)) return "deny";
+  if (/^\s*subagent:\s*allow\b/m.test(fm)) return "allow";
+  if (/^\s*subagent:\s*\n/m.test(fm)) return "allow";
+  return null;
+}
+
+/**
+ * Compare the exceptions matrix in task-system.md against agent frontmatter.
+ * agents: Map of agent name -> file text. Column order is the doc's own:
+ * cargo-mcp, rust-analyzer-mcp, metasearch, argus, pencil, codegraph, subagent.
+ * Ceiling (ponytail): only the ✅/❌ cells are compared; prose cells are skipped.
+ */
+function matrixViolations(taskSystemText, agents) {
+  const bad = [];
+  const cols = [
+    "cargo-mcp",
+    "rust-analyzer-mcp",
+    "metasearch",
+    "argus",
+    "pencil",
+    "codegraph",
+    "subagent",
+  ];
+  for (const line of taskSystemText.split(/\r?\n/)) {
+    const m = line.match(/^\|\s*(vanta-[a-z-]+)\s*\|(.*)\|\s*$/);
+    if (!m) continue;
+    const cells = m[2].split("|").map((c) => c.trim());
+    if (cells.length !== cols.length) continue;
+    const fm = agents.get(m[1]);
+    if (fm === undefined) {
+      bad.push(`matrix: no agent file for ${m[1]}`);
+      continue;
+    }
+    cols.forEach((col, i) => {
+      const expected = cells[i].startsWith("✅")
+        ? "allow"
+        : cells[i].startsWith("❌")
+          ? "deny"
+          : null;
+      if (!expected) return;
+      const actual = col === "subagent" ? subagentOf(fm) : permissionOf(fm, col);
+      if (actual && actual !== expected)
+        bad.push(`matrix: ${m[1]} ${col} doc=${expected} frontmatter=${actual}`);
+    });
+  }
+  return bad;
+}
+
+/** Internal consistency: declared counts vs listed items on inventory lines. */
+function inventoryCountViolations(text) {
+  const bad = [];
+  const lines = text.split(/\r?\n/);
+  lines.forEach((line, i) => {
+    const m = line.match(/^\*\*([a-z0-9-]+) \((\d+)\):?\*\*(.*)$/);
+    if (!m) return;
+    const declared = Number(m[2]);
+    let body = m[3].trim();
+    if (!body.startsWith("`")) {
+      const next = (lines[i + 1] || "").trim().replace(/^- /, "");
+      if (next.startsWith("`")) body = next;
+      else return; // header without an inline/next-line list: out of scope
+    }
+    const count = body
+      .split("·")
+      .map((s) => s.trim())
+      .filter(Boolean).length;
+    if (count !== declared)
+      bad.push(`mcp-tools: ${m[1]} declares ${declared} but lists ${count} items`);
+  });
+  return bad;
+}
+
+/** skills-engineering.md must point at the live keyword map, not embed a copy. */
+function keywordPointerViolations(text) {
+  const bad = [];
+  if (!text.includes("sdp-v3.mjs") || !text.includes("KEYWORD_TO_SKILLS"))
+    bad.push("skills-engineering: missing pointer to KEYWORD_TO_SKILLS in sdp-v3.mjs");
+  if (/^keyword_to_skills:/m.test(text))
+    bad.push(
+      "skills-engineering: embedded YAML keyword map reappeared — live source is sdp-v3.mjs",
+    );
+  return bad;
+}
+
+function checkReferencesAntiDrift() {
+  const bad = [];
+  const readOr = (p, label) => {
+    try {
+      return read(p);
+    } catch {
+      bad.push(`anti-drift: cannot read ${label} (${relative(ROOT, p)})`);
+      return "";
+    }
+  };
+
+  const cargoFeatures = featuresFromCargo(readOr(join(ROOT, "Cargo.toml"), "Cargo.toml"));
+  const docFeatures = featuresFromDoc(
+    readOr(join(OPENCODE, "references/build-system.md"), "build-system.md"),
+  );
+  if (!cargoFeatures || !docFeatures)
+    bad.push("anti-drift: could not parse default features (Cargo.toml or build-system.md)");
+  else if (cargoFeatures.join(",") !== docFeatures.join(","))
+    bad.push(
+      `anti-drift: build-system.md default features [${docFeatures}] != Cargo.toml [${cargoFeatures}]`,
+    );
+
+  const serverTools = campaignToolsFromServer(
+    readOr(join(OPENCODE, "task-system/mcp/campaign-server.mjs"), "campaign-server.mjs"),
+  );
+  const mcpDoc = readOr(join(OPENCODE, "references/mcp-tools.md"), "mcp-tools.md");
+  const docCamp = parseCampaignDoc(mcpDoc);
+  if (!docCamp) bad.push("anti-drift: mcp-tools.md campaign inventory line not found");
+  else {
+    if (docCamp.declared !== docCamp.names.length)
+      bad.push(
+        `anti-drift: mcp-tools campaign declares ${docCamp.declared} but lists ${docCamp.names.length}`,
+      );
+    const onlyDoc = docCamp.names.filter((t) => !serverTools.includes(t));
+    const onlyServer = serverTools.filter((t) => !docCamp.names.includes(t));
+    if (onlyDoc.length)
+      bad.push(`anti-drift: mcp-tools lists campaign tools not in server: ${onlyDoc.join(", ")}`);
+    if (onlyServer.length)
+      bad.push(`anti-drift: server has campaign tools not in mcp-tools: ${onlyServer.join(", ")}`);
+  }
+  bad.push(...inventoryCountViolations(mcpDoc));
+
+  const agents = new Map();
+  try {
+    for (const f of readdirSync(join(OPENCODE, "agents"))) {
+      if (!f.endsWith(".md")) continue;
+      agents.set(f.replace(/\.md$/, ""), read(join(OPENCODE, "agents", f)));
+    }
+  } catch {
+    bad.push("anti-drift: cannot list .opencode/agents");
+  }
+  bad.push(
+    ...matrixViolations(
+      readOr(join(OPENCODE, "references/task-system.md"), "task-system.md"),
+      agents,
+    ),
+  );
+
+  bad.push(
+    ...keywordPointerViolations(
+      readOr(join(OPENCODE, "references/skills-engineering.md"), "skills-engineering.md"),
+    ),
+  );
   return bad;
 }
 
@@ -1369,10 +2267,15 @@ const CHECKS = [
   ["reverify (FIND-811)", checkReverify],
   ["premise (H-07)", checkPremise],
   ["taskfile (H-08)", checkTaskFile],
+  ["task-tree (FIND-274)", checkTaskTree],
   ["wave-quotas (H-06)", checkWaveQuotas],
+  ["plan-fields (plan template)", checkPlanFields],
   ["nextest-select (FIND-794)", checkNextestSelect],
+  ["required-actor-guard (FIND-470)", checkRequiredActorGuards],
+  ["ci-gate-verdict (FIND-1148)", checkCiGateVerdict],
   ["js-test-laxity (2026-11-28)", checkJsTestLaxity],
   ["js-test-hasAssertions (2026-11-28)", checkJsTestHasAssertions],
+  ["references anti-drift (2026-12-14)", checkReferencesAntiDrift],
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2095,8 +2998,8 @@ function runSelfTest() {
   ok("laxity: toBeFalsy is rejected", LAX_ASSERTION.test("expect(cursor).toBeFalsy();"));
   ok("laxity: toBeNull is allowed", !LAX_ASSERTION.test("expect(cursor).toBeNull();"));
   ok('laxity: toBe("string") is allowed', !LAX_ASSERTION.test('expect(typeof id).toBe("string");'));
-  ok("laxity: a test file is recognised", isJsTestPath("vantadb-node/tests/graph.test.ts"));
-  ok("laxity: a source file is not a test", !isJsTestPath("vantadb-node/src/graph.ts"));
+  ok("laxity: a test file is recognised", isJsTestPath("vantadb/native/tests/graph.test.ts"));
+  ok("laxity: a source file is not a test", !isJsTestPath("vantadb/native/src/graph.ts"));
   ok("hasAssertions: the call is recognised", HAS_ASSERTIONS.test("    expect.hasAssertions();"));
   ok(
     "hasAssertions: a plain expect is not the call",
@@ -2110,6 +3013,463 @@ function runSelfTest() {
     "laxity: a real assertion is not a comment",
     !isCommentLine("  expect(x).toBeTruthy(); // reason"),
   );
+
+  // 2026-12-10 — la forma ÚNICA del plan: la tabla es el estado, el bloque es el
+  // análisis, y ambos se referencian por ID en las dos direcciones. Cada fixture
+  // muta UNA cosa del plan canónico y afirma la propiedad, no "hay violación".
+  const PHEAD =
+    "| ID | Wave | Ficheros / zona exclusiva | Prerequisito declarado | Contrato | Task file | Appetite | Esfuerzo | Prioridad | Cynefin | Estado |\n" +
+    "|----|------|---------------------------|------------------------|----------|-----------|----------|----------|-----------|---------|--------|\n";
+  const PROW =
+    "| FIND-955 | 0 | `.github/workflows/release-wheels.yml` | — | `cargo nextest run -p vantadb` | `docs/dev/tasks/FIND-955.md` | 3d | 🔴 | 🔴 | 🟨 | ⬜ PENDING |";
+  const PBLOCK = [
+    "### Task 1: FIND-955 — Descripción corta",
+    "",
+    "- **Verificación real:** ✅ CÓDIGO-REAL — símbolo existe",
+    "- **Medición:** `rg -c unwrap src/` → 43",
+    "- **Gate Justificación:** bug persistente, fix acotado",
+    "- **Gate Result:** ✅ DO",
+    "- **Top 3 riesgos:** 1. a · 2. b · 3. c",
+    "- **Pre-mortem:** falla 1 / falla 2",
+    "- **Stop conditions:** appetite excedido",
+    "- **Uphill/Downhill:** ⬆️ 1 incógnita · ⬇️ 2 steps",
+    "- **DoD multi-nivel:** Task ✅ · Commit ✅ · Release N/A",
+    "",
+    "  **Risk Register:**",
+    "  | Prob×Impacto | Riesgo | Respuesta | Trigger |",
+    "  |---|---|---|---|",
+    "  | 🟡×🔴 | toca el hot path | test acotado | 2 iteraciones sin green |",
+    "",
+  ].join("\n");
+  const shape = (md) =>
+    planShapeViolations(
+      "docs/dev/plans/p.md",
+      md,
+      md.split(/\r?\n/).map((text, i) => ({ line: i + 1, text })),
+    );
+  ok(
+    "plan-shape: canonical table + block passes",
+    shape(PHEAD + PROW + "\n" + PBLOCK).length === 0,
+  );
+  ok(
+    "plan-shape: the task table wins over the Resumen table",
+    planTaskTable(`| Resultado | Count |\n|---|---|\n| ✅ DO | 1 |\n\n${PHEAD}${PROW}\n`).missing
+      .length === 0,
+  );
+  const missingEstado = shape(
+    (PHEAD + PROW + "\n" + PBLOCK)
+      .replace("| Cynefin | Estado |", "| Cynefin |")
+      .replace("| 🟨 | ⬜ PENDING |", "| 🟨 |"),
+  );
+  ok(
+    'plan-shape: a missing "Estado" column fails by NAME',
+    missingEstado.length === 1 && /missing column "Estado"/.test(missingEstado[0]),
+  );
+  const proseEstado = shape((PHEAD + PROW + "\n" + PBLOCK).replace("⬜ PENDING", "PENDING"));
+  ok(
+    "plan-shape: a prose Estado cell fails and names the ID",
+    proseEstado.length === 1 && /FIND-955/.test(proseEstado[0]),
+  );
+  const orphanRow = shape(PHEAD + PROW + "\n");
+  ok(
+    "plan-shape: a table row with no ### Task block fails",
+    orphanRow.some((v) => /NO "### Task N: FIND-955" block/.test(v)),
+  );
+  const orphanBlock = shape(PHEAD + PROW + "\n" + PBLOCK.replace(/FIND-955/g, "FIND-956"));
+  ok(
+    "plan-shape: a ### Task block with no table row fails",
+    orphanBlock.some((v) => /"### Task" block has NO row/.test(v)),
+  );
+  ok(
+    "plan-shape: appetite/effort are read from the TABLE cells",
+    hoursFromAppetite("1d").value === 8 &&
+      hoursFromEffort("🔴").value === 16 &&
+      hoursFromAppetite("3d").value === 24 &&
+      hoursFromEffort("🔴").value <= hoursFromAppetite("3d").value,
+  );
+  ok(
+    "plan-shape: the legacy bullet Appetite/Esfuerzo fallback still parses",
+    appetiteHours("- **Appetite:** max 1h").value === 1 &&
+      effortHours("- **Esfuerzo:** 🟡 1d").value === 8,
+  );
+
+  // Anti-drift (2026-12-14): every new rule must be able to fail
+  ok(
+    "anti-drift: features doc-vs-Cargo mismatch is detectable",
+    featuresFromDoc("## Default Features\n\n`cli` + `arrow`\n")?.join(",") === "arrow,cli" &&
+      featuresFromCargo('[features]\ndefault = [\n "cli",\n "fjall",\n]\n')?.join(",") ===
+        "cli,fjall",
+  );
+  ok(
+    "anti-drift: campaign doc/server set mismatch is detectable",
+    campaignToolsFromServer('x("campaign_a"); y("campaign_c")').join(",") ===
+      "campaign_a,campaign_c" &&
+      parseCampaignDoc("**campaign (2):** `campaign_a` · `campaign_b`")?.declared === 2,
+  );
+  ok(
+    "anti-drift: permission matrix mismatch is detectable",
+    matrixViolations(
+      "| vanta-lead | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |\n",
+      new Map([
+        [
+          "vanta-lead",
+          '"cargo-mcp_*": allow\n"rust-analyzer-mcp_*": allow\n"metasearch_*": allow\n"argus_*": allow\n"pencil_*": deny\n"codegraph_*": allow\nsubagent: allow\n',
+        ],
+      ]),
+    ).some((v) => v.includes("cargo-mcp")),
+  );
+  ok(
+    "anti-drift: V2 permissions Ruleset mismatch, last-rule-wins and no V1 fallback are detectable",
+    (() => {
+      const v2Fm = [
+        "---",
+        "permissions: # V2 header comment",
+        '  - action: "cargo-mcp_*" # TSYS11 comment',
+        '    resource: "*" # wildcard',
+        '    effect: "deny"',
+        '  - action: "cargo-mcp_*"',
+        '    resource: "*"',
+        "    effect: allow # last wins",
+        "  - action: subagent",
+        '    resource: "*"',
+        "    effect: deny",
+        "  - action: subagent",
+        '    resource: "vanta-*"',
+        "    effect: allow",
+        "---",
+        "Body prose mentioning `subagent: deny` must not leak.",
+      ].join("\n");
+      const v2AllowThenDeny = [
+        "permissions:",
+        "  - action: subagent",
+        '    resource: "vanta-*"',
+        "    effect: allow",
+        "  - action: subagent",
+        '    resource: "*"',
+        "    effect: deny",
+      ].join("\n");
+      const v2OmittedNoFallback = [
+        "---",
+        "permissions:",
+        "  - action: read",
+        '    resource: "*"',
+        "    effect: allow",
+        "---",
+        'Prose mentions `subagent: deny` and `"cargo-mcp_*": allow`.',
+      ].join("\n");
+      return (
+        permissionOf(v2Fm, "cargo-mcp") === "allow" &&
+        subagentOf(v2Fm) === "allow" &&
+        subagentOf(v2AllowThenDeny) === "deny" &&
+        subagentOf(v2OmittedNoFallback) === null &&
+        permissionOf(v2OmittedNoFallback, "cargo-mcp") === null &&
+        matrixViolations(
+          "| vanta-lead | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |\n",
+          new Map([["vanta-lead", v2Fm]]),
+        ).some((v) => v.includes("cargo-mcp")) &&
+        matrixViolations(
+          "| vanta-audit | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |\n",
+          new Map([["vanta-audit", v2Fm]]),
+        ).some((v) => v.includes("subagent"))
+      );
+    })(),
+  );
+  ok(
+    "anti-drift: embedded keyword YAML reappearance is detectable",
+    keywordPointerViolations("keyword_to_skills:\n  rust: []\n").length >= 1,
+  );
+  ok(
+    "anti-drift: inventory count mismatch is detectable",
+    inventoryCountViolations("**vantadb (3):** `a` · `b`\n").length === 1,
+  );
+
+  // FIND-470: a required check skipped by an actor guard is green by omission.
+  const wfText = (jobsText) => `name: t\non: [push]\njobs:\n${jobsText}`;
+  const req = new Set(["Format Check", "Miri (UB Detection)", "Tests (Linux)"]);
+  ok(
+    "required-actor-guard: actor guard on a required job fails",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)\n    if: github.actor != 'dependabot[bot]'\n    runs-on: ubuntu-latest\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: scope gate (no actor) on a required job passes",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)\n    needs: [rust-scope]\n    if: >-\n      !cancelled() && (needs.rust-scope.outputs.rust == 'true' ||\n      needs.rust-scope.result != 'success')\n    runs-on: ubuntu-latest\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 0,
+  );
+  ok(
+    "required-actor-guard: actor guard on a NON-required job passes",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  asan:\n    name: ASan (AddressSanitizer)\n    if: github.actor != 'dependabot[bot]'\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 0,
+  );
+  ok(
+    "required-actor-guard: an expression name is matched to a required context by prefix",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  test:\n    name: Tests (${{ matrix.os }})\n    if: github.actor != 'dependabot[bot]'\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: a step-level actor guard is not a job skip",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)\n    steps:\n      - name: s\n        if: github.actor != 'dependabot[bot]'\n        run: echo hi\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 0,
+  );
+  ok(
+    "required-actor-guard: a trailing comment on name: does not hide the guard",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: wfText(
+            "  miri:\n    name: Miri (UB Detection)  # required check\n    if: github.actor != 'dependabot[bot]'\n",
+          ),
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: 4-space job keys are read too",
+    actorGuardViolations(
+      [
+        {
+          file: "w.yml",
+          text: "name: t\non: [push]\njobs:\n    miri:\n        name: Miri (UB Detection)\n        if: github.actor != 'dependabot[bot]'\n",
+        },
+      ],
+      req,
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: a bare condition keeps its trailing quote",
+    workflowJobs("jobs:\n  miri:\n    if: github.actor != 'dependabot[bot]'\n")[0].cond ===
+      "github.actor != 'dependabot[bot]'",
+  );
+  ok(
+    "required-actor-guard: a quoted condition loses only its outer quotes",
+    workflowJobs("jobs:\n  miri:\n    if: \"github.actor != 'dependabot[bot]'\"\n")[0].cond ===
+      "github.actor != 'dependabot[bot]'",
+  );
+
+  // FIND-1148: ci-gate.yml REQUIRED=(...) feeds required-actor-guard (covering
+  // main's declared checks without a live ruleset snapshot), and the verdict
+  // case must preserve EST-03 while failing closed on unknown conclusions.
+  const gateReqParsed = ciGateRequiredContexts(
+    '          REQUIRED=(\n            # comment\n            "Tests (Linux)"\n            "Cross-language conformance (Py/Node/WASM)"\n          )\n',
+  );
+  ok(
+    "ci-gate-required: parses REQUIRED=(...) with parens and skips comments",
+    gateReqParsed.length === 2 &&
+      gateReqParsed[0] === "Tests (Linux)" &&
+      gateReqParsed[1] === "Cross-language conformance (Py/Node/WASM)",
+  );
+  ok(
+    "ci-gate-required: returns empty array when REQUIRED=(...) is absent",
+    ciGateRequiredContexts("echo nothing\n").length === 0,
+  );
+  ok(
+    "required-actor-guard: ci-gate REQUIRED catches actor-guarded parity job",
+    actorGuardViolations(
+      [
+        {
+          file: ".github/workflows/ci-fleet.yml",
+          text: wfText(
+            "  parity:\n    if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')\n    name: Cross-language conformance (Py/Node/WASM)\n",
+          ),
+        },
+      ],
+      new Set(gateReqParsed),
+    ).length === 1,
+  );
+  ok(
+    "required-actor-guard: parity job without actor guard (schedule-only skip) passes",
+    actorGuardViolations(
+      [
+        {
+          file: ".github/workflows/ci-fleet.yml",
+          text: wfText(
+            "  parity:\n    if: github.event_name != 'schedule'\n    name: Cross-language conformance (Py/Node/WASM)\n",
+          ),
+        },
+      ],
+      new Set(gateReqParsed),
+    ).length === 0,
+  );
+  const verdictGood = [
+    '            case "${CONCLUSION}" in',
+    "              success|skipped|neutral) ;;",
+    '              "<missing>") echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;',
+    "              failure|timed_out|cancelled|action_required|startup_failure|stale) FAILED=1 ;;",
+    "              *)",
+    '                echo "::error::${c} has unknown conclusion"',
+    "                FAILED=1",
+    "                ;;",
+    "            esac",
+  ].join("\n");
+  ok(
+    "ci-gate-verdict: hardened case block passes",
+    ciGateVerdictViolations(verdictGood).length === 0,
+  );
+  ok(
+    "ci-gate-verdict: catch-all WARN without FAILED=1 fails (pre-FIND-1148 regression)",
+    ciGateVerdictViolations(
+      [
+        '            case "${CONCLUSION}" in',
+        "              success|skipped|neutral) ;;",
+        "              failure|timed_out|cancelled|action_required) FAILED=1 ;;",
+        '              *) echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;',
+        "            esac",
+      ].join("\n"),
+    ).some((v) => v.includes("catch-all")),
+  );
+  ok(
+    "ci-gate-verdict: missing <missing> arm fails",
+    ciGateVerdictViolations(
+      verdictGood.replace(
+        '              "<missing>") echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;\n',
+        "",
+      ),
+    ).some((v) => v.includes("<missing>")),
+  );
+  ok(
+    "ci-gate-verdict: removing skipped from pass arm fails (protects EST-03)",
+    ciGateVerdictViolations(
+      verdictGood.replace("success|skipped|neutral)", "success|neutral)"),
+    ).some((v) => v.includes("EST-03")),
+  );
+  ok(
+    "ci-gate-verdict: missing verdict case block fails",
+    ciGateVerdictViolations("echo hi\n").length === 1,
+  );
+
+  // FIND-274: the task tree has ONE home per ID. Each fixture asserts WHICH
+  // rule fired (the message), not just "a violation exists": duplicate and
+  // reused ID both end in one violation, and only the message tells them apart.
+  const taskFixture = (name, files, expect) => {
+    const dir = mkdtempSync(join(tmpdir(), "hcntr-tasks-"));
+    try {
+      for (const [p, text] of Object.entries(files)) {
+        const full = join(dir, ...p.split("/"));
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, text);
+      }
+      const got = taskFileViolations(dir, new Set(expect.allow || []));
+      ok(name, expect.n === got.length && (!expect.match || got.some((v) => expect.match.test(v))));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const T_COMPLETED = "---\ntitle: x\nstatus: completed\n---\n# x\n";
+  const T_ACTIVE = "---\ntitle: x\nstatus: active\n---\n# x\n";
+  taskFixture(
+    "task-tree: completed at the root fails",
+    { "A-1.md": T_COMPLETED },
+    {
+      n: 1,
+      match: /archive it/,
+    },
+  );
+  taskFixture(
+    "task-tree: completed at the root passes when allowlisted",
+    { "A-1.md": T_COMPLETED },
+    { n: 0, allow: ["A-1.md"] },
+  );
+  taskFixture(
+    "task-tree: root ∩ complete byte-identical is a duplicate",
+    { "A-1.md": T_ACTIVE, "complete/A-1.md": T_ACTIVE },
+    { n: 1, match: /duplicate/ },
+  );
+  taskFixture(
+    "task-tree: root ∩ closed with different content is a reused ID",
+    { "A-1.md": T_ACTIVE, "closed/A-1.md": T_COMPLETED },
+    { n: 1, match: /ID reused/ },
+  );
+  taskFixture(
+    "task-tree: complete ∩ closed is judged too",
+    { "complete/A-1.md": T_COMPLETED, "closed/A-1.md": T_COMPLETED },
+    { n: 1, match: /duplicate/ },
+  );
+  taskFixture(
+    "task-tree: a clean tree passes",
+    { "A-1.md": T_ACTIVE, "complete/A-2.md": T_COMPLETED, "closed/A-3.md": T_COMPLETED },
+    { n: 0 },
+  );
+  taskFixture(
+    "task-tree: body-only completed under an active frontmatter is not judged",
+    { "A-1.md": "---\nstatus: active\n---\n- **Estado (task status):** ✅ COMPLETED\n" },
+    { n: 0 },
+  );
+  taskFixture(
+    "task-tree: non-md files are ignored",
+    { "A-1.md": T_ACTIVE, "complete/A-1.txt": T_ACTIVE },
+    { n: 0 },
+  );
+  taskFixture(
+    "task-tree: a CRLF copy of an LF file is a duplicate, not a reused ID",
+    {
+      "A-1.md": "---\nstatus: active\n---\n# x\n",
+      "complete/A-1.md": "---\r\nstatus: active\r\n---\r\n# x\r\n",
+    },
+    { n: 1, match: /duplicate/ },
+  );
+  {
+    // The allowlist parser is the escape that actually reaches a hook (no args
+    // there), so it is exercised, not assumed.
+    const prev = process.env.HARNESS_TASK_ALLOW;
+    process.env.HARNESS_TASK_ALLOW = "B-2.md, C-3";
+    args.push("--task-allow", "A-1");
+    const got = [...taskAllowSet()].sort().join(",");
+    args.pop();
+    args.pop();
+    if (prev === undefined) delete process.env.HARNESS_TASK_ALLOW;
+    else process.env.HARNESS_TASK_ALLOW = prev;
+    ok(
+      "task-tree: --task-allow and HARNESS_TASK_ALLOW parse (normalised to .md)",
+      got === "A-1.md,B-2.md,C-3.md",
+    );
+  }
 
   let failed = 0;
   for (const [name, pass] of cases) {

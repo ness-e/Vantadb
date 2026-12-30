@@ -240,6 +240,14 @@ fn metadata_value_to_json(v: &crate::sdk::Value) -> serde_json::Value {
                 .map(|dt| crate::sdk::serialization::tsfmt::to_rfc3339(*dt))
                 .collect::<Vec<_>>(),
         ),
+        Value::Map(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), metadata_value_to_json(v)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(metadata_value_to_json).collect())
+        }
     }
 }
 

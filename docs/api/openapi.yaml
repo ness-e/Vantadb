@@ -12,11 +12,14 @@ info:
     The HTTP server is optional and enabled via `vanta-cli server --http`
     or the `server` Cargo feature.
 
-    Parity contract: every route registered in `src/server/router.rs`
-    (`app_with_cors` + dashboard fallback via `mount_dashboard`) must appear
-    here with matching methods — enforced by `scripts/check_openapi_parity.mjs`
-    in CI (docs-gates). Endpoints marked `x-experimental: true` are unstable
-    and may change without notice.
+    Parity contract: every route registered in any Rust HTTP router must
+    appear here with matching methods — `src/server/router.rs`
+    (`app_with_cors` + dashboard fallback via `mount_dashboard`) and
+    `vantadb-mcp/src/server.rs` (MCP writer listener) — enforced by
+    `scripts/check_openapi_parity.mjs` in CI (docs-gates). Endpoints marked
+    `x-experimental: true` are unstable and may change without notice;
+    `x-internal: true` marks loopback-only routes of the MCP writer listener
+    that are not part of the public HTTP surface.
   contact:
     name: VantaDB Project
   license:
@@ -50,6 +53,10 @@ tags:
     description: Conversation threads
   - name: Skills
     description: Versioned agent skills (create/update, optimistic lock)
+  - name: Code
+    description: Source-tree indexing into memory namespaces
+  - name: Sharing
+    description: Asset sharing, team membership and ACL management (admin-gated)
 
 paths:
   /health:
@@ -188,7 +195,7 @@ paths:
         IQL keywords are case-sensitive UPPERCASE (`FROM`, `WHERE`, `SIGUE`,
         `INSERT`, `TYPE`, …) — lowercase variants fail with a parse error.
         Verified against `src/parser/mod.rs`.
-        Language version: `IQL_VERSION = 4` (see `docs/api/IQL.md`).
+        Language version: `IQL_VERSION = 5` (see `docs/api/IQL.md`).
 
         Supported operations are passed as a single IQL query string:
 
@@ -396,6 +403,46 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/RecordResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/records/merge:
+    post:
+      summary: Merge record
+      description: >-
+        Multi-writer merge (MEMG-05, ADR-0055): resolves the incoming writer's record against the
+        stored one with explicit last-write-wins over `(updated_at_ms, canonical content bytes)`
+        and conflict detection at equal time. The body is a complete `MemoryRecord` (the shape
+        `GET /api/v2/records/{ns}/{key}` returns) carrying the WRITER's `updated_at_ms`; `node_id`
+        is re-derived from namespace+key while `created_at_ms`/`version` stay store-local
+        bookkeeping (preserved and advanced on update, taken verbatim on first insert). Returns
+        the non-silent decision.
+      operationId: mergeRecord
+      tags:
+        - Records
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeRecordInput"
+      responses:
+        "200":
+          description: Merge decision (outcome, conflict, winner_updated_at_ms)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeResult"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -779,7 +826,7 @@ paths:
         "404":
           description: Audit log not enabled/configured
           content:
-            application/json:
+            application/problem+json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
@@ -1923,6 +1970,362 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v2/code/index:
+    post:
+      summary: Index a source tree into a memory namespace
+      description: |
+        Runs the code-indexing pipeline over a directory tree: chunks source
+        files by symbol (`.rs`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`), writes
+        file-per-node memory records plus `defines` edges into `namespace`,
+        and returns the pass report. Idempotent by content hash: unchanged
+        files are skipped and changed files reconcile their stale symbols.
+
+        Long-running: served under the extended request timeout and behind
+        the same authentication / RBAC / rate-limit layers as the rest of
+        `/api/v2/*`.
+
+        `path` is untrusted input from the network: it must be non-empty,
+        free of NUL bytes and `..` components, and name an existing
+        directory. It is a server-local filesystem path by design (the
+        endpoint runs with the server's own trust level, like the other
+        `/api/v2/*` write routes).
+      operationId: indexCode
+      tags:
+        - Code
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - namespace
+                - path
+              properties:
+                namespace:
+                  type: string
+                  description: Target memory namespace (a dedicated index namespace is recommended).
+                path:
+                  type: string
+                  description: Root directory to scan.
+                max_files:
+                  type: integer
+                  minimum: 1
+                  maximum: 2000
+                  default: 200
+                  description: Max files indexed this run (server default 200, hard cap 2000).
+      responses:
+        "200":
+          description: Index pass report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodeIndexReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Code indexing is not available on this server (host did not inject the indexer).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v2/mcp/proxy:
+    post:
+      summary: MCP-over-HTTP proxy to the writer
+      description: |
+        Internal loopback route registered by the MCP server's writer listener
+        (`vantadb-mcp/src/server.rs`, MCP-35) and merged onto that listener's
+        core router. Forwards the two MCP methods that need storage to the
+        writer process: `tools/call` and `resources/read`; any other method
+        answers `-32601` in the body. The request body is a JSON-RPC-ish
+        `{method, params}` object (not a JSON-RPC envelope) and the response is
+        a `{success, data}` / `{success, error}` envelope with HTTP 200 for
+        handled methods.
+
+        Loopback-only (ephemeral port advertised through `.vanta.server.json`).
+        When `api_key`/`alt_api_key` is configured the request must carry a
+        matching `Authorization: Bearer` header, else `401` with error code
+        `-32005`. Not part of the public HTTP surface.
+      operationId: mcpProxy
+      x-internal: true
+      tags:
+        - System
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                method:
+                  type: string
+                  description: MCP method to forward (`tools/call` | `resources/read`). Defaults to `tools/call` when absent (the handler's fallback).
+                params:
+                  type: object
+                  additionalProperties: true
+                  description: Method parameters (`{name, arguments}` for tools/call, `{uri}` for resources/read).
+      responses:
+        "200":
+          description: |
+            Handled method: `{success: true, data: <result>}` or
+            `{success: false, error: {code, message, data?}}` (`data` is
+            present for domain errors; the `-32601` unsupported-method error
+            carries only `code`/`message`). Unsupported methods also answer
+            200 with `error.code = -32601`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Missing or invalid Bearer token (error code `-32005`).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /api/v2/sharing/assets:
+    post:
+      summary: Share or update an asset's metadata
+      description: >-
+        Admin-gated sharing management (FIND-305): shares (or updates) an asset's metadata
+        (owner, team, visibility). The shared memory record itself is untouched. Visibility is
+        validated at the boundary (`private` | `team` | `restricted` | `agent` | `task`); an
+        unknown value answers 400. Denials of the admin gate are audited (metadata only) and
+        answered with a generic 403.
+      operationId: shareAsset
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingAssetInput"
+      responses:
+        "200":
+          description: The stored sharing entity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/members:
+    post:
+      summary: Add or re-activate a team membership
+      description: >-
+        Admin-gated. Adds (or re-activates) a team membership. The role is validated at the
+        boundary (`admin` | `member` | `reviewer`); an unknown value answers 400.
+      operationId: addTeamMember
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingMemberInput"
+      responses:
+        "200":
+          description: The stored membership entity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/members/revoke:
+    post:
+      summary: Revoke a team membership
+      description: Admin-gated. Revokes a team membership and reports whether a membership was removed.
+      operationId: revokeTeamMember
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingMemberRevokeInput"
+      responses:
+        "200":
+          description: Whether a membership was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                required: [revoked]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/grants:
+    post:
+      summary: Grant an action on an asset to a subject
+      description: >-
+        Admin-gated. Grants an action on an asset to a subject. Subject kind
+        (`user` | `team_role` | `agent`) and action (`read` | `write` | `assign` | `share` | `use`)
+        are validated at the boundary; unknown values answer 400.
+      operationId: grantAccess
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingGrantInput"
+      responses:
+        "200":
+          description: The stored grant entity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/grants/revoke:
+    post:
+      summary: Revoke a grant
+      description: >-
+        Admin-gated. Revokes a grant; future access only (the returned flag says whether a grant was removed).
+      operationId: revokeAccess
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingGrantInput"
+      responses:
+        "200":
+          description: Whether a grant was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                required: [revoked]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v2/sharing/access:
+    post:
+      summary: Evaluate access for one principal/asset/action
+      description: >-
+        Admin-gated. Runs the checker chain for one principal/asset/action and returns the
+        decision as data (`allowed` + `reason`). `agent_id` is only consulted for `agent` ACL subjects.
+      operationId: checkAccess
+      tags:
+        - Sharing
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharingAccessInput"
+      responses:
+        "200":
+          description: The checker-chain decision as data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allowed:
+                    type: boolean
+                  reason:
+                    type: string
+                required: [allowed, reason]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1930,9 +2333,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Bearer token authentication. If `api_key` is configured in Config,
-        all requests to `/api/*` endpoints must include this header.
-        Use the environment variable `VANTADB_API_KEY` to set the key.
+        Bearer token authentication. If `api_key` (or `jwt_secret`) is
+        configured in Config, all requests to `/api/*` endpoints must include
+        this header. Use the environment variable `VANTADB_API_KEY` to set the
+        key. Without either credential the server fails closed (`401`) unless
+        the explicit dev override `--allow-insecure` is set.
     userKey:
       type: apiKey
       in: header
@@ -1943,7 +2348,8 @@ components:
         `USER_KEY_HEADER`). Resolution is deny-by-default: a missing or
         unknown key fails closed with `401` and the hint
         "Provide a valid x-vanta-user-key header."
-        Not needed for plain Bearer (L1) or service (L2) identities.
+        Not needed for plain Bearer (L1) identities. `x-vanta-service-id`
+        does not grant an identity without a configured service registry.
 
   schemas:
     # ── Core requests ──
@@ -2232,7 +2638,8 @@ components:
         A stored memory record, serialized as the SDK's `MemoryRecord`
         (`src/sdk/types/record.rs`). The v2 endpoints return this object
         **directly** — there is no `{success, error, data}` wrapper on
-        success paths. Errors are the only place `success` appears.
+        success paths. Errors are RFC 9457 problem details
+        (`application/problem+json`, see `ErrorResponse`), never this object.
       type: object
       required:
         - namespace
@@ -2317,6 +2724,44 @@ components:
           format: float
           description: Declared/computed confidence in [0,1]
       additionalProperties: true
+
+    MergeRecordInput:
+      description: >-
+        The incoming writer's complete record for `POST /api/v2/records/merge`: the same shape
+        `GET /api/v2/records/{ns}/{key}` returns (a sync client can round-trip it unchanged).
+        `updated_at_ms` is the writer clock that decides the LWW order; `node_id` is re-derived by
+        the merge, while `created_at_ms`/`version` are store-local bookkeeping.
+      allOf:
+        - $ref: "#/components/schemas/RecordResponse"
+      required: [node_id, vector, expires_at_ms]
+
+    MergeResult:
+      description: >-
+        Non-silent multi-writer merge decision (`MergeResult` in `src/sdk/merge.rs`, ADR-0055):
+        every merge reports what won, what was rejected, or that nothing changed.
+      type: object
+      required:
+        - outcome
+        - conflict
+        - winner_updated_at_ms
+      properties:
+        outcome:
+          type: string
+          enum: [inserted, updated, stale_rejected, already_current]
+          description: >-
+            What happened to the incoming record: `inserted` (no current record), `updated`
+            (incoming won the declared order), `stale_rejected` (the stored record is newer or won
+            the equal-time tie-break; the incoming record was NOT stored), `already_current`
+            (identical content with an older or equal clock; no write).
+        conflict:
+          type: boolean
+          description: >-
+            True when both versions existed, differed and shared the same `updated_at_ms` — a
+            detected conflict resolved by the deterministic content tie-break.
+        winner_updated_at_ms:
+          type: integer
+          format: int64
+          description: "`updated_at_ms` of the version stored after the merge."
 
     DeleteResult:
       description: 'Deletion acknowledgement — {"deleted": true}.'
@@ -2608,12 +3053,6 @@ components:
             data: "Mutated 1 nodes: inserted"
             node_id: 42
             nodes: null
-        - summary: Error response
-          value:
-            success: false
-            data: "Execution Error: node not found: 999"
-            node_id: null
-            nodes: null
 
     # ── DTOs ──
 
@@ -2725,7 +3164,58 @@ components:
     # ── Error schemas ──
 
     ErrorResponse:
-      description: Standard error response body.
+      description: |
+        RFC 9457 Problem Details body (`application/problem+json`): the error
+        shape of every response produced by the server's error builders
+        (`src/server/errors.rs`). `type` is `about:blank` (no problem-type
+        catalogue), `title` is the HTTP status phrase, and the canonical
+        VantaDB `code` rides as an extension member (RFC 9457 §3.2) so clients
+        branch on it instead of parsing `detail`.
+      type: object
+      required:
+        - type
+        - title
+        - status
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          default: about:blank
+          description: Problem type URI; `about:blank` means the HTTP status carries the semantics.
+        title:
+          type: string
+          description: Short summary of the problem type (HTTP status phrase).
+          example: Not Found
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+          description: HTTP status of this occurrence, mirrored from the response.
+          example: 404
+        detail:
+          type: string
+          description: Occurrence-specific explanation.
+          example: "record not found: note-1"
+        instance:
+          type: string
+          format: uri-reference
+          description: URI reference identifying this occurrence (omitted while no occurrence id exists).
+        code:
+          type: string
+          description: |
+            Extension member: canonical `VANTADB_*` code (see
+            `docs/api/ERROR_HANDLING.md`). Present on every problem built by
+            the server's error builders (derived from an engine error or from
+            the mapped HTTP status); a few hand-validated routes may omit it.
+            Branch on this when present, never on `detail`.
+          example: VANTADB_NOT_FOUND
+
+    LegacyErrorResponse:
+      description: |
+        Pre-RFC-9457 error envelope still emitted by the auth, rate-limit and
+        circuit-breaker middleware (`src/server/middleware.rs`, rate-limit
+        fallback in `src/server/router.rs`) on 400/401/403/413/429/503. Its
+        migration to `application/problem+json` is tracked separately.
       type: object
       required:
         - success
@@ -2759,12 +3249,69 @@ components:
 
     RateLimitResponse:
       allOf:
-        - $ref: "#/components/schemas/ErrorResponse"
+        - $ref: "#/components/schemas/LegacyErrorResponse"
         - type: object
           properties:
             retry_after:
               type: integer
               description: Seconds to wait before retrying (also set in Retry-After header)
+
+    # ── Code indexing ──
+
+    CodeIndexReport:
+      description: |
+        Outcome of one code-indexing pass (`vantadb-code` `IndexReport`).
+        Idempotent by content hash: a re-run over an unchanged tree reports
+        `skipped_unchanged` and writes nothing.
+      type: object
+      required:
+        - namespace
+        - root
+        - indexed_files
+        - skipped_unchanged
+        - symbols_indexed
+        - stale_symbols_removed
+        - orphans_removed
+        - files_skipped
+        - truncated
+        - symbols_truncated
+      properties:
+        namespace:
+          type: string
+          description: Namespace written to
+        root:
+          type: string
+          description: Root directory scanned
+        indexed_files:
+          type: integer
+          minimum: 0
+          description: Files (re)indexed this pass
+        skipped_unchanged:
+          type: integer
+          minimum: 0
+          description: Files skipped because their content hash did not change
+        symbols_indexed:
+          type: integer
+          minimum: 0
+          description: Symbol records written this pass
+        stale_symbols_removed:
+          type: integer
+          minimum: 0
+          description: Stale symbol records removed by the manifest reconcile
+        orphans_removed:
+          type: integer
+          minimum: 0
+          description: Orphaned file records (and their symbols) removed after a rename/delete
+        files_skipped:
+          type: integer
+          minimum: 0
+          description: Files skipped (too large, unreadable, non-UTF-8)
+        truncated:
+          type: boolean
+          description: The walk hit `max_files` and stopped early
+        symbols_truncated:
+          type: boolean
+          description: At least one file exceeded the per-file symbol cap
 
   # ── Request bodies ──
 
@@ -2910,19 +3457,115 @@ components:
 
   # ── Reusable responses ──
 
+    SharingAssetInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/assets`.
+      required: [namespace, asset_id, owner_user_id, team_id, visibility]
+      properties:
+        namespace:
+          type: string
+          description: Namespace (org/project scope) holding the asset
+        asset_id:
+          type: string
+          description: Asset id - the shared memory record key
+        owner_user_id:
+          type: string
+          description: Owner principal; the owner short-circuits the checker chain
+        team_id:
+          type: string
+          description: Team the asset belongs to (membership is checked against it)
+        visibility:
+          type: string
+          enum: [private, team, restricted, agent, task]
+
+    SharingMemberInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/members`.
+      required: [namespace, team_id, user_id, role]
+      properties:
+        namespace:
+          type: string
+          description: Namespace holding the membership
+        team_id:
+          type: string
+        user_id:
+          type: string
+        role:
+          type: string
+          enum: [admin, member, reviewer]
+
+    SharingMemberRevokeInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/members/revoke`.
+      required: [namespace, team_id, user_id]
+      properties:
+        namespace:
+          type: string
+        team_id:
+          type: string
+        user_id:
+          type: string
+
+    SharingGrantInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/grants` and `/grants/revoke`.
+      required: [namespace, asset_id, subject_type, subject_id, action]
+      properties:
+        namespace:
+          type: string
+          description: Namespace holding the ACL
+        asset_id:
+          type: string
+          description: Asset id the grant applies to
+        subject_type:
+          type: string
+          enum: [user, team_role, agent]
+        subject_id:
+          type: string
+          description: Subject id (user id, role name or agent id)
+        action:
+          type: string
+          enum: [read, write, assign, share, use]
+
+    SharingAccessInput:
+      type: object
+      description: JSON body of `POST /api/v2/sharing/access`.
+      required: [namespace, user_id, asset_id, action]
+      properties:
+        namespace:
+          type: string
+          description: Namespace holding the asset
+        user_id:
+          type: string
+          description: Principal user id (membership is resolved for it)
+        asset_id:
+          type: string
+        action:
+          type: string
+          enum: [read, write, assign, share, use]
+        agent_id:
+          type: string
+          description: Optional agent id - only consulted for `agent` ACL subjects
+
   responses:
     BadRequest:
-      description: Invalid request (parse error, malformed query, etc.)
+      description: >-
+        Invalid request (parse error, malformed query, etc.). The
+        namespace-scoping body gate in the auth middleware can still answer
+        400/413 with the legacy envelope (see `LegacyErrorResponse`).
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "IQL parse error at line 1, col 15: unexpected token"
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: "Execution Error: IQL parse error at line 1, col 15: unexpected token"
+            code: VANTADB_VALIDATION_ERROR
 
     Unauthorized:
-      description: Missing or invalid authentication token
+      description: Missing or invalid authentication token (legacy envelope)
       headers:
         WWW-Authenticate:
           schema:
@@ -2931,18 +3574,18 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
+            $ref: "#/components/schemas/LegacyErrorResponse"
           example:
             success: false
             error: "Unauthorized"
             hint: "Provide a valid Bearer token in the Authorization header."
 
     Forbidden:
-      description: Token authenticated but insufficient RBAC permissions
+      description: Token authenticated but insufficient RBAC permissions (legacy envelope)
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
+            $ref: "#/components/schemas/LegacyErrorResponse"
           example:
             success: false
             error: "Forbidden: insufficient permissions for this operation"
@@ -2950,22 +3593,28 @@ components:
     NotFound:
       description: Referenced resource (node, namespace, etc.) not found
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "node not found: 999"
+            type: about:blank
+            title: Not Found
+            status: 404
+            detail: "Node not found: 999"
+            code: VANTADB_NOT_FOUND
 
     Conflict:
       description: Optimistic-lock conflict (stale expected_version) or duplicate resource
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "execution conflict on skill:skl-1 — expected version 1, head is 3"
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: "Execution conflict on skill:skl-1 — expected version 1, head is 3"
+            code: VANTADB_VALIDATION_ERROR
 
     TooManyRequests:
       description: Rate limit exceeded (configurable via rate_limit_rpm, default 100 req/min)
@@ -2985,12 +3634,14 @@ components:
     InternalError:
       description: Internal server error
       content:
-        application/json:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            success: false
-            error: "Internal server error: execution task panicked: ..."
+            type: about:blank
+            title: Internal Server Error
+            status: 500
+            detail: "internal error"
 
   # ── Parameters ──
 

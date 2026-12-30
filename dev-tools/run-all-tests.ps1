@@ -34,7 +34,7 @@
                 script anade $env:USERPROFILE\.cargo\bin si hace falta)
       Python    .venv con `maturin develop --release` (o `python` con el binding
                 instalado). El script comprueba `import vantadb` y solo compila si falta.
-      TS/Node   node >= 22.19 y npm; TS necesita vantadb-wasm/pkg (el script lo
+      TS/Node   node >= 22.19 y npm; TS necesita vantadb/wasm/pkg (el script lo
                 construye si no existe; con -Suite Wasm se fuerza el rebuild)
       WASM      wasm-pack
       Adapters  la dependencia de cada adapter (langchain, crewai, mem0, dspy,

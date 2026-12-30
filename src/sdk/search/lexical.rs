@@ -332,6 +332,11 @@ impl Embedded {
             .collect();
 
         let hydrate_started = profile_on.then(Instant::now);
+        // FIND-937: the query mask, built ONCE for the whole leg from the same
+        // authority the vector leg uses for `InFilter` (`bitset_from_filters`).
+        // It lets the hydration reject a candidate from the stored projection
+        // before decoding its metadata payload.
+        let query_mask = self.bitset_from_filters(namespace, filters)?.to_u128();
         let selected = select_ranked_candidates(
             ranked,
             top_k,
@@ -341,7 +346,7 @@ impl Embedded {
                 // candidate that cannot enter the page is never materialized. Same
                 // decision as the record filter (shared core, pinned by
                 // `test_relational_gate_matches_record_filters`).
-                let out = engine.get_many_where(ids, |relational| {
+                let out = engine.get_many_where(ids, query_mask, |relational| {
                     let gate_started = hydration_probe::start(profile_on);
                     let passes = relational_passes_memory_gate(relational, namespace, filters);
                     hydration_probe::add(&hydration_probe::PROBE.filter_ns, gate_started);

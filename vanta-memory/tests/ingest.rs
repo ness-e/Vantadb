@@ -242,6 +242,51 @@ fn merges_run_serially_one_page_at_a_time() {
     );
 }
 
+// FIND-1166: proves mechanically that `commit()` runs strictly serially
+// (max_concurrent == 1) even when `global_llm_concurrency` is configured > 1
+// (D1 sync crate; `_llm_cap` is a reserved config clamp, not a parallel pool).
+#[test]
+fn commit_runs_serially_with_max_concurrent_one_despite_higher_limit() {
+    let pages: MemPages = Arc::default();
+    {
+        let mut map = pages.lock().expect("poisoned");
+        map.insert(
+            "wiki/entities/one.md".into(),
+            "---\ntype: entity\nsources: [old.md]\n---\nold one".into(),
+        );
+        map.insert(
+            "wiki/entities/two.md".into(),
+            "---\ntype: entity\nsources: [old.md]\n---\nold two".into(),
+        );
+    }
+    let runner = ScriptedRunner::new(vec![
+        Ok("---\ntype: entity\n---\nmerged one".into()),
+        Ok("---\ntype: entity\n---\nmerged two".into()),
+    ]);
+    let config = IngestConfig::new(Some(5));
+    assert_eq!(config.global_llm_concurrency, 5);
+    let by_page = vec![
+        (
+            "wiki/entities/one.md".into(),
+            vec![("src.md".into(), "candidate one".into())],
+        ),
+        (
+            "wiki/entities/two.md".into(),
+            vec![("src.md".into(), "candidate two".into())],
+        ),
+    ];
+
+    let report = mem_commit(by_page, Some(&runner), &config, &pages).expect("commit");
+
+    assert_eq!(report.written.len(), 2);
+    assert_eq!(runner.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        runner.max_concurrent.load(Ordering::SeqCst),
+        1,
+        "D1 sync: commit() executes one LLM merge call at a time"
+    );
+}
+
 // ══ (c) fallo de página N no bloquea N+1.. ══
 
 #[test]

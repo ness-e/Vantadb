@@ -266,6 +266,9 @@ impl HardwareScout {
             use windows_sys::Win32::System::SystemInformation::{
                 GlobalMemoryStatusEx, MEMORYSTATUSEX,
             };
+            // SAFETY: `MEMORYSTATUSEX` is a POD struct of integers, so all-zeroes
+            // is a valid value for every field; `dwLength` is set before
+            // `GlobalMemoryStatusEx` is called below.
             let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
             status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
             // SAFETY: GlobalMemoryStatusEx fills the zeroed POD struct; dwLength is set first.

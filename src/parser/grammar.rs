@@ -19,11 +19,12 @@ use super::lexer::{
     parse_u128_id, parse_u64_id, parse_vector_lit, string_literal, ws, RESERVED_KEYWORDS,
 };
 use super::{
-    iql_supports, IQL_VERSION_MIN_AGGREGATION, IQL_VERSION_MIN_AS_OF, IQL_VERSION_MIN_PAGINATION,
-    IQL_VERSION_MIN_PROFILE,
+    iql_supports, IQL_VERSION_MIN_AGGREGATION, IQL_VERSION_MIN_AS_OF,
+    IQL_VERSION_MIN_MEMORY_FILTERS, IQL_VERSION_MIN_PAGINATION, IQL_VERSION_MIN_PROFILE,
 };
 use crate::node::FieldValue;
 use crate::query::*;
+use crate::sdk::ValidWindow;
 use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
 
 /// Maximum nesting depth for `(SELECT ...)` subqueries in WHERE conditions
@@ -87,10 +88,11 @@ pub(crate) fn parse_rel_op(i: &str) -> IResult<&str, RelOp> {
 /// Vector condition: `field ~ "query", min = <score>` (FIND-522).
 ///
 /// `min_score` is a cosine-similarity threshold: it must be finite and in
-/// `[0, 1]`. nom's `float` accepted `nan`/`inf`/`infinity` and overflowing
-/// literals (`1e400` → `inf`); `score >= NaN` is always false downstream, so
-/// the query returned zero rows with no error — the same observable symptom
-/// as a dead embedding provider, via a path FIND-413 could not cover.
+/// `[0, 1]` (the canonical `min` space, `crate::api::scores`). nom's `float`
+/// accepted `nan`/`inf`/`infinity` and overflowing literals (`1e400` →
+/// `inf`); `score >= NaN` is always false downstream, so the query returned
+/// zero rows with no error — the same observable symptom as a dead embedding
+/// provider, via a path FIND-413 could not cover.
 /// The `Verify` failure is positioned at the `min` keyword so the executor
 /// maps it to a stable message.
 fn parse_vector_sim_condition(i: &str) -> IResult<&str, Condition> {
@@ -102,7 +104,7 @@ fn parse_vector_sim_condition(i: &str) -> IResult<&str, Condition> {
     let (i, _) = ws(tag("min"))(i)?;
     let (i, _) = ws(tag("="))(i)?;
     let (i, min_score) = ws(parse_finite_f32)(i)?;
-    if !(0.0..=1.0).contains(&min_score) {
+    if !crate::api::scores::is_valid_min_score(min_score) {
         return Err(nom::Err::Failure(nom::error::Error::new(
             min_clause_at,
             nom::error::ErrorKind::Verify,
@@ -173,6 +175,135 @@ fn merge_as_of_clauses(
         )));
     }
     Ok(early.or(late))
+}
+
+/// Keyword at an identifier boundary (FIND-526 class): `VALID` must not match
+/// the prefix of `VALIDATED`, so a non-reserved alias keeps working. Same
+/// guard as `LIMIT`/`OFFSET`/`HAVING`.
+fn keyword<'a>(kw: &'static str) -> impl FnMut(&'a str) -> IResult<&'a str, &'a str> {
+    map(
+        ws(tuple((
+            tag::<&str, &str, nom::error::Error<&str>>(kw),
+            not(peek(nom::character::complete::satisfy(|c: char| {
+                c.is_alphanumeric() || c == '_'
+            }))),
+        ))),
+        |(matched, _)| matched,
+    )
+}
+
+/// Committed sub-clause failure (FIND-1133): once a clause keyword is consumed
+/// the rest of its sub-clause is required, and every failure is reported at
+/// the sub-clause start so the executor maps it to one stable message (same
+/// convention as `AS OF` / `LIMIT`).
+fn committed_clause<'a, T>(
+    clause_at: &'a str,
+    parsed: IResult<&'a str, T>,
+) -> Result<(&'a str, T), nom::Err<nom::error::Error<&'a str>>> {
+    parsed.map_err(|_| {
+        nom::Err::Failure(nom::error::Error::new(
+            clause_at,
+            nom::error::ErrorKind::Verify,
+        ))
+    })
+}
+
+/// `KEEP` (`true`) / `HIDE` (`false`) polarity of a quarantine/supersession
+/// filter.
+fn parse_keep_hide(i: &str) -> IResult<&str, bool> {
+    alt((
+        map(keyword("KEEP"), |_| true),
+        map(keyword("HIDE"), |_| false),
+    ))(i)
+}
+
+/// Parse the optional memory-record view filters (FIND-1133), version-gated by
+/// [`IQL_VERSION_MIN_MEMORY_FILTERS`].
+///
+/// One clause, canonical order, single use:
+/// `VALID FROM <from_ms> TO <to_ms>` · `MIN CONFIDENCE <score>` ·
+/// `KEEP|HIDE QUARANTINED` / `KEEP|HIDE SUPERSEDED` (each at most once, in any
+/// relative order).
+///
+/// Each sub-clause maps 1:1 to the SDK search/list request field of the same
+/// name ([`MemoryFilters`]): `VALID FROM a TO b` is the window **overlap**
+/// (`valid_at < b && invalid_at > a`), `MIN CONFIDENCE` is the per-request
+/// floor, and `KEEP`/`HIDE` are the two values of the boolean (the SDK default
+/// of `include_quarantined` is `false` = `HIDE`; of `exclude_superseded` is
+/// `false` = `KEEP`).
+///
+/// Strictness (same rule as `AS OF` / `LIMIT`): once a keyword is consumed the
+/// rest of its sub-clause is required and validated (`from < to`, confidence
+/// finite in `[0, 1]`) — a malformed clause is a parse error, never a silent
+/// filter drop. A duplicated or reordered sub-clause stays as trailing input
+/// and is rejected at the statement level.
+fn parse_memory_filters(mut i: &str) -> IResult<&str, MemoryFilters> {
+    if !iql_supports(IQL_VERSION_MIN_MEMORY_FILTERS) {
+        return Ok((i, MemoryFilters::default()));
+    }
+    let mut filters = MemoryFilters::default();
+
+    // VALID FROM <from_ms> TO <to_ms> — window overlap, never a point probe.
+    let clause_at = i;
+    if let Ok((rest, _)) = keyword("VALID")(i) {
+        let (rest, _) = committed_clause(clause_at, keyword("FROM")(rest))?;
+        let (rest, from_ms) = committed_clause(clause_at, ws(parse_u64_id)(rest))?;
+        let (rest, _) = committed_clause(clause_at, keyword("TO")(rest))?;
+        let (rest, to_ms) = committed_clause(clause_at, ws(parse_u64_id)(rest))?;
+        if from_ms >= to_ms {
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                clause_at,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        filters.valid_window = Some(ValidWindow { from_ms, to_ms });
+        i = rest;
+    }
+
+    // MIN CONFIDENCE <score>
+    let clause_at = i;
+    if let Ok((rest, _)) = keyword("MIN")(i) {
+        let (rest, _) = committed_clause(clause_at, keyword("CONFIDENCE")(rest))?;
+        let (rest, score) = committed_clause(clause_at, ws(parse_finite_f32)(rest))?;
+        if !(0.0..=1.0).contains(&score) {
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                clause_at,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        filters.min_confidence = Some(score);
+        i = rest;
+    }
+
+    // KEEP|HIDE QUARANTINED  /  KEEP|HIDE SUPERSEDED (each at most once, in any
+    // relative order). `include_quarantined`: SDK default false = HIDE.
+    // `exclude_superseded`: SDK default false = KEEP (the polarity flips).
+    loop {
+        let clause_at = i;
+        let Ok((rest, keep)) = parse_keep_hide(i) else {
+            break;
+        };
+        let (rest, noun) = committed_clause(
+            clause_at,
+            alt((keyword("QUARANTINED"), keyword("SUPERSEDED")))(rest),
+        )?;
+        let (slot, value) = if noun == "QUARANTINED" {
+            (&mut filters.include_quarantined, keep)
+        } else {
+            (&mut filters.exclude_superseded, !keep)
+        };
+        if slot.is_some() {
+            // A duplicated sub-clause would silently keep the first value.
+            return Err(nom::Err::Failure(nom::error::Error::new(
+                clause_at,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        *slot = Some(value);
+        i = rest;
+    }
+
+    Ok((i, filters))
 }
 
 /// Parse one optional `LIMIT <n>` / `OFFSET <n>` clause (WIRE-12).
@@ -347,6 +478,9 @@ pub fn parse_query(i: &str) -> IResult<&str, Query> {
 
     let as_of_late_start = i;
     let (i, as_of_late) = parse_as_of_clause(i)?;
+    // Memory-record view filters (FIND-1133): after the late `AS OF`, before
+    // pagination. One clause, canonical order, single use.
+    let (i, memory_filters) = parse_memory_filters(i)?;
     let (i, (limit, offset)) = parse_pagination(i)?;
     let as_of_tail_start = i;
     let (i, as_of_tail) = parse_as_of_clause(i)?;
@@ -379,6 +513,7 @@ pub fn parse_query(i: &str) -> IResult<&str, Query> {
             as_of_ms,
             limit,
             offset,
+            memory_filters,
         },
     ))
 }
@@ -558,9 +693,10 @@ fn parse_subquery_condition_inner(i: &str, depth: usize) -> IResult<&str, Subque
     let (i, op) = ws(parse_rel_op)(i)?;
     let (i, _) = ws(tag("("))(i)?;
     let (i, subquery) = parse_select_depth(i, depth + 1)?;
-    // `AS OF` inside a subquery would be silently dropped (sub-plans carry no
-    // valid-time filter) — fail fast instead (SCH-03).
-    if subquery.as_of_ms.is_some() {
+    // `AS OF` / memory-record view filters inside a subquery would be silently
+    // dropped (sub-plans carry no valid-time filter and no memory view) — fail
+    // fast instead (SCH-03, FIND-1133).
+    if subquery.as_of_ms.is_some() || !subquery.memory_filters.is_empty() {
         return Err(nom::Err::Failure(nom::error::Error::new(
             i,
             nom::error::ErrorKind::Verify,
@@ -635,7 +771,50 @@ fn parse_aggregate_func(i: &str) -> IResult<&str, AggregateFunc> {
             tuple((ws(tag("SUM")), ws(char('(')), ws(ident), ws(char(')')))),
             |(_, _, field, _)| AggregateFunc::Sum(field),
         ),
+        map(
+            tuple((ws(tag("AVG")), ws(char('(')), ws(ident), ws(char(')')))),
+            |(_, _, field, _)| AggregateFunc::Avg(field),
+        ),
+        map(
+            tuple((ws(tag("MIN")), ws(char('(')), ws(ident), ws(char(')')))),
+            |(_, _, field, _)| AggregateFunc::Min(field),
+        ),
+        map(
+            tuple((ws(tag("MAX")), ws(char('(')), ws(ident), ws(char(')')))),
+            |(_, _, field, _)| AggregateFunc::Max(field),
+        ),
     ))(i)
+}
+
+/// Parse the optional `HAVING` clause (FIND-316): relational conditions over
+/// aggregate output names / group fields, `AND`-chained, in SQL position
+/// (after `GROUP BY`). Only `Condition::Relational` is admitted — vector/text
+/// conditions have no meaning over synthetic aggregate rows. Absent clause
+/// yields an empty vec; a consumed `HAVING` keyword requires ≥1 condition.
+fn parse_having_clause(i: &str) -> IResult<&str, Vec<Condition>> {
+    let (i, keyword) = opt(ws(tuple((
+        tag("HAVING"),
+        not(peek(nom::character::complete::satisfy(satisfy_ident_cont))),
+    ))))(i)?;
+    if keyword.is_none() {
+        return Ok((i, Vec::new()));
+    }
+    let relational = map(
+        tuple((ws(ident), ws(parse_rel_op), ws(parse_literal_field_value))),
+        |(field, op, val)| Condition::Relational(field, op, val),
+    );
+    // Same keyword-boundary guard as `HAVING` itself (review FIND-316 #5):
+    // a bare `tag("AND")` would accept `ANDcount` as AND + field `count`.
+    let and_sep = ws(tuple((
+        tag("AND"),
+        not(peek(nom::character::complete::satisfy(satisfy_ident_cont))),
+    )));
+    let (i, conds) = separated_list1(and_sep, relational)(i)?;
+    Ok((i, conds))
+}
+
+fn satisfy_ident_cont(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Parse one `SELECT`-list item: an aggregate function call (from
@@ -746,23 +925,29 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
     // counter is threaded by value into the subquery arm (FIND-523).
     let (i, where_items) = parse_where_clause(i, |i| parse_where_item_at_depth(i, depth))?;
 
-    // `GROUP BY <field>` (WIRE-13): single group key, SQL position (after
-    // WHERE, before the tail clauses). Multi-field (`GROUP BY a, b`) is
-    // rejected below — it would otherwise degrade silently to the first field
-    // (trailing-drop class, FIND-312).
+    // `GROUP BY <field>[, <field>...]` (WIRE-13 single; FIND-316 composite
+    // key): SQL position (after WHERE, before the tail clauses).
     let group_by_start = i;
-    let (i, group_by) = if iql_supports(IQL_VERSION_MIN_AGGREGATION) {
-        let (i, clause) = opt(tuple((ws(tag("GROUP")), ws(tag("BY")), ws(ident))))(i)?;
-        (i, clause.map(|(_, _, field)| field))
+    let (i, group_fields): (_, Vec<String>) = if iql_supports(IQL_VERSION_MIN_AGGREGATION) {
+        let (i, clause) = opt(tuple((
+            ws(tag("GROUP")),
+            ws(tag("BY")),
+            ws(separated_list1(ws(char(',')), ws(ident))),
+        )))(i)?;
+        (i, clause.map(|(_, _, fields)| fields).unwrap_or_default())
     } else {
-        (i, None)
+        (i, Vec::new())
     };
-    if group_by.is_some() && ws(tag::<&str, &str, nom::error::Error<&str>>(","))(i).is_ok() {
-        return Err(nom::Err::Failure(nom::error::Error::new(
-            i,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
+    let group_by = group_fields.first().cloned();
+
+    // `HAVING <cond> [AND <cond>...]` (FIND-316): post-aggregation filter,
+    // right after GROUP BY and before the tail clauses.
+    let having_start = i;
+    let (i, having) = if iql_supports(IQL_VERSION_MIN_AGGREGATION) {
+        parse_having_clause(i)?
+    } else {
+        (i, Vec::new())
+    };
 
     let (i, temperature) = opt(tuple((
         ws(tag("WITH")),
@@ -772,7 +957,10 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
 
     let as_of_late_start = i;
     let (i, as_of_late) = parse_as_of_clause(i)?;
-    let pagination_start = i;
+    // Memory-record view filters (FIND-1133): same position and strictness as
+    // on the FROM/MATCH surface (after the late `AS OF`, before pagination).
+    let memory_filters_at = i;
+    let (i, memory_filters) = parse_memory_filters(i)?;
     let (i, (limit, offset)) = parse_pagination(i)?;
     let as_of_tail_start = i;
     let (i, as_of_tail) = parse_as_of_clause(i)?;
@@ -789,34 +977,59 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
         as_of_tail_start,
     )?;
 
-    // WIRE-13 aggregation restrictions (fail loud, never silent misapply):
-    // - `AS OF` filters valid-time post-plan; over synthetic aggregate rows it
-    //   would be a silent no-op → reject (same pattern as subquery + AS OF).
-    // - `LIMIT`/`OFFSET` compile post-chain (after the aggregate) or would cap
-    //   the input — neither is "limit the groups" → reject (FIND-316).
-    if !aggregates.is_empty() {
-        if as_of_ms.is_some() {
+    // WIRE-13 aggregation restriction (fail loud, never silent misapply):
+    // `AS OF` filters valid-time post-plan; over synthetic aggregate rows it
+    // would be a silent no-op → reject (same pattern as subquery + AS OF;
+    // valid-time-aware pre-aggregation is FIND-316d, deferred). FIND-316
+    // lifts the LIMIT/OFFSET and multi-field GROUP BY rejections: they now
+    // compile post-aggregate over groups in first-seen order.
+    if !aggregates.is_empty() && as_of_ms.is_some() {
+        return Err(nom::Err::Failure(nom::error::Error::new(
+            as_of_pos,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    // Same rule for the memory-record view filters (FIND-1133): they run
+    // post-plan, and an aggregate output is a synthetic row, not a memory
+    // record → the filter would be a silent no-op.
+    if !aggregates.is_empty() && !memory_filters.is_empty() {
+        return Err(nom::Err::Failure(nom::error::Error::new(
+            memory_filters_at,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    // `GROUP BY` requires at least one aggregate and no field may collide
+    // with an aggregate output name or repeat within the key list — the
+    // output row carries the keys plus one field per aggregate, so a
+    // collision/repeat would silently overwrite a key.
+    if !group_fields.is_empty() {
+        let collides = group_fields
+            .iter()
+            .any(|field| aggregates.iter().any(|func| func.output_name() == *field));
+        let mut seen = std::collections::HashSet::new();
+        let duplicated = group_fields.iter().any(|field| !seen.insert(field));
+        if aggregates.is_empty() || collides || duplicated {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                as_of_pos,
-                nom::error::ErrorKind::Fail,
-            )));
-        }
-        if limit.is_some() || offset.is_some() {
-            return Err(nom::Err::Failure(nom::error::Error::new(
-                pagination_start,
+                group_by_start,
                 nom::error::ErrorKind::Fail,
             )));
         }
     }
-    // `GROUP BY` requires at least one aggregate (FIND-316 for DISTINCT-like
-    // semantics) and its field must not collide with an aggregate output name
-    // — the output row carries the key plus one field per aggregate, so a
-    // collision would silently overwrite the key.
-    if let Some(field) = &group_by {
-        let collides = aggregates.iter().any(|func| func.output_name() == *field);
-        if aggregates.is_empty() || collides {
+    // `HAVING` requires aggregates and every referenced field must be an
+    // aggregate output name or a group field (FIND-316) — filtering on an
+    // unknown output would silently drop every group.
+    if !having.is_empty() {
+        let known = |field: &str| {
+            group_fields.iter().any(|f| f == field)
+                || aggregates.iter().any(|func| func.output_name() == field)
+        };
+        let unknown = having.iter().any(|cond| match cond {
+            Condition::Relational(field, _, _) => !known(field),
+            _ => true,
+        });
+        if aggregates.is_empty() || unknown {
             return Err(nom::Err::Failure(nom::error::Error::new(
-                group_by_start,
+                having_start,
                 nom::error::ErrorKind::Fail,
             )));
         }
@@ -851,6 +1064,16 @@ fn parse_select_depth(i: &str, depth: usize) -> IResult<&str, SelectStatement> {
             offset,
             aggregates,
             group_by,
+            // FIND-316: single-field keeps the legacy `group_by` only;
+            // multi-field fills `group_by_fields` (with `group_by` = first
+            // key for backward compatibility).
+            group_by_fields: if group_fields.len() > 1 {
+                group_fields
+            } else {
+                Vec::new()
+            },
+            having,
+            memory_filters,
         },
     ))
 }

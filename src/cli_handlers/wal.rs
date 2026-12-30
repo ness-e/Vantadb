@@ -186,10 +186,7 @@ pub fn cmd_wal_salvage(db_path: &str, dry_run: bool, json_output: bool) -> Resul
     }
 
     let wal_base = std::path::Path::new(db_path).join("data").join("vanta.wal");
-    let num_shards = crate::wal_sharded::detect_shard_count(&wal_base)
-        .or_else(|| crate::wal_sharded::read_shard_meta(&wal_base))
-        .unwrap_or(4)
-        .max(1);
+    let num_shards = crate::wal_sharded::resolve_shard_count(&wal_base);
 
     let spinner = create_spinner("Inspecting WAL shards (read-only)...");
     let preview = crate::wal_sharded::salvage_preview(&wal_base, num_shards)?;
@@ -270,7 +267,7 @@ pub fn cmd_wal_salvage(db_path: &str, dry_run: bool, json_output: bool) -> Resul
 }
 
 #[tracing::instrument]
-/// Verify the WAL hash-chain integrity (VER-01, tamper-evident).
+/// Verify the WAL hash-chain integrity (VER-01).
 ///
 /// Read-only and offline: walks every on-disk shard of `<db>/data/vanta.wal`
 /// without opening the engine (works on a closed/locked DB). Detects altered
@@ -278,6 +275,11 @@ pub fn cmd_wal_salvage(db_path: &str, dry_run: bool, json_output: bool) -> Resul
 /// (chain link break) and frame damage, reporting the exact byte offset +
 /// 1-based record index. Legacy (pre-chain v1/v2) files are reported
 /// explicitly, never as tampering.
+///
+/// The **AEAD tag is never verified** here: the command runs without the key,
+/// so the chain covers the ciphertext with an unkeyed SHA-256 hash (plus CRC),
+/// which a writer who rewrites everything consistently can recompute. The
+/// declared limits are printed and carried in the JSON output (`limits`).
 ///
 /// Exit code: 0 = verified / legacy / crash-tail only; 1 = tampered or corrupt.
 /// `docs/api/` documents the chain's coverage and its limits (clean-boundary
@@ -294,21 +296,21 @@ pub fn cmd_verify(db_path: &str, json_output: bool) -> Result<i32> {
         ));
         let _ = term.write_line(&format!(
             "{}",
-            header_style().apply_to("║           VantaDB WAL Verify (tamper-evident)            ║")
+            header_style().apply_to("║           VantaDB WAL Verify (hash-chain)                ║")
         ));
         let _ = term.write_line(&format!(
             "{}",
             header_style()
                 .apply_to("╚═══════════════════════════════════════════════════════════╝")
         ));
+        let _ = term.write_line(
+            "│  AEAD: not verified (no key) — chain: CRC + unkeyed SHA-256 (legacy: CRC only)",
+        );
         let _ = term.write_line("");
     }
 
     let wal_base = Path::new(db_path).join("data").join("vanta.wal");
-    let num_shards = crate::wal_sharded::detect_shard_count(&wal_base)
-        .or_else(|| crate::wal_sharded::read_shard_meta(&wal_base))
-        .unwrap_or(4)
-        .max(1);
+    let num_shards = crate::wal_sharded::resolve_shard_count(&wal_base);
 
     let spinner = create_spinner("Verifying WAL hash-chain (read-only)...");
     let (reports, incoherence) = crate::wal_sharded::verify_shards(&wal_base, num_shards)?;
@@ -318,6 +320,14 @@ pub fn cmd_verify(db_path: &str, json_output: bool) -> Result<i32> {
     let exit_code = if ok { 0 } else { 1 };
 
     if json_output {
+        // The same declared limits the SDK report carries (`WalChainReport`):
+        // the AEAD caveat is never silent in the JSON either.
+        let limits = crate::wal::WalChainReport::from_shards(
+            &wal_base,
+            reports.clone(),
+            incoherence.clone(),
+        )
+        .limits;
         let result = serde_json::json!({
             "command": "verify",
             "ok": ok,
@@ -325,6 +335,7 @@ pub fn cmd_verify(db_path: &str, json_output: bool) -> Result<i32> {
             "shards": reports.iter().map(status_json).collect::<Vec<_>>(),
             "shard_counts_coherent": incoherence.is_none(),
             "shard_coherence_error": incoherence,
+            "limits": limits,
         });
         print_json(&result)?;
         return Ok(exit_code);

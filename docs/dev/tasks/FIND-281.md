@@ -1,6 +1,7 @@
 ---
 title: Preservar confidence del motor al re-persistir registros L1 contradichos en l1_writer.rs
 kind: task
+status: active
 description: "Un registro L1 contradicho no debe \"resucitar\" con defaultconfidence() (1.0) al"
 id: FIND-281
 state: in-progress
@@ -9,6 +10,8 @@ plan: docs/dev/plans/2026-11-07-consolidacion-tecnica-pre-v0100.md (Task 22)
 ---
 
 # FIND-281 — Preservar `confidence` al re-persistir registros L1 contradichos
+
+- **Estado:** ✅ COMPLETED
 
 ## Objetivo
 Un registro L1 contradicho no debe "resucitar" con `default_confidence()` (1.0) al

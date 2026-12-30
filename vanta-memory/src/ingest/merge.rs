@@ -226,9 +226,10 @@ pub fn aggregate_by_rel_path(
 }
 
 /// Serial commit pass (Vanta memory engine commitCandidates :211-283):
-/// - pages merged in aggregation order, **one at a time**;
-/// - the global LLM limit from `config` bounds concurrency (serial worker ⇒
-///   ceiling of 1 in-flight call; limit kept configurable for future pools);
+/// - pages merged in aggregation order, **one at a time** (D1 sync crate);
+/// - `config.global_llm_concurrency` is clamped and validated here, **not**
+///   enforced as a semaphore or cross-session limiter — the single-threaded
+///   loop already guarantees at most 1 in-flight LLM call by construction;
 /// - a failure/skip on one entry records it and continues to the next;
 /// - structural files are skipped before any merge work happens;
 /// - every written page passes through `ensure_sources`.
@@ -248,7 +249,10 @@ where
     R: FnMut(&str) -> Result<Option<String>, crate::ingest::IngestError>,
     W: FnMut(&str, &str) -> Result<(), crate::ingest::IngestError>,
 {
-    // The configured cap bounds any future concurrent pool; document intent.
+    // D1 (sync crate): merge runs strictly serially (max 1 in-flight LLM call
+    // by construction). This is NOT a semaphore or cross-session guard; it only
+    // validates/clamps the configured cap reserved for future concurrent source
+    // extraction (FIND-1166).
     let _llm_cap = clamp_llm_concurrency(Some(config.global_llm_concurrency));
 
     let mut report = CommitReport::default();

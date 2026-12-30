@@ -256,6 +256,7 @@ fn hnsw_recall_snapshot_deterministic_across_scales() {
 // SECTION 2: EXPORT/IMPORT FORMAT VERSIONING
 // ═══════════════════════════════════════════════════════════════════
 
+#[cfg(feature = "fs2")]
 #[test]
 fn export_format_schema_version_roundtrip() {
     TerminalReporter::suite_banner("EXPORT FORMAT SCHEMA VERSION SNAPSHOT", 1);
@@ -336,6 +337,7 @@ fn export_format_schema_version_roundtrip() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn export_format_updates_existing_records_version_tracking() {
     TerminalReporter::suite_banner("EXPORT FORMAT VERSION TRACKING", 1);
@@ -374,6 +376,7 @@ fn export_format_updates_existing_records_version_tracking() {
     });
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn export_format_preserves_all_record_fields() {
     TerminalReporter::suite_banner("EXPORT FORMAT FIELD FIDELITY", 1);
@@ -422,6 +425,7 @@ fn export_format_preserves_all_record_fields() {
     });
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn export_format_empty_lines_skipped() {
     TerminalReporter::suite_banner("EXPORT FORMAT EMPTY LINE HANDLING", 1);
@@ -602,6 +606,7 @@ fn wal_record_all_variants_roundtrip() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn wal_replay_recovers_from_known_wal() {
     TerminalReporter::suite_banner("WAL REPLAY RECOVERY SNAPSHOT", 1);
@@ -780,6 +785,7 @@ fn wal_postcard_serialization_deterministic() {
 // ═══════════════════════════════════════════════════════════════════
 
 /// Helper: open a StorageEngine with Fjall backend in the given temporary directory.
+#[cfg(feature = "fs2")]
 fn open_vf_engine(path: &std::path::Path) -> StorageEngine {
     let config = vantadb::config::Config {
         backend_kind: BackendKind::Fjall,
@@ -804,6 +810,7 @@ fn tiny_vec(seed: u64) -> Vec<f32> {
     (0..4).map(|_| rng.random_range(-1.0..1.0)).collect()
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn vantafile_serialization_determinism() {
     TerminalReporter::suite_banner("VANTAFILE SERIALIZATION DETERMINISM", 1);
@@ -869,6 +876,7 @@ fn vantafile_serialization_determinism() {
     });
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn vantafile_mixed_representations_roundtrip() {
     TerminalReporter::suite_banner("VANTAFILE MIXED REPRESENTATIONS ROUNDTRIP", 1);
@@ -944,6 +952,7 @@ fn vantafile_mixed_representations_roundtrip() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn vantafile_multi_write_rebuild() {
     TerminalReporter::suite_banner("VANTAFILE MULTI-WRITE REBUILD", 1);
@@ -1001,6 +1010,7 @@ fn vantafile_multi_write_rebuild() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn vantafile_tombstone_persistence() {
     TerminalReporter::suite_banner("VANTAFILE TOMBSTONE PERSISTENCE", 1);
@@ -1073,6 +1083,7 @@ fn vantafile_tombstone_persistence() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn vantafile_export_golden_file() {
     TerminalReporter::suite_banner("VANTAFILE EXPORT GOLDEN FILE", 1);
@@ -1158,6 +1169,7 @@ fn vantafile_export_golden_file() {
 // ═══════════════════════════════════════════════════════════════════
 
 /// Helper: seed an Embedded with some test records.
+#[cfg(feature = "fs2")]
 fn seed_snapshot_data(db: &Embedded) {
     for i in 0..5 {
         let mut input = MemoryInput::new("ns/snap", format!("key-{i}"), format!("payload-{i}"));
@@ -1168,6 +1180,7 @@ fn seed_snapshot_data(db: &Embedded) {
 }
 
 /// Helper: count files in a directory (recursive).
+#[cfg(feature = "fs2")]
 fn count_files(path: &std::path::Path) -> usize {
     if !path.exists() {
         return 0;
@@ -1187,6 +1200,7 @@ fn count_files(path: &std::path::Path) -> usize {
 /// Helper: read every WAL file (`vanta*.wal*`: shards + shard meta) under
 /// `<snapshot>/data`, name-sorted, as (name, bytes). These are the files the
 /// snapshot reopen replays — they must be a frozen point-in-time image.
+#[cfg(feature = "fs2")]
 fn snapshot_wal_files(snap_root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let data = snap_root.join("data");
     let mut out = Vec::new();
@@ -1209,6 +1223,7 @@ fn snapshot_wal_files(snap_root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 /// (name, bytes). The live engine rewrites these in place (tombstone
 /// bit-flip on delete, node appends, `compact_level` truncation) — the
 /// snapshot image must stay frozen.
+#[cfg(feature = "fs2")]
 fn snapshot_vstore_files(snap_root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let data = snap_root.join("data");
     let mut out = Vec::new();
@@ -1228,6 +1243,7 @@ fn snapshot_vstore_files(snap_root: &std::path::Path) -> Vec<(String, Vec<u8>)> 
     out
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn test_hardlink_snapshot_instant() {
     TerminalReporter::suite_banner("HARD-LINK SNAPSHOT INSTANT", 1);
@@ -1267,6 +1283,7 @@ fn test_hardlink_snapshot_instant() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn test_hardlink_snapshot_independence() {
     TerminalReporter::suite_banner("HARD-LINK SNAPSHOT INDEPENDENCE", 1);
@@ -1371,6 +1388,7 @@ fn test_hardlink_snapshot_independence() {
 /// appends at the write cursor, `compact_level` truncation). A hard link
 /// would let those writes mutate the snapshot through the shared inode —
 /// the segment family is copied, not linked.
+#[cfg(feature = "fs2")]
 #[test]
 fn test_hardlink_snapshot_vstore_independence() {
     TerminalReporter::suite_banner("HARD-LINK SNAPSHOT VSTORE INDEPENDENCE", 1);
@@ -1462,6 +1480,7 @@ fn test_hardlink_snapshot_vstore_independence() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn test_hardlink_snapshot_multiple() {
     TerminalReporter::suite_banner("HARD-LINK MULTIPLE SNAPSHOTS", 1);
@@ -1513,6 +1532,7 @@ fn test_hardlink_snapshot_multiple() {
 // SECTION: FIND-25 — SNAPSHOT CONSISTENCY UNDER CONCURRENT WRITES
 // ═══════════════════════════════════════════════════════════════════
 
+#[cfg(feature = "fs2")]
 #[test]
 fn test_snapshot_consistent_under_concurrent_writes() {
     TerminalReporter::suite_banner("SNAPSHOT CONSISTENCY UNDER CONCURRENT WRITES (FIND-25)", 1);
@@ -1621,6 +1641,7 @@ fn test_snapshot_consistent_under_concurrent_writes() {
 // SECTION 6: MCP-34b — PHYSICAL SNAPSHOT RESTORE
 // ═══════════════════════════════════════════════════════════════════
 
+#[cfg(feature = "fs2")]
 #[test]
 fn test_snapshot_restore_roundtrip() {
     TerminalReporter::suite_banner("SNAPSHOT RESTORE ROUNDTRIP (MCP-34b)", 1);
@@ -1693,6 +1714,7 @@ fn test_snapshot_restore_roundtrip() {
     );
 }
 
+#[cfg(feature = "fs2")]
 #[test]
 fn test_snapshot_restore_rejects_unsafe_names() {
     TerminalReporter::suite_banner("SNAPSHOT RESTORE NAME VALIDATION (MCP-34b)", 1);
@@ -1721,7 +1743,7 @@ fn test_snapshot_restore_rejects_unsafe_names() {
     );
 }
 
-#[cfg(feature = "failpoints")]
+#[cfg(all(feature = "failpoints", feature = "fs2"))]
 #[test]
 fn test_snapshot_restore_failpoint_aborts_before_swap() {
     TerminalReporter::suite_banner("SNAPSHOT RESTORE FAILPOINT (MCP-34b)", 1);
@@ -1757,7 +1779,7 @@ fn test_snapshot_restore_failpoint_aborts_before_swap() {
     );
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 fn force_snapshot_tables(path: &std::path::Path) {
     let db = fjall::Database::builder(path)
         .open()
@@ -1770,7 +1792,7 @@ fn force_snapshot_tables(path: &std::path::Path) {
     }
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 fn snapshot_file_set(root: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
     fn visit(
         root: &std::path::Path,
@@ -1960,7 +1982,7 @@ fn test_snapshot_rocksdb_native_checkpoint_roundtrip() {
     assert!(db.get("rocks-checkpoint", "b").expect("B").is_none());
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 fn snapshot_seed(path: &std::path::Path, encrypted: bool) -> vantadb::config::Config {
     let config = snapshot_config(path, encrypted);
     {
@@ -1980,7 +2002,7 @@ fn snapshot_seed(path: &std::path::Path, encrypted: bool) -> vantadb::config::Co
     config
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 fn assert_snapshot_tables_exist(path: &std::path::Path) {
     let files = snapshot_file_set(&path.join("keyspaces"));
     assert!(
@@ -1992,7 +2014,7 @@ fn assert_snapshot_tables_exist(path: &std::path::Path) {
     );
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_snapshot_captures_fjall_keyspaces() {
     let dir = tempdir().expect("tempdir");
@@ -2678,15 +2700,70 @@ fn test_snapshot_orphaned_stagings_block_every_open_and_restore() {
     );
 }
 
+/// FIND-1122: without the `fs2` feature there is no exclusive writer lock at
+/// all, so a writable open fails closed with an actionable error instead of
+/// proceeding unlocked. `read_only` (declared decision: the shared lock stays
+/// advisory) and InMemory (never reaches `acquire_db_lock`) stay exempt.
+#[cfg(all(feature = "fjall", not(feature = "fs2")))]
+#[test]
+fn test_writable_open_without_fs2_fails_closed() {
+    let dir = tempdir().expect("tempdir");
+    let err = match Embedded::open_with_config(snapshot_config(dir.path(), false)) {
+        Ok(_) => panic!("writable open without fs2 must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, vantadb::error::Error::Validation { ref field, .. } if field == "file_lock"),
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains("fs2"),
+        "the error must name the missing capability: {err}"
+    );
+    assert!(
+        !dir.path().join(".vanta.lock").exists(),
+        "a refused open must not create the lock file"
+    );
+
+    // InMemory takes no lock: exempt.
+    let db = Embedded::open_with_config(vantadb::config::Config {
+        backend_kind: BackendKind::InMemory,
+        ..Default::default()
+    })
+    .expect("InMemory must stay exempt");
+    drop(db);
+
+    // read_only stays cooperative-free (declared decision): it must NOT be
+    // refused by the fs2 gate. It fails later, for want of a database.
+    fs::create_dir_all(dir.path().join("data")).expect("data dir");
+    fs::write(dir.path().join(".vanta.lock"), b"").expect("lock file");
+    let mut read_only = snapshot_config(dir.path(), false);
+    read_only.read_only = true;
+    let err = match Embedded::open_with_config(read_only) {
+        Ok(_) => panic!("no database was ever created"),
+        Err(err) => err,
+    };
+    assert!(
+        !matches!(&err, vantadb::error::Error::Validation { field, .. } if field == "file_lock"),
+        "read_only must not hit the fs2 gate: {err}"
+    );
+}
+
 #[cfg(all(feature = "fjall", not(feature = "fs2")))]
 #[test]
 fn test_snapshot_restore_and_pending_open_require_fs2() {
     let dir = tempdir().expect("tempdir");
     let config = snapshot_config(dir.path(), false);
-    {
-        let db = Embedded::open_with_config(config.clone()).expect("open");
-        db.create_snapshot("no-fs2").expect("snapshot");
-    }
+    // FIND-1122: a writable open without fs2 fails closed before the snapshot
+    // machinery runs (no snapshot can even be created in this build).
+    let err = match Embedded::open_with_config(config.clone()) {
+        Ok(_) => panic!("writable open must require fs2"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, vantadb::error::Error::Validation { ref field, .. } if field == "file_lock"),
+        "{err}"
+    );
     for result in [
         StorageEngine::snapshot_restore(dir.path(), "no-fs2").map(|_| ()),
         StorageEngine::schedule_snapshot_restore(dir.path(), "no-fs2").map(|_| ()),
@@ -2699,26 +2776,27 @@ fn test_snapshot_restore_and_pending_open_require_fs2() {
     let marker = dir.path().join(".restore_pending");
     assert!(!marker.exists());
     fs::write(&marker, b"vantadb-restore-pending v1\nno-fs2\n").expect("marker");
-    let before = fs::read(dir.path().join(".vanta.lock")).expect("lock metadata");
     let err = match Embedded::open_with_config(config) {
         Ok(_) => panic!("pending open must require fs2"),
         Err(err) => err,
     };
+    // The pending open now stops at the writer-lock gate (FIND-1122); the
+    // restore-specific guard is covered by the restore/schedule calls above.
     assert!(
-        matches!(err, vantadb::error::Error::Validation { .. }),
+        matches!(err, vantadb::error::Error::Validation { ref field, .. } if field == "file_lock"),
         "{err}"
     );
     assert_eq!(
         fs::read(marker).expect("marker"),
         b"vantadb-restore-pending v1\nno-fs2\n"
     );
-    assert_eq!(
-        fs::read(dir.path().join(".vanta.lock")).expect("lock metadata"),
-        before
+    assert!(
+        !dir.path().join(".vanta.lock").exists(),
+        "a refused open must not create the lock file"
     );
 }
 
-#[cfg(all(feature = "fjall", any(unix, windows)))]
+#[cfg(all(feature = "fjall", feature = "fs2", any(unix, windows)))]
 #[test]
 fn test_pending_restore_symlink_marker_fails_closed() {
     let dir = tempdir().expect("tempdir");
@@ -2731,7 +2809,6 @@ fn test_pending_restore_symlink_marker_fails_closed() {
     }
     let marker = dir.path().join(".restore_pending");
     let target = dir.path().join("external-marker");
-    let lock_contents = fs::read(dir.path().join(".vanta.lock")).expect("lock metadata");
 
     for target_exists in [false, true] {
         if target_exists {
@@ -2783,15 +2860,8 @@ fn test_pending_restore_symlink_marker_fails_closed() {
         } else {
             assert!(!target.exists());
         }
-        #[cfg(not(feature = "fs2"))]
-        assert_eq!(
-            fs::read(dir.path().join(".vanta.lock")).expect("lock metadata"),
-            lock_contents
-        );
         fs::remove_file(&marker).expect("remove fixture symlink");
     }
-    #[cfg(feature = "fs2")]
-    let _ = lock_contents;
     let db = Embedded::open_with_config(config).expect("open current state");
     assert!(db.get("symlink", "key").expect("get").is_some());
 }
@@ -2850,7 +2920,7 @@ fn test_snapshot_windows_name_rejected_by_all_entry_points_before_io() {
     assert_eq!(snapshot_file_set(dir.path()), before);
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 fn snapshot_restore_backend_state(encrypted: bool) {
     let dir = tempdir().expect("tempdir");
     let config = snapshot_seed(dir.path(), encrypted);
@@ -2906,19 +2976,19 @@ fn snapshot_restore_backend_state(encrypted: bool) {
     assert_eq!(keys, ["a0", "a1", "a2"].into_iter().collect());
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_snapshot_restore_restores_backend_state() {
     snapshot_restore_backend_state(false);
 }
 
-#[cfg(all(feature = "fjall", feature = "encryption"))]
+#[cfg(all(feature = "fjall", feature = "encryption", feature = "fs2"))]
 #[test]
 fn test_snapshot_restore_restores_backend_state_encrypted() {
     snapshot_restore_backend_state(true);
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_snapshot_isolated_from_post_snapshot_delete() {
     let dir = tempdir().expect("tempdir");
@@ -2936,7 +3006,7 @@ fn test_snapshot_isolated_from_post_snapshot_delete() {
     );
 }
 
-#[cfg(all(feature = "fjall", feature = "failpoints"))]
+#[cfg(all(feature = "fjall", feature = "failpoints", feature = "fs2"))]
 #[test]
 fn test_snapshot_restore_backend_failure_rolls_back_both_trees() {
     let dir = tempdir().expect("tempdir");
@@ -2973,7 +3043,7 @@ fn test_snapshot_restore_backend_failure_rolls_back_both_trees() {
     assert!(db.get("snapshot-test", "b0").expect("get B").is_some());
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_snapshot_restore_legacy_without_manifest_restores_data_only() {
     use sha2::{Digest, Sha256};
@@ -3038,7 +3108,7 @@ fn test_snapshot_restore_rejects_open_database() {
     );
 }
 
-#[cfg(all(feature = "fjall", feature = "failpoints"))]
+#[cfg(all(feature = "fjall", feature = "failpoints", feature = "fs2"))]
 #[test]
 fn test_snapshot_backend_mirror_retries_when_unstable() {
     let dir = tempdir().expect("tempdir");
@@ -3057,7 +3127,7 @@ fn test_snapshot_backend_mirror_retries_when_unstable() {
     );
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_snapshot_skips_tmp_files() {
     let dir = tempdir().expect("tempdir");
@@ -3068,7 +3138,7 @@ fn test_snapshot_skips_tmp_files() {
     assert!(!snapshot.path.join("data/leftover.tmp").exists());
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_applies_on_next_open() {
     let dir = tempdir().expect("tempdir");
@@ -3092,7 +3162,7 @@ fn test_scheduled_restore_applies_on_next_open() {
     assert_eq!(db.count("snapshot-test", None).expect("count"), 3);
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_missing_snapshot_errors_without_marker() {
     let dir = tempdir().expect("tempdir");
@@ -3105,7 +3175,7 @@ fn test_scheduled_restore_missing_snapshot_errors_without_marker() {
     assert!(!dir.path().join(".restore_pending").exists());
 }
 
-#[cfg(all(feature = "fjall", feature = "failpoints"))]
+#[cfg(all(feature = "fjall", feature = "failpoints", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_failure_keeps_live_state_and_marker() {
     let dir = tempdir().expect("tempdir");
@@ -3134,7 +3204,7 @@ fn test_scheduled_restore_failure_keeps_live_state_and_marker() {
     assert!(db.get("snapshot-test", "b0").expect("get B").is_some());
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_ignored_by_read_only_open() {
     let dir = tempdir().expect("tempdir");
@@ -3184,7 +3254,7 @@ fn test_scheduled_restore_ignored_by_read_only_open() {
     assert!(db.get("snapshot-test", "b0").expect("get B").is_none());
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_tmp_cleanup_without_pending_marker() {
     let dir = tempdir().expect("tempdir");
@@ -3200,7 +3270,7 @@ fn test_scheduled_restore_tmp_cleanup_without_pending_marker() {
     assert_eq!(fs::read(unrelated).expect("unrelated remains"), b"keep");
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_schedule_restore_concurrent_writers_leave_valid_marker() {
     use std::collections::HashSet;
@@ -3294,7 +3364,7 @@ fn test_schedule_restore_concurrent_writers_leave_valid_marker() {
     assert!(!marker.exists());
 }
 
-#[cfg(all(feature = "fjall", feature = "encryption"))]
+#[cfg(all(feature = "fjall", feature = "encryption", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_recovers_encrypted_db() {
     let dir = tempdir().expect("tempdir");
@@ -3341,7 +3411,7 @@ fn test_open_locked_encrypted_database_reports_busy_before_missing_key() {
     );
 }
 
-#[cfg(feature = "fjall")]
+#[cfg(all(feature = "fjall", feature = "fs2"))]
 #[test]
 fn test_scheduled_restore_malformed_marker_fails_closed() {
     let dir = tempdir().expect("tempdir");

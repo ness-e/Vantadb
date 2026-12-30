@@ -5,7 +5,6 @@
 
 use crate::audit::AuditEvent;
 use crate::config::MAX_K;
-use crate::connection_pool::PoolError;
 use crate::error::Result;
 use crate::metrics;
 use crate::sdk::{
@@ -16,17 +15,19 @@ use crate::server::conversation::{
     ServerConversationPorts, StartConversationCommand, StartConversationUseCase,
 };
 use crate::server::errors::{
-    not_found_response, panic_error_response, pool_error_response, query_error_response, response,
-    thread_not_found_response,
+    bad_request_response, not_found_response, panic_error_response, pool_error_response,
+    problem_response, query_error_response, response, thread_not_found_response,
 };
 use crate::server::list_records::{ListRecordsCommand, ListRecordsUseCase, ServerListPorts};
 use crate::server::pagination::{decode_cursor, encode_cursor, list_skills_page, page_meta};
-use crate::server::state::{NodeDTO, QueryRequest, QueryResponse, RequestId, ServerState};
+use crate::server::state::{
+    CodeIndexFn, NodeDTO, QueryRequest, QueryResponse, RequestId, ServerState,
+};
 use crate::AbstentionReason;
 use crate::Error;
 use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::{header, StatusCode},
+    extract::{Extension, Path as AxumPath, Query, State},
+    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -98,37 +99,20 @@ pub async fn execute_query(
 
     let _permit = match state.pool.acquire().await {
         Ok(p) => p,
-        Err(e) => {
-            let msg = match e {
-                PoolError::Closed => "Server query pool closed".to_string(),
-                PoolError::Timeout => "Server concurrency limit reached; retry shortly".to_string(),
-            };
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, "1")],
-                Json(QueryResponse {
-                    success: false,
-                    data: msg,
-                    node_id: None,
-                    nodes: None,
-                }),
-            )
-                .into_response();
-        }
+        Err(e) => return pool_error_response(e),
     };
 
     let storage = state.storage.clone();
     let query = payload.query.clone();
 
-    let start = Instant::now();
     let join_res = tokio::task::spawn_blocking(move || {
         let executor = Executor::new(&storage);
         executor.execute_hybrid(&query)
     })
     .await;
-    // FND-07: feed the canonical query latency histogram (vanta_query_latency_ms)
-    // with real server-side execution time — no-op without the prometheus feature.
-    metrics::record_query_latency(start.elapsed().as_millis() as u64);
+    // FIND-1047: the QUERY_LATENCY sample is recorded once inside
+    // `Executor::execute_hybrid` (the funnel shared with MCP/embedded SDK);
+    // recording it here too would double-count every HTTP query.
 
     let execution_result = match join_res {
         Ok(r) => r,
@@ -175,9 +159,10 @@ pub async fn execute_query(
 // ─── /api/v2 console surface (WEB-01) ───────────────────────────────────────
 //
 // Endpoints map 1:1 to the embedded SDK (`Embedded`) so the wire format
-// is the SDK's own serde. Errors are `{success: false, error}` with the status
-// from `status` — the same shape the auth middleware and circuit
-// breaker already emit. All engine work runs under a pool permit in
+// is the SDK's own serde. Errors are RFC 9457 problems
+// (`application/problem+json`, see `crate::server::errors`) with the status
+// from `status`; the auth middleware and circuit breaker still emit their own
+// legacy JSON envelope. All engine work runs under a pool permit in
 // `spawn_blocking` (never on the Tokio runtime, R-2 server-mcp).
 
 /// Run a blocking SDK operation under a connection-pool permit.
@@ -246,6 +231,12 @@ pub async fn health_v2(State(state): State<Arc<ServerState>>) -> Response {
     .into_response()
 }
 
+/// `POST /api/v2/records` — upsert one memory record.
+///
+/// `MemoryInput.expected_version` (FIND-685) enables optimistic-concurrency
+/// control: the body only commits when the stored record version matches
+/// (`0` = must not exist yet); a mismatch returns `409 Conflict` with
+/// `{success:false, error, code}` and leaves the record untouched.
 #[tracing::instrument(skip(state))]
 pub async fn records_put(
     State(state): State<Arc<ServerState>>,
@@ -257,6 +248,30 @@ pub async fn records_put(
     }
 }
 
+/// `POST /api/v2/records/merge` — multi-writer merge (MEMG-05, ADR-0055).
+///
+/// The body is a complete `MemoryRecord` (the shape `GET /records/{ns}/{key}`
+/// returns) carrying the **writer's** `updated_at_ms`; [`Embedded::merge_record`]
+/// owns the policy (explicit LWW over `(updated_at_ms, content bytes)` with
+/// conflict detection), re-derives store-local bookkeeping and commits durably
+/// before returning. The response is the non-silent [`crate::sdk::MergeResult`]
+/// (`inserted` | `updated` | `stale_rejected` | `already_current` + `conflict`).
+#[tracing::instrument(skip(state))]
+pub async fn records_merge(
+    State(state): State<Arc<ServerState>>,
+    Json(record): Json<MemoryRecord>,
+) -> Response {
+    match run_db_op(&state, move |db| db.merge_record(record)).await {
+        Ok(result) => Json(result).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// `POST /api/v2/records/batch` — upsert several memory records atomically.
+///
+/// Each element may carry `expected_version` (FIND-685); any version conflict
+/// in the batch aborts the whole batch before any write (all-or-nothing) and
+/// returns `409 Conflict`.
 #[tracing::instrument(skip(state))]
 pub async fn records_put_batch(
     State(state): State<Arc<ServerState>>,
@@ -314,17 +329,10 @@ pub async fn records_quarantine(
     // because the DB closure must be `'static`.
     let op = req.op.trim().to_string();
     if !matches!(op.as_str(), "apply" | "promote" | "reject") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "success": false,
-                "error": format!(
-                    "invalid op '{}' — supported: apply, promote, reject",
-                    req.op
-                ),
-            })),
-        )
-            .into_response();
+        return bad_request_response(format!(
+            "invalid op '{}' — supported: apply, promote, reject",
+            req.op
+        ));
     }
     let reason = req.reason;
     match run_db_op(&state, move |db| -> Result<serde_json::Value> {
@@ -406,14 +414,10 @@ pub async fn records_versions(
             let key_label = key.clone();
             match run_db_op(&state, move |db| db.get_version(&ns, &key, version)).await {
                 Ok(Some(record)) => Json(record).into_response(),
-                Ok(None) => (
+                Ok(None) => problem_response(
                     StatusCode::NOT_FOUND,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": format!("version {version} not found for key {key_label}"),
-                    })),
-                )
-                    .into_response(),
+                    format!("version {version} not found for key {key_label}"),
+                ),
                 Err(resp) => resp,
             }
         }
@@ -454,14 +458,7 @@ pub async fn records_delete_by_filter(
     let filter: MemoryFilter = match serde_json::from_str(&params.filter) {
         Ok(f) => f,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "success": false,
-                    "error": format!("invalid filter JSON: {e}"),
-                })),
-            )
-                .into_response();
+            return bad_request_response(format!("invalid filter JSON: {e}"));
         }
     };
     let ns = params.namespace;
@@ -484,11 +481,7 @@ fn clamp_limit(requested: usize) -> usize {
 
 /// Cursor inválido (no es un token de `next_cursor`) → 400 uniforme.
 fn bad_cursor_response(message: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "success": false, "error": message })),
-    )
-        .into_response()
+    bad_request_response(message)
 }
 
 /// Query params for `GET /api/v2/list`.
@@ -528,14 +521,7 @@ pub async fn records_list(
         Some(raw) => match serde_json::from_str::<MemoryFilter>(raw) {
             Ok(f) => Some(f),
             Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": format!("invalid filter_ops JSON: {e}"),
-                    })),
-                )
-                    .into_response();
+                return bad_request_response(format!("invalid filter_ops JSON: {e}"));
             }
         },
     };
@@ -797,14 +783,7 @@ pub async fn audit_events(
     Query(params): Query<AuditParams>,
 ) -> Response {
     let Some(path) = audit_log_path(&state) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "success": false,
-                "error": "audit log no configurado",
-            })),
-        )
-            .into_response();
+        return problem_response(StatusCode::NOT_FOUND, "audit log no configurado");
     };
     let namespace = params.namespace;
     let op = params.op;
@@ -832,14 +811,9 @@ pub async fn audit_events(
 
     match join {
         Ok(Ok(page)) => Json(page).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "success": false,
-                "error": format!("failed to read audit log: {e}"),
-            })),
-        )
-            .into_response(),
+        // The io detail stays server-side (log_error) and the client gets the
+        // sanitized 5xx problem with its canonical code (FIND-55).
+        Ok(Err(e)) => response(&Error::Io(e)),
         Err(e) => panic_error_response(&e),
     }
 }
@@ -857,9 +831,9 @@ pub async fn dashboard_disabled() -> Response {
 //
 // Second slice of the console API: export/import, graph traversal + GDS,
 // maintenance, threads, and snapshots. Same rules as WEB-01: the wire format
-// is the SDK's own serde, errors are `{success: false, error}` with the HTTP
-// status from `status`, and all engine work runs under a pool
-// permit in `spawn_blocking` via `run_db_op`.
+// is the SDK's own serde, errors are RFC 9457 problems
+// (`application/problem+json`) with the HTTP status from `status`, and all
+// engine work runs under a pool permit in `spawn_blocking` via `run_db_op`.
 
 /// Body for `POST /api/v2/export`.
 #[derive(Deserialize, Debug)]
@@ -942,15 +916,10 @@ pub async fn import_v2(
     // prose-only caveat.
     let quarantine = req.quarantine.unwrap_or(false);
     if quarantine && req.format.as_deref() == Some("bulk") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "success": false,
-                "error": "quarantine is not supported for format=\"bulk\" \
-                          (raw engine-path ingest, no per-record validation); use format=\"jsonl\"",
-            })),
-        )
-            .into_response();
+        return bad_request_response(
+            "quarantine is not supported for format=\"bulk\" \
+             (raw engine-path ingest, no per-record validation); use format=\"jsonl\"",
+        );
     }
     let records = req.records.clone();
     let path = req.path.clone();
@@ -1363,6 +1332,65 @@ pub async fn maintenance_rebuild_index(State(state): State<Arc<ServerState>>) ->
     }
 }
 
+/// Body of `POST /api/v2/code/index` (R11).
+#[derive(Deserialize, Debug)]
+pub struct CodeIndexRequest {
+    /// Target memory namespace (a dedicated index namespace is recommended).
+    pub namespace: String,
+    /// Root directory to scan (source files only; denylisted dirs skipped).
+    pub path: String,
+    /// Max files to index this run. Omitted/out of range → the indexer's own
+    /// default (200) and hard cap (2000) apply, so those constants live in
+    /// one crate (`vantadb-code`) instead of being duplicated here.
+    pub max_files: Option<usize>,
+}
+
+/// `POST /api/v2/code/index` (R11): index a source tree into a memory
+/// namespace and return the pass report.
+///
+/// The pipeline is host-injected ([`CodeIndexFn`]) because the core crate
+/// cannot depend on `vantadb-code`/`vantadb-mcp` (Cargo forbids the cycle);
+/// `vantadb-server` supplies the real implementation through
+/// [`crate::server::state::ServerHooks::code_index`]. Without it the route
+/// answers `503` — never a silent no-op.
+///
+/// `path` arrives from the network and is treated as untrusted: it goes
+/// through the shared core guard [`crate::storage::validate_index_root`] (the
+/// same one the MCP `code_index`/`code_watch` handlers use), which rejects
+/// empty paths, NUL bytes, `..` components and non-directories. The route
+/// inherits the same auth/RBAC/rate-limit layers as the rest of `/api/v2/*`
+/// and runs in the long-running timeout group.
+#[tracing::instrument(skip(state))]
+pub async fn code_index(
+    State(state): State<Arc<ServerState>>,
+    Extension(code_index): Extension<Option<CodeIndexFn>>,
+    Json(req): Json<CodeIndexRequest>,
+) -> Response {
+    let Some(index) = code_index else {
+        return problem_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "code indexing is not available on this server",
+        );
+    };
+    let namespace = req.namespace.trim().to_string();
+    if namespace.is_empty() || namespace.contains('\0') {
+        return bad_request_response("'namespace' must be non-empty and free of NUL bytes");
+    }
+    let path = req.path;
+    let max_files = req.max_files;
+    match run_db_op(&state, move |db| {
+        // Trust boundary: one shared guard for the HTTP and MCP surfaces
+        // (`vantadb::storage::validate_index_root`) instead of per-surface copies.
+        let root = crate::storage::validate_index_root(&path)?;
+        index(db, &namespace, &root, max_files)
+    })
+    .await
+    {
+        Ok(report) => Json(report).into_response(),
+        Err(resp) => resp,
+    }
+}
+
 /// Query params for `GET /api/v2/threads`.
 #[derive(Deserialize, Debug)]
 pub struct ThreadsListParams {
@@ -1549,14 +1577,7 @@ pub async fn conversation_add(
         Some(raw) => match raw.parse::<u128>() {
             Ok(id) => Some(id),
             Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "success": false,
-                        "error": format!("invalid thread_id: {raw:?}"),
-                    })),
-                )
-                    .into_response();
+                return bad_request_response(format!("invalid thread_id: {raw:?}"));
             }
         },
         None => None,
@@ -1870,6 +1891,7 @@ mod tests {
             jwt_secret: None,
             rbac_config: crate::config::RbacConfig::default(),
             trusted_proxies: Vec::new(),
+            allow_insecure: true,
             conversation_trigger: None,
             activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
         });
@@ -1877,5 +1899,309 @@ mod tests {
         assert_eq!(res.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(res.protocol_version, "2025-06-18");
         assert!(!res.read_only);
+    }
+
+    /// FIND-1082: the HTTP surface returns the shared validator's message for
+    /// an invalid index root — identical to what the MCP surface renders.
+    #[tokio::test]
+    async fn code_index_path_errors_are_the_shared_validator_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = crate::sdk::Embedded::from_engine(storage.clone());
+        let circuit_breaker = Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+            5,
+            std::time::Duration::from_secs(30),
+        ));
+        let pool = Arc::new(crate::connection_pool::ConnectionPool::new(
+            10,
+            std::time::Duration::from_secs(5),
+        ));
+        let state = Arc::new(ServerState {
+            storage: storage.clone(),
+            db,
+            circuit_breaker,
+            pool,
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+        fn never_indexes(
+            _db: &Embedded,
+            _namespace: &str,
+            _root: &std::path::Path,
+            _max_files: Option<usize>,
+        ) -> Result<serde_json::Value> {
+            panic!("the indexer must not run when the path is invalid")
+        }
+
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "not a dir").unwrap();
+        let missing = dir.path().join("definitely-not-there");
+        for bad in [
+            "../escape".to_string(),
+            String::new(),
+            file.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+        ] {
+            let req = CodeIndexRequest {
+                namespace: "ns".into(),
+                path: bad.clone(),
+                max_files: None,
+            };
+            let resp = code_index(
+                State(state.clone()),
+                Extension(Some(never_indexes as CodeIndexFn)),
+                Json(req),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "input {bad:?}");
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            let expected = crate::storage::validate_index_root(&bad).unwrap_err();
+            assert_eq!(body["detail"], expected.to_string(), "input {bad:?}");
+        }
+    }
+
+    // ── FIND-685: HTTP CAS (expected_version → 409 Conflict) ─────────────
+
+    #[tokio::test]
+    async fn f685_records_put_expected_version_conflict_is_409_and_leaves_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = Embedded::from_engine(storage.clone());
+        db.put(MemoryInput::new("cas", "k", "v1")).unwrap();
+        let state = Arc::new(ServerState {
+            storage: storage.clone(),
+            db: db.clone(),
+            circuit_breaker: Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+                5,
+                std::time::Duration::from_secs(30),
+            )),
+            pool: Arc::new(crate::connection_pool::ConnectionPool::new(
+                10,
+                std::time::Duration::from_secs(5),
+            )),
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+
+        // Stale expected_version → 409 with the canonical error code.
+        let resp = records_put(
+            State(state.clone()),
+            Json(MemoryInput {
+                expected_version: Some(9),
+                ..MemoryInput::new("cas", "k", "v2")
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["status"], 409);
+        assert_eq!(body["code"], serde_json::json!("VANTADB_VALIDATION_ERROR"));
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Execution conflict"),
+            "body: {body}"
+        );
+        let rec = db.get("cas", "k").unwrap().unwrap();
+        assert_eq!(rec.payload, "v1");
+        assert_eq!(rec.version, 1);
+
+        // Matching expected_version commits (201).
+        let ok = records_put(
+            State(state.clone()),
+            Json(MemoryInput {
+                expected_version: Some(1),
+                ..MemoryInput::new("cas", "k", "v2")
+            }),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::CREATED);
+        let rec = db.get("cas", "k").unwrap().unwrap();
+        assert_eq!(rec.payload, "v2");
+        assert_eq!(rec.version, 2);
+    }
+
+    #[tokio::test]
+    async fn f685_records_put_batch_cas_conflict_is_409_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = Embedded::from_engine(storage.clone());
+        db.put(MemoryInput::new("cas", "existing", "v1")).unwrap();
+        let state = Arc::new(ServerState {
+            storage: storage.clone(),
+            db: db.clone(),
+            circuit_breaker: Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+                5,
+                std::time::Duration::from_secs(30),
+            )),
+            pool: Arc::new(crate::connection_pool::ConnectionPool::new(
+                10,
+                std::time::Duration::from_secs(5),
+            )),
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+
+        let resp = records_put_batch(
+            State(state.clone()),
+            Json(vec![
+                MemoryInput {
+                    expected_version: Some(0),
+                    ..MemoryInput::new("cas", "fresh", "new")
+                },
+                MemoryInput {
+                    expected_version: Some(7),
+                    ..MemoryInput::new("cas", "existing", "stale")
+                },
+            ]),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["status"], 409);
+        assert_eq!(body["code"], serde_json::json!("VANTADB_VALIDATION_ERROR"));
+        assert!(
+            db.get("cas", "fresh").unwrap().is_none(),
+            "an earlier batch item must not commit when a later one conflicts"
+        );
+        assert_eq!(db.get("cas", "existing").unwrap().unwrap().payload, "v1");
+    }
+
+    // ── FIND-303: HTTP merge endpoint (MEMG-05, ADR-0055) ────────────────
+
+    /// Minimal server state for handler-level tests (same shape as the
+    /// FIND-685 tests above, over a real tempdir storage).
+    fn merge_state() -> (tempfile::TempDir, Arc<ServerState>) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let db = Embedded::from_engine(storage.clone());
+        let state = Arc::new(ServerState {
+            storage,
+            db,
+            circuit_breaker: Arc::new(crate::circuit_breaker::CircuitBreaker::new(
+                5,
+                std::time::Duration::from_secs(30),
+            )),
+            pool: Arc::new(crate::connection_pool::ConnectionPool::new(
+                10,
+                std::time::Duration::from_secs(5),
+            )),
+            api_key: None,
+            alt_api_key: None,
+            jwt_secret: None,
+            rbac_config: crate::config::RbacConfig::default(),
+            trusted_proxies: Vec::new(),
+            allow_insecure: true,
+            conversation_trigger: None,
+            activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
+        });
+        (dir, state)
+    }
+
+    /// One writer's version of the shared record, as a sync transport carries it.
+    fn writer_record(payload: &str, updated_at_ms: u64) -> MemoryRecord {
+        MemoryRecord {
+            namespace: "sync/writers".into(),
+            key: "shared".into(),
+            payload: payload.into(),
+            updated_at_ms,
+            version: 1,
+            ..Default::default()
+        }
+    }
+
+    /// POST one record through the merge handler; returns the `MergeResult` JSON.
+    async fn merge_once(state: &Arc<ServerState>, record: MemoryRecord) -> serde_json::Value {
+        let resp = records_merge(State(state.clone()), Json(record)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn records_merge_converges_across_arrival_orders() {
+        let (_dir_a, state_a) = merge_state();
+        let (_dir_b, state_b) = merge_state();
+        let write_set = [("one", 100u64), ("two", 200), ("three", 300)];
+
+        for (payload, ts) in write_set {
+            merge_once(&state_a, writer_record(payload, ts)).await;
+        }
+        for (payload, ts) in write_set.iter().rev() {
+            merge_once(&state_b, writer_record(payload, *ts)).await;
+        }
+
+        let a = state_a.db.get("sync/writers", "shared").unwrap().unwrap();
+        let b = state_b.db.get("sync/writers", "shared").unwrap().unwrap();
+        assert_eq!(
+            (a.payload.as_str(), a.updated_at_ms),
+            (b.payload.as_str(), b.updated_at_ms),
+            "any arrival order of the same write set must converge"
+        );
+        assert_eq!((a.payload.as_str(), a.updated_at_ms), ("three", 300));
+    }
+
+    #[tokio::test]
+    async fn records_merge_flags_equal_time_conflict_in_both_orders() {
+        let (_dir_ab, state_ab) = merge_state();
+        let (_dir_ba, state_ba) = merge_state();
+
+        merge_once(&state_ab, writer_record("alpha", 100)).await;
+        let last_ab = merge_once(&state_ab, writer_record("beta", 100)).await;
+        merge_once(&state_ba, writer_record("beta", 100)).await;
+        let last_ba = merge_once(&state_ba, writer_record("alpha", 100)).await;
+
+        assert_eq!(last_ab["conflict"], true, "a->b must flag the conflict");
+        assert_eq!(last_ba["conflict"], true, "b->a must flag the conflict");
+        let ab = state_ab.db.get("sync/writers", "shared").unwrap().unwrap();
+        let ba = state_ba.db.get("sync/writers", "shared").unwrap().unwrap();
+        assert_eq!(
+            (ab.payload.as_str(), ab.updated_at_ms),
+            (ba.payload.as_str(), ba.updated_at_ms),
+            "the equal-time tie-break must declare the same winner in both orders"
+        );
+    }
+
+    #[tokio::test]
+    async fn records_merge_rejects_stale_without_silence() {
+        let (_dir, state) = merge_state();
+        let seed = merge_once(&state, writer_record("newer", 200)).await;
+        assert_eq!(seed["outcome"], "inserted");
+        let stale = merge_once(&state, writer_record("older", 100)).await;
+        assert_eq!(stale["outcome"], "stale_rejected");
+        assert_eq!(stale["conflict"], false);
+        assert_eq!(stale["winner_updated_at_ms"], 200);
+        let stored = state.db.get("sync/writers", "shared").unwrap().unwrap();
+        assert_eq!(stored.payload, "newer", "a stale merge must not overwrite");
     }
 }

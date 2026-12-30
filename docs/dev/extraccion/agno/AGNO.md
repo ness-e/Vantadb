@@ -5,6 +5,8 @@ status: proposed
 description: "Contraste de MemoryManager, LearningStore, scopes y consolidacion con la memoria y el contexto existentes en VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\agno` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `agno-agi/agno` en esa ruta (rama `main`, SHA `f45ccee83dcd332c6a2cf46b0a0add3e7f7d3e68`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Agno: memoria extraida, aprendizaje y sesiones
 

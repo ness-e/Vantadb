@@ -5,6 +5,8 @@ status: proposed
 description: "Contratos de checkpoint, replay, interrupcion y store contrastados con las integraciones existentes de VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\langgraph` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `langchain-ai/langgraph` en esa ruta (rama `main`, SHA `e5e37b5d70dbfd93c7006bd90a658c6179a95946`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # LangGraph: persistencia de ejecucion y memoria separadas
 

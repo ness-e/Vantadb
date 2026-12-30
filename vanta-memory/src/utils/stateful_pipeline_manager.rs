@@ -8,17 +8,27 @@
 //! persister callback — the shape Vanta memory engine uses so a remote backend can replace
 //! the local one without touching callers.
 
+//! **Deprecated (FIND-1166):** no production callers exist in the workspace
+//! (retained only for backwards compatibility and the legacy test in
+//! `tests/pipeline_manager.rs`). Prefer
+//! [`super::pipeline_manager::MemoryPipelineManager`], the canonical
+//! orchestrator.
+
 use crate::core::state::{TaskKind, TaskPayload};
 use crate::utils::local_backend::LocalStateBackend;
 use crate::utils::managed_timer::Clock;
 use crate::utils::pipeline_manager::{l1_idle_member, PipelineConfig};
 
 /// Backend-backed pipeline manager with checkpoint persistence.
+#[deprecated(
+    note = "use MemoryPipelineManager instead; StatefulPipelineManager has no production callers (FIND-1166)"
+)]
 pub struct StatefulPipelineManager<'a, C: Clock> {
     backend: &'a LocalStateBackend<C>,
     config: PipelineConfig,
 }
 
+#[allow(deprecated)]
 impl<'a, C: Clock> StatefulPipelineManager<'a, C> {
     pub fn new(backend: &'a LocalStateBackend<C>, config: PipelineConfig) -> Self {
         Self { backend, config }

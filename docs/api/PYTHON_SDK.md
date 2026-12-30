@@ -395,8 +395,11 @@ Count memory records in a namespace, optionally filtered by metadata. The
 `filters` dict follows the canonical cross-SDK operator format: a flat value is
 an implicit `$eq` (`{"category": "task"}`), and a nested dict selects an
 operator per key (`{"score": {"$gte": 50}}`). Supported operators: `$eq`,
-`$neq`, `$gt`, `$gte`, `$lt`, `$lte`. Omit `filters` (or pass `None`) to count
-all records in the namespace. GIL-released.
+`$neq`, `$gt`, `$gte`, `$lt`, `$lte`. `$or` (FIND-180) is also accepted:
+`{"$or": [{"kind": "note"}, {"kind": "task"}]}` is an OR of AND-clauses (each
+branch uses the same grammar), ANDed with the other keys, one level only, at
+most 64 branches. Omit `filters` (or pass `None`) to count all records in the
+namespace. GIL-released.
 
 ```python
 db.put("ns", "a", "alpha", metadata={"category": "task", "score": 10})
@@ -406,6 +409,7 @@ db.put("ns", "c", "gamma", metadata={"category": "note", "score": 5})
 db.count("ns")                          # 3
 db.count("ns", {"category": "task"})    # 2
 db.count("ns", {"score": {"$gte": 20}}) # 1
+db.count("ns", {"$or": [{"category": "note"}, {"score": 50}]})  # 2
 ```
 
 #### `delete_by_filter()`
@@ -419,14 +423,17 @@ db.delete_by_filter(
 
 Delete all memory records in a namespace matching a metadata filter. The
 `filters` dict uses the same operator format as `count()` (flat value →
-implicit `$eq`, or `{"$op": value}` per key). Returns the number of records
+implicit `$eq`, or `{"$op": value}` per key), including the `$or` group
+(FIND-180). Returns the number of records
 deleted. **The filter must not be empty** — the core rejects an empty filter
-with a `RuntimeError` to prevent accidental full-namespace deletion. Use
+with a `RuntimeError` to prevent accidental full-namespace deletion (a filter
+made only of `$or` is not empty). Use
 `memory.delete()` to remove individual records. GIL-released.
 
 ```python
 deleted = db.delete_by_filter("ns", {"category": "draft"})
 print(f"Removed {deleted} draft records")
+deleted = db.delete_by_filter("ns", {"$or": [{"category": "draft"}, {"score": {"$lt": 0}}]})
 ```
 
 #### `similar_to_key()`
@@ -784,6 +791,8 @@ db.add_edge(source_id=42, target_id=17, label="references", weight=0.95)
 # Record an edge as of a historical point in time
 db.add_edge(source_id=42, target_id=17, label="references", created_at_ms=1700000000000)
 ```
+
+> **Note (`remove_edge`):** The Rust core exposes `Embedded::remove_edge` (`src/sdk/api/graph.rs`), and the Node/WASM/MCP bindings expose it, but `remove_edge` is **not currently exposed in the Python SDK**. See [BINDINGS_PARITY.md](./BINDINGS_PARITY.md) and [BINDINGS_NAMESPACES.md](./BINDINGS_NAMESPACES.md) for the current binding matrix.
 
 #### `graph_bfs()`
 
@@ -1477,7 +1486,7 @@ async with AsyncClient("./my_brain") as db:
 # db.close() awaited automatically
 ```
 
-All Client methods are available on `AsyncClient` with `async/await`, including `put()`, `put_batch()`, `insert_node()`, `memory.get()`, `memory.list()`, `memory.delete()`, `query()`, `flush()`, `compact_wal()`, `purge_expired()`, `rebuild_index()`, `export_namespace()`, `export_all()`, `import_file()`, `audit_text_index()`, `repair_text_index()`, `operational_metrics()`, `capabilities()`, `hardware_profile()`, `get_node()`, `delete_node()`, `search()`, `search_multi()`, `search_batch()`, `add_edge()`, `graph_bfs()`, `graph_dfs()`, `graph_topological_sort()`, `graph_is_dag()`, `compact_layout()`, `list_namespaces()`, `generate_snippet()`, `explain_memory_search()`, `count()`, `delete_by_filter()`, and `similar_to_key()`.
+All public `Client` methods are available on `AsyncClient` with `async/await` (except `memory_node_id`, which is a pure synchronous `@staticmethod` mirroring `Client.memory_node_id`). This includes `put()`, `put_batch()`, `insert_node()`, `memory.get()`, `memory.list()`, `memory.delete()`, `query()`, `query_structured()`, `parse()`, `forget()`, `code_index()`, `embed_texts()`, `embedding_health()`, `verify_export_integrity()`, `recover_archived_nodes()`, `flush()`, `compact_wal()`, `purge_expired()`, `rebuild_index()`, `export_namespace()`, `export_all()`, `import_file()`, `audit_text_index()`, `repair_text_index()`, `operational_metrics()`, `capabilities()`, `hardware_profile()`, `get_node()`, `delete_node()`, `search()`, `search_multi()`, `search_batch()`, `add_edge()`, `graph_bfs()`, `graph_dfs()`, `graph_topological_sort()`, `graph_is_dag()`, `compact_layout()`, `list_namespaces()`, `generate_snippet()`, `explain_memory_search()`, `count()`, `delete_by_filter()`, and `similar_to_key()`.
 
 ## ID limits
 
@@ -1662,6 +1671,24 @@ The following methods are planned but **not yet available in the Python SDK** �
 
 *(none currently — `delete_by_filter()`, `similar_to_key()`, and `count()` shipped in 0.5.0.)*
 
+## Legacy helper names (wontfix)
+
+Names such as `ask`, `chat`, `query_ollama`, `knowledge`, `from_documents`, `from_url` and `split_text` circulated in snippets around VantaDB's Python examples. **None of them is, or will be, a helper of this SDK** (wontfix, FIND-211): the package never exported them, the oldest published tag (v0.5.0) does not contain them either, and re-exposing them is explicitly out of scope. They will not come back as helpers, aliases or deprecated shims.
+
+The real surface is `vantadb.__all__` (the 11 typed errors, `Client`/`AsyncClient`, `connect`, `Record`, `SearchHit`, `SearchRequest`, `ListResult`, `Vector`, `memory_node_id`, `error_to_dict`, `__version__`), and the authoritative method map is [BINDINGS_NAMESPACES.md](BINDINGS_NAMESPACES.md) (Python section).
+
+| Legacy name | Status | Use today |
+|---|---|---|
+| `ask(...)` | wontfix — never existed | `db.query(iql)` / `db.query_structured(iql)` for graph questions; `db.graphrag_search(namespace, query=...)` for retrieval-plus-context |
+| `chat(...)` | wontfix — never existed | `db.memory_capture(session_id, messages)` to store turns + `db.memory_recall(user_text, session_key)` to build the next prompt |
+| `query_ollama(...)` | wontfix — never existed | `db.embed_texts(texts)` with `VANTADB_EMBEDDING_PROVIDER`, then `db.search(...)`; the LLM call is yours |
+| `knowledge(...)` | wontfix — never existed | `db.put(namespace, key, payload, vector=...)` / `db.memory.put(...)` — namespaces are the knowledge store |
+| `from_documents(...)` | wontfix — never existed | `db.put_batch([{...}])` (array of objects); `db.bulk_import(path)` for `.vdbdump`, `db.import_file(path)` for JSONL |
+| `from_url(...)` | wontfix — never existed | no URL loader in the binding: fetch the content yourself, then `db.put` / `db.put_batch` (JSONL via `db.import_file`) |
+| `split_text(...)` | wontfix — never existed | no chunker in the binding (the wiki/TDAM chunker is core-only, D43): split in your app and `db.put_batch` the chunks |
+
+> Two of these names do appear elsewhere in the repo as *local* functions of examples, not as SDK helpers: `ask()` in [the local RAG tutorial](../user/tutorials/02-local-rag-pipeline.md) and `chat()` in `examples/rag_pdf_chat/rag_pdf_demo.py` are a few lines written on top of `db.search(...)`. Copy the pattern, not an import.
+
 ## Development
 
 ```bash
@@ -1670,3 +1697,7 @@ cd vantadb-python
 pip install maturin
 maturin develop
 ```
+
+## Code indexing (FIND-1083)
+
+`Client.code_index(namespace, path, max_files=200)` indexes a source tree into a namespace: symbol chunks as file-per-node records plus `defines`/`references`/`calls`/`imports` edges, so the `code_*` query surface can search and traverse it. Idempotent by content hash. Returns a `dict` with the index report (`indexed_files`, `skipped_unchanged`, `symbols_indexed`, `stale_symbols_removed`, `files_skipped`, `truncated`, `symbols_truncated`, `orphans_removed`). Raises `ValueError` for an unsafe or non-directory path.

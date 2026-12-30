@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe codebase-memory-mcp: evidencia de resolución importable, respuesta por snapshot, impacto asesor, reconciliación por ownership, baseline tras publicación y overlay de procedencia en Studio"
 tags: [extraccion, backlog, codebase-memory-mcp]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\codebase-memory-mcp` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `DeusData/codebase-memory-mcp` en esa ruta (rama `main`, SHA `612eee2518ef84cc573e491fdee5fa5c90264cb5`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — codebase-memory-mcp
 

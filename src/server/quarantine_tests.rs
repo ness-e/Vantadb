@@ -59,6 +59,7 @@ fn ctx() -> Ctx {
         jwt_secret: None,
         rbac_config: Default::default(),
         trusted_proxies: vec![],
+        allow_insecure: true,
         conversation_trigger: None,
         activity_tracker: Arc::new(crate::server::self_healing::ActivityTracker::new()),
     });

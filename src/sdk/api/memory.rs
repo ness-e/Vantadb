@@ -12,14 +12,19 @@
 use super::super::builder::Embedded;
 use super::super::serialization::{
     memory_node_id, memory_record_from_node_include_expired, memory_record_to_node_owned, now_ms,
-    record_from_node, validate_confidence_fields, validate_key, validate_metadata,
-    validate_namespace, validate_vector_dimension, FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS,
-    FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE, FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS,
-    FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON, FIELD_QUARANTINE_REVIEW_DUE_MS,
-    FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION, SPARSE_VECTOR_EXT_KEY,
+    record_from_node, validate_confidence_fields, validate_filter_metadata, validate_key,
+    validate_metadata, validate_namespace, validate_property_sources, validate_vector_dimension,
+    FIELD_CONFIDENCE_CLASS, FIELD_CREATED_AT_MS, FIELD_EXPIRES_AT_MS, FIELD_KEY, FIELD_NAMESPACE,
+    FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS, FIELD_QUARANTINED_BY, FIELD_QUARANTINE_REASON,
+    FIELD_QUARANTINE_REVIEW_DUE_MS, FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION,
+    SPARSE_VECTOR_EXT_KEY,
 };
 use super::super::types::*;
 use super::graph::{LABEL_DERIVED_FROM, LABEL_SUPERSEDED_BY, LABEL_SUPERSEDES_EDGE};
+use crate::admission::{
+    self, Admission, AdmissionPolicy, AdmissionRejection, Provenance, WriteIntent, WriteOp,
+    CONTENT_KIND_KEY, ORIGIN_KEY,
+};
 use crate::backend::{BackendKind, BackendPartition, BackendWriteOp};
 use crate::error::{Error, Result};
 use crate::node::{FieldValue, UnifiedNode, VectorRepresentations};
@@ -31,6 +36,61 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use web_time::Instant;
+
+/// Proof that an admission decision ran for a write (proof-of-write §3.4).
+///
+/// Opaque capability: the field is private to this module, and there is no
+/// `Clone`, `Default` or public constructor, so no other module can forge one.
+/// [`Embedded::admit_write`] is its only constructor. Every helper that
+/// persists a `MemoryRecord` for a governed content write requires
+/// `&AdmissionToken`, so such a mutation cannot reach `engine.insert` without
+/// an admission decision.
+struct AdmissionToken {
+    /// Quarantine stamps the decision asked for (IA-7), if any.
+    quarantine: Option<(&'static str, &'static str)>,
+}
+
+/// The single governed commit point for one memory node.
+///
+/// `_token` is deliberately required and unused: holding one is the proof that
+/// admission ran, and the only way to obtain one is
+/// [`Embedded::admit_write`].
+///
+/// §2.2 exemptions keep their raw `engine.insert`: administrative state
+/// transitions (`reinforce`, `quarantine_apply` / `quarantine_promote`), the
+/// soft `forget` (deletion policy), delete-time edge maintenance and bulk
+/// loads. They operate on already-admitted records and are deliberately not
+/// gated.
+fn commit_record(
+    engine: &crate::storage::StorageEngine,
+    node: &UnifiedNode,
+    _token: &AdmissionToken,
+) -> Result<Option<[u8; crate::wal::CHAIN_HASH_SIZE]>> {
+    engine.insert_with_frame(node)
+}
+
+/// The batch counterpart of [`commit_record`] (`put_batch` today).
+fn commit_batch(
+    engine: &crate::storage::StorageEngine,
+    nodes: &[UnifiedNode],
+    opts: crate::storage::engine::BatchInsertOptions,
+    _token: &AdmissionToken,
+) -> Result<()> {
+    engine.batch_insert_with_opts(nodes, opts)
+}
+
+/// Audit operation name for an admission intent (the audit vocabulary is
+/// string-based and pre-existing).
+fn write_op_name(op: WriteOp) -> &'static str {
+    match op {
+        WriteOp::Put => "put",
+        WriteOp::PutBatch => "put_batch",
+        WriteOp::PutCertified => "put_certified",
+        WriteOp::Merge => "merge_record",
+        WriteOp::Supersede => "supersede",
+        WriteOp::Import => "import",
+    }
+}
 
 /// Counterpart halves that could not be detached from a peer after a delete
 /// (`FIND-1018`), reported by [`detach_deleted_edges`]. Reported, not swallowed:
@@ -188,6 +248,57 @@ fn validate_quarantine_reason(reason: &str) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Validate the caller-declared quarantine stamps of a write (T1b, ADR-046
+/// §D5): the reason follows the open code contract above, `policy_match` stays
+/// reserved to admission decisions, and the applier principal must be a
+/// non-empty, control-character-free string of bounded length. Both are
+/// validated whenever declared and consumed only when the write enters
+/// quarantine (write-time flag or admission decision).
+fn validate_quarantine_declaration(input: &MemoryInput, admission_quarantines: bool) -> Result<()> {
+    if let Some(reason) = input.quarantine_reason.as_deref() {
+        validate_quarantine_reason(reason)?;
+        // `policy_match` is the admission's own reason (IA-7): a caller
+        // declaring it without an admission decision would forge the engine's
+        // attribution.
+        if reason == "policy_match" && !admission_quarantines {
+            return Err(Error::Validation {
+                field: "quarantine_reason".into(),
+                reason: "policy_match is reserved for admission decisions".into(),
+            });
+        }
+    }
+    if let Some(by) = input.quarantine_by.as_deref() {
+        if by.trim().is_empty() || by.len() > 128 || by.chars().any(|c| c.is_control()) {
+            return Err(Error::Validation {
+                field: "quarantine_by".into(),
+                reason: "must be a non-empty principal (<= 128 bytes, no control characters) when provided".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The effective `(reason, by)` pair of a quarantine entry (T1/T1b, IA-7): an
+/// admission decision is the engine's own and always wins; otherwise the
+/// caller-declared stamps apply, falling back to the historical defaults of
+/// each write path.
+fn effective_quarantine_stamps<'a>(
+    admission: Option<(&'a str, &'a str)>,
+    input: &'a MemoryInput,
+    default_by: &'a str,
+) -> (&'a str, &'a str) {
+    match admission {
+        Some((reason, by)) => (reason, by),
+        None => (
+            input
+                .quarantine_reason
+                .as_deref()
+                .unwrap_or("explicit_write"),
+            input.quarantine_by.as_deref().unwrap_or(default_by),
+        ),
+    }
 }
 
 /// MEMG-03: carry node-resident graph state that the record→node projection
@@ -357,6 +468,80 @@ impl Embedded {
         record.quarantine_reason = Some(reason.to_string());
         record.quarantined_by = Some(by.to_string());
         record.quarantine_review_due_ms = self.quarantine_review_due_ms(now);
+    }
+
+    /// FIND-1066: live `(total, overdue)` quarantine counts, optionally scoped
+    /// to one namespace. Candidates come from the scalar index (the same
+    /// selection `purge_expired` uses), so an absent index undercounts rather
+    /// than scanning the whole store — ponytail: an exact count with the
+    /// index disabled would need a full metadata scan here.
+    pub(crate) fn quarantine_counts(&self, namespace: Option<&str>) -> Result<(usize, usize)> {
+        let engine = self.engine_handle()?;
+        let now = now_ms() as i64;
+        let mut total = 0usize;
+        let mut overdue = 0usize;
+        for node_id in engine.scalar_lookup_int_le(FIELD_QUARANTINED_AT_MS, i64::MAX) {
+            let Some(bytes) =
+                engine.get_from_partition(BackendPartition::Default, &node_id.to_le_bytes())?
+            else {
+                continue;
+            };
+            let Ok(metadata) = crate::storage::ops::deserialize_node_payload::<
+                crate::storage::ops::NodeMetadata,
+            >(&bytes, "node metadata") else {
+                continue;
+            };
+            let fields = &metadata.relational;
+            if let Some(ns) = namespace {
+                let matches_ns =
+                    matches!(fields.get(FIELD_NAMESPACE), Some(FieldValue::String(s)) if s == ns);
+                if !matches_ns {
+                    continue;
+                }
+            }
+            if !matches!(fields.get(FIELD_QUARANTINED_AT_MS), Some(FieldValue::Int(at)) if *at >= 0)
+            {
+                continue;
+            }
+            total += 1;
+            if let Some(FieldValue::Int(due)) = fields.get(FIELD_QUARANTINE_REVIEW_DUE_MS) {
+                if *due > 0 && *due <= now {
+                    overdue += 1;
+                }
+            }
+        }
+        Ok((total, overdue))
+    }
+
+    /// FIND-1066: reject when `namespace`'s quarantine queue is at the
+    /// configured cap. `projected` is the caller-owned tally of quarantines
+    /// already admitted in this batch (0 for a single write).
+    fn check_quarantine_cap(
+        &self,
+        namespace: &str,
+        projected: &mut BTreeMap<String, usize>,
+    ) -> Result<()> {
+        let Some(cap) = self.config.max_quarantined_records else {
+            return Ok(());
+        };
+        let current = match projected.entry(namespace.to_string()) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                let (count, _) = self.quarantine_counts(Some(namespace))?;
+                *v.insert(count)
+            }
+            std::collections::btree_map::Entry::Occupied(o) => *o.get(),
+        };
+        if current >= cap {
+            return Err(Error::ResourceLimit(format!(
+                "namespace '{namespace}' quarantine queue is full ({current}/{cap}); \
+                 promote or reject quarantined records first, or raise \
+                 VANTADB_MAX_QUARANTINED_RECORDS"
+            )));
+        }
+        if let Some(slot) = projected.get_mut(namespace) {
+            *slot += 1;
+        }
+        Ok(())
     }
 
     /// F4 (SCH-05 review): metadata-only read of an existing record's
@@ -1024,19 +1209,26 @@ impl Embedded {
     }
 
     /// MEMG-04 / TEC-14b: batch variant — checks records and bytes limits before writing.
+    ///
+    /// Returns the node ids that are **fresh** (not stored yet) at check time,
+    /// deduplicated within the batch. `put_batch` ignores the value (the
+    /// pre-check is all the enforcement it needs); the raw bulk-import path
+    /// uses it to keep the text namespace counter (`doc_count`) in step with
+    /// what it writes (FIND-304).
     fn check_batch_namespace_quota(
         &self,
         engine: &crate::storage::StorageEngine,
         inputs: &[MemoryInput],
-    ) -> Result<()> {
+    ) -> Result<HashSet<u128>> {
         let has_legacy = self.config.max_records_per_namespace.is_some();
         let has_records = self.config.max_namespace_records.is_some();
         let has_bytes = self.config.max_namespace_bytes.is_some();
         if !has_legacy && !has_records && !has_bytes {
-            return Ok(());
+            return Ok(HashSet::new());
         }
 
         let mut seen: HashSet<u128> = HashSet::with_capacity(inputs.len());
+        let mut fresh_ids: HashSet<u128> = HashSet::with_capacity(inputs.len());
         let mut fresh_per_ns: HashMap<&str, usize> = HashMap::new();
         let mut byte_delta_per_ns: HashMap<&str, i64> = HashMap::new();
 
@@ -1048,6 +1240,7 @@ impl Embedded {
             let existing_node = engine.get(node_id)?;
             let existing_record = existing_node.as_ref().and_then(record_from_node);
             if existing_record.is_none() {
+                fresh_ids.insert(node_id);
                 *fresh_per_ns.entry(input.namespace.as_str()).or_default() += 1;
             }
             if has_bytes {
@@ -1118,24 +1311,236 @@ impl Embedded {
             }
         }
 
+        Ok(fresh_ids)
+    }
+
+    /// FIND-304: keep the text-index namespace counter (`doc_count`) in step
+    /// with records the raw bulk path writes, so the per-namespace quotas keep
+    /// counting them. The bulk path indexes no text by design, so only the
+    /// document counter moves (`total_doc_len` is untouched) and nothing is
+    /// written when no quota is configured (`fresh_per_namespace` is empty).
+    ///
+    /// ponytail: the bulk path is already outside the text-index contract (its
+    /// records get no postings/doc_stats, so `ensure_text_index` wants a
+    /// rebuild after any bulk import); this counter adds the quota's view
+    /// without touching `total_doc_len` or the index state. A later text-index
+    /// rebuild recomputes everything from real postings and heals the drift.
+    fn bump_text_namespace_doc_counts(
+        &self,
+        engine: &crate::storage::StorageEngine,
+        fresh_per_namespace: &HashMap<&str, u64>,
+    ) -> Result<()> {
+        let mut ops = Vec::new();
+        for (namespace, fresh) in fresh_per_namespace {
+            if *fresh == 0 {
+                continue;
+            }
+            let existing = Self::load_text_namespace_stats(engine, namespace)?.unwrap_or(
+                crate::text_index::TextNamespaceStats {
+                    doc_count: 0,
+                    total_doc_len: 0,
+                },
+            );
+            let next = crate::text_index::TextNamespaceStats {
+                doc_count: Self::checked_stats_value(
+                    existing.doc_count as i128 + i128::from(*fresh),
+                    "doc_count",
+                )?,
+                total_doc_len: existing.total_doc_len,
+            };
+            ops.push(crate::text_index::namespace_stats_put_op(
+                engine.tag_key(),
+                namespace,
+                &next,
+            )?);
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        engine.write_backend_batch(ops.clone())?;
+        Self::apply_text_stats_cache_updates(engine, &ops);
         Ok(())
     }
 
-    /// Shared logic for inserting/updating a single memory record with FastGate deduplication.
-    /// Used by both `put()` and `put_batch()`.
-    fn put_one(&self, mut input: MemoryInput) -> Result<MemoryRecord> {
+    /// Derive the writer-declared [`Provenance`] from the reserved metadata
+    /// keys (`vantadb.content_kind` / `vantadb.origin`). Absent or
+    /// unrecognized class = `unclassified` — a valid state, not a violation
+    /// (D3). `origin` is only read for the `instruction` class.
+    fn provenance_of(input: &MemoryInput) -> Provenance<'_> {
+        Self::provenance_of_metadata(&input.metadata)
+    }
+
+    /// Metadata-based form of [`Self::provenance_of`], shared with the
+    /// `MemoryRecord` entry points (merge / supersede / import).
+    fn provenance_of_metadata(metadata: &MemoryMetadata) -> Provenance<'_> {
+        let class = metadata.get(CONTENT_KIND_KEY).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        });
+        match class {
+            Some("instruction") => Provenance::Instruction {
+                origin: metadata.get(ORIGIN_KEY).and_then(|v| match v {
+                    Value::String(s) => Some(s.as_str()),
+                    _ => None,
+                }),
+            },
+            Some("content") => Provenance::Content,
+            _ => Provenance::Unclassified,
+        }
+    }
+
+    /// Build the [`WriteIntent`] for a `MemoryInput` write.
+    fn input_intent(op: WriteOp, input: &MemoryInput) -> WriteIntent<'_> {
+        WriteIntent {
+            op,
+            namespace: &input.namespace,
+            key: &input.key,
+            provenance: Self::provenance_of(input),
+            payload_len: input.payload.len(),
+        }
+    }
+
+    /// Build the [`WriteIntent`] for a `MemoryRecord` mutation (merge,
+    /// supersede, import).
+    fn record_intent(op: WriteOp, record: &MemoryRecord) -> WriteIntent<'_> {
+        WriteIntent {
+            op,
+            namespace: &record.namespace,
+            key: &record.key,
+            provenance: Self::provenance_of_metadata(&record.metadata),
+            payload_len: record.payload.len(),
+        }
+    }
+
+    /// Build the [`AdmissionPolicy`] from [`Config::memory_governance`].
+    /// `audit_available` is the live sink state: a sink that failed to open (or
+    /// failed an append) rejects required writes before any mutation (§6.5).
+    fn admission_policy(&self) -> AdmissionPolicy {
+        let g = &self.config.memory_governance;
+        AdmissionPolicy {
+            instruction_origins: g.instruction_origins.clone(),
+            max_payload_bytes: g.max_payload_bytes,
+            denied_namespaces: g.denied_namespaces.clone(),
+            audit_required: g.audit == crate::config::MemoryGovernanceAudit::Required,
+            audit_available: self.audit_available(),
+        }
+    }
+
+    /// Evaluate the admission policy for one write and mint the
+    /// [`AdmissionToken`] every governed commit requires.
+    ///
+    /// - `Admit` → token without stamps.
+    /// - `Quarantine` → token carrying the stamps the caller must apply to the
+    ///   persisted record (IA-7); the write proceeds.
+    /// - `Reject` → `Err(AdmissionRejected)` under `strict`; under `!strict`
+    ///   (the rollback valve) the rejection is logged and the write proceeds.
+    fn admit_write(&self, intent: WriteIntent<'_>) -> Result<AdmissionToken> {
+        let policy = self.admission_policy();
+        match admission::evaluate(&intent, &policy) {
+            Admission::Admit => Ok(AdmissionToken { quarantine: None }),
+            Admission::Quarantine { reason, by } => Ok(AdmissionToken {
+                quarantine: Some((reason, by)),
+            }),
+            Admission::Reject(AdmissionRejection {
+                code,
+                field,
+                detail,
+            }) => {
+                if self.config.memory_governance.strict {
+                    Err(Error::AdmissionRejected {
+                        code,
+                        field: field.map(str::to_string),
+                        detail,
+                    })
+                } else {
+                    // strict=false valve: log the policy rejection, let the
+                    // write proceed (the only strict/non-strict difference).
+                    self.audit(crate::audit::AuditEvent::new(
+                        write_op_name(intent.op),
+                        intent.namespace,
+                        intent.key,
+                        "rejected",
+                        Some(format!("{code}: {detail}")),
+                    ));
+                    Ok(AdmissionToken { quarantine: None })
+                }
+            }
+        }
+    }
+
+    /// Evaluate the admission policy for every record in a batch, returning
+    /// one [`AdmissionToken`] per record (parallel to `inputs`), or rejecting
+    /// the whole batch.
+    ///
+    /// §3.5: the decision is per-record but the result is **all-or-nothing** —
+    /// the first `Reject` cancels the batch before Stage A (same semantics as
+    /// the dimension validation). A `Quarantine` is a *write* decision (the
+    /// record is persisted in quarantine), so it only fills that record's slot
+    /// and the batch proceeds. Under `!strict` a `Reject` is logged and the
+    /// record is treated as admitted (the rollback valve).
+    fn admit_write_batch(&self, inputs: &[MemoryInput]) -> Result<Vec<AdmissionToken>> {
+        let mut tokens = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            match self.admit_write(Self::input_intent(WriteOp::PutBatch, input)) {
+                Ok(token) => tokens.push(token),
+                Err(err) => {
+                    // §3.5: one audit event per batch with the rejection code
+                    // and the offending key.
+                    if let Error::AdmissionRejected { code, .. } = &err {
+                        self.audit(crate::audit::AuditEvent::new(
+                            "put_batch",
+                            &input.namespace,
+                            &input.key,
+                            "rejected",
+                            Some(format!("rejected:{}:{}", code.as_str(), input.key)),
+                        ));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(tokens)
+    }
+
+    /// Shared logic for inserting/updating a single memory record with FastGate deduplication,
+    /// returning the `record_hash` of the WAL frame that committed the write
+    /// (`None` when the path short-circuited without a frame of its own) — the
+    /// evidence `put_certified` cites (FIND-307).
+    ///
+    /// Used by `put()` (via `put_with_frame`). `put_batch` does NOT
+    /// route through here — it stages the whole batch in `put_batch_inner` and
+    /// commits through `batch_insert_with_opts` (§1.2 of the proof-of-write
+    /// plan).
+    fn put_one_with_frame(
+        &self,
+        mut input: MemoryInput,
+    ) -> Result<(MemoryRecord, Option<[u8; crate::wal::CHAIN_HASH_SIZE]>)> {
         // The guard precedes ANY state mutation: `dedup_filter.check_and_mark`
         // below *marks* the bloom — previously a read_only `put` marked the
         // key and only then failed inside `insert_one_internal`, leaving the
         // bloom claiming content the store never accepted (and letting the
         // exact-match → `reinforce` fallback return `Ok` on a rejected write).
         self.check_read_only()?;
+        // IA-6: admission precedes every mutation, embedding and purge — the
+        // gate runs before `check_and_mark` (bloom), `embed_missing_vectors`,
+        // and `resolve_existing_for_write` (which can purge expired records
+        // inside `insert_one_internal`). `read_only` stays first so a
+        // read-only DB still reports the typed `Validation{read_only}` error.
+        let admission = self.admit_write(Self::input_intent(WriteOp::Put, &input))?;
         // EGO-07: before dedup, so the semantic stage sees the same vector the
         // record will be stored with. No-op unless `Config::embed_on_put`.
         self.embed_missing_vectors(std::slice::from_mut(&mut input))?;
-        let dedup_policy = input.dedup_policy.unwrap_or(self.config.dedup_policy);
+        let dedup_policy = if input.expected_version.is_some() {
+            // FIND-685: an optimistic-concurrency check is authoritative.
+            // FastGate dedup short-circuits (`reinforce`) return the existing
+            // record without a version bump — they would bypass the CAS and
+            // report success on a stale `expected_version`.
+            DedupPolicy::Off
+        } else {
+            input.dedup_policy.unwrap_or(self.config.dedup_policy)
+        };
         if dedup_policy == DedupPolicy::Off {
-            return self.insert_one_internal(input);
+            return self.insert_one_internal(input, &admission);
         }
         validate_input_vectors_finiteness(
             input.vector.as_deref(),
@@ -1204,15 +1609,15 @@ impl Embedded {
                         rec
                     }
                 };
-            return Ok(reinforced);
+            return Ok((reinforced, None));
         }
 
         // Not an exact duplicate.
         if dedup_policy == DedupPolicy::Exact {
-            let rec = self.insert_one_internal(input)?;
+            let (rec, frame) = self.insert_one_internal(input, &admission)?;
             self.dedup_filter
                 .register_exact(&rec.namespace, norm_hash, &rec.key);
-            return Ok(rec);
+            return Ok((rec, frame));
         }
 
         // DedupPolicy::Semantic
@@ -1258,7 +1663,7 @@ impl Embedded {
                                     rec
                                 }
                             };
-                            return Ok(reinforced);
+                            return Ok((reinforced, None));
                         }
                         FastGateDecision::Supersede => {
                             if input.merge_policy
@@ -1274,7 +1679,7 @@ impl Embedded {
             }
         }
 
-        let rec = self.insert_one_internal(input)?;
+        let (rec, frame) = self.insert_one_internal(input, &admission)?;
         self.dedup_filter
             .register_exact(&rec.namespace, norm_hash, &rec.key);
 
@@ -1282,15 +1687,20 @@ impl Embedded {
             let _ = self.supersede(&rec.namespace, &old_key, &rec.key);
         }
 
-        Ok(rec)
+        Ok((rec, frame))
     }
 
     /// Internal primitive for persisting one memory record without FastGate pre-filter.
-    fn insert_one_internal(&self, input: MemoryInput) -> Result<MemoryRecord> {
+    fn insert_one_internal(
+        &self,
+        input: MemoryInput,
+        admission: &AdmissionToken,
+    ) -> Result<(MemoryRecord, Option<[u8; crate::wal::CHAIN_HASH_SIZE]>)> {
         self.check_read_only()?;
         validate_namespace(&input.namespace)?;
         validate_key(&input.key)?;
         validate_metadata(&input.metadata)?;
+        validate_quarantine_declaration(&input, admission.quarantine.is_some())?;
         validate_input_vectors_finiteness(
             input.vector.as_deref(),
             input.sparse_vector.as_ref(),
@@ -1310,6 +1720,22 @@ impl Embedded {
         let _write_guard = self.purge_lock.write();
         let existing =
             self.resolve_existing_for_write_locked(&engine, &input.namespace, &input.key)?;
+        // FIND-685: optimistic concurrency (CAS) on the stored version, under
+        // the same `purge_lock` write guard that serialized the read above.
+        // `Some(0)` means "must not exist yet"; a missing record is version 0
+        // (stored records start at 1). Any mismatch fails before a single
+        // mutation, leaving the record untouched.
+        if let Some(expected) = input.expected_version {
+            let actual = existing.as_ref().map(|r| r.version).unwrap_or(0);
+            if actual != expected {
+                return Err(Error::ExecutionConflict {
+                    resource: format!("{}/{}", input.namespace, input.key),
+                    detail: format!(
+                        "expected version {expected}, but the record is at version {actual}"
+                    ),
+                });
+            }
+        }
         // FIND-411: a vector whose length differs from the index dimension is
         // rejected BEFORE anything is written — the index would otherwise
         // score it as a perfect match (distance 0.0) and the write would
@@ -1356,11 +1782,24 @@ impl Embedded {
         // T1 (ADR-046 §D5, MGR-13 §3.2): an explicit `quarantine: true` write
         // enters the quarantine state; sticky — an existing quarantine always
         // wins (I2), only T2/T4 exit.
-        let quarantine_entered = quarantine.at_ms.is_none() && input.quarantine;
+        let admission_quarantine = admission.quarantine;
+        let quarantine_entered =
+            quarantine.at_ms.is_none() && (input.quarantine || admission_quarantine.is_some());
         if quarantine_entered {
+            // FIND-1066: a NEW entry must fit the namespace cap. The explicit
+            // flag reaches here without an admission token, so entry — not
+            // admission — is the choke point.
+            self.check_quarantine_cap(&input.namespace, &mut BTreeMap::new())?;
             quarantine.at_ms = Some(timestamp);
-            quarantine.reason = Some("explicit_write".into());
-            quarantine.by = Some("system:put".into());
+            // IA-7: an admission `Quarantine` stamps `policy_match` /
+            // `system:admission`; the explicit client flag keeps
+            // `explicit_write` / `system:put` unless the caller declared its
+            // own stamps (T1b). Same four fields as `enter_quarantine`
+            // (reuses `quarantine_review_due_ms`).
+            let (reason, by) =
+                effective_quarantine_stamps(admission_quarantine, &input, "system:put");
+            quarantine.reason = Some(reason.to_string());
+            quarantine.by = Some(by.to_string());
             quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
         }
 
@@ -1388,6 +1827,7 @@ impl Embedded {
             quarantine_reason: quarantine.reason,
             quarantined_by: quarantine.by,
             quarantine_review_due_ms: quarantine.review_due_ms,
+            property_sources: BTreeMap::new(),
         };
         let (mut node, record) = memory_record_to_node_owned(record);
 
@@ -1408,8 +1848,21 @@ impl Embedded {
             record.superseded_by.as_deref(),
         );
 
-        // Persist the node first (WAL + KV + HNSW)
-        engine.insert(&node)?;
+        // Proof-of-write: pre-commit admission journal — the "accepted" event
+        // is written before the durable commit, and a required-but-unavailable
+        // sink rejects the write here (before any WAL frame).
+        self.audit_commit(crate::audit::AuditEvent::new(
+            "put",
+            &record.namespace,
+            &record.key,
+            "accepted",
+            None,
+        ))?;
+
+        // Persist the node first (WAL + KV + HNSW), through the governed
+        // commit point that requires the admission token (§3.4). The frame hash
+        // travels up to `put_certified`'s receipt (FIND-307).
+        let frame = commit_record(&engine, &node, admission)?;
 
         // MEMG-03: counterpart-side cleanup (best-effort) + ensure the declared
         // derived_from lineage edges (idempotent, re-put safe).
@@ -1467,11 +1920,11 @@ impl Embedded {
                 &record.namespace,
                 &record.key,
                 "ok",
-                Some("explicit_write".to_string()),
+                record.quarantine_reason.clone(),
             ));
         }
 
-        Ok(record)
+        Ok((record, frame))
     }
 
     /// Insert or update a persistent memory record.
@@ -1503,8 +1956,18 @@ impl Embedded {
     /// ```
     #[tracing::instrument(skip(self, input), err)]
     pub fn put(&self, input: MemoryInput) -> Result<MemoryRecord> {
+        self.put_with_frame(input).map(|(record, _)| record)
+    }
+
+    /// [`Embedded::put`] carrying the `record_hash` of the WAL frame that
+    /// committed the write (`None` when the path short-circuited without a
+    /// frame of its own) — the evidence `put_certified` cites (FIND-307).
+    fn put_with_frame(
+        &self,
+        input: MemoryInput,
+    ) -> Result<(MemoryRecord, Option<[u8; crate::wal::CHAIN_HASH_SIZE]>)> {
         let (namespace, key) = (input.namespace.clone(), input.key.clone());
-        let res = self.put_one(input);
+        let res = self.put_one_with_frame(input);
         // MEMG-04: a quota rejection is audited with its reason (the generic
         // err outcome would otherwise be silent about *why*).
         let reason = match &res {
@@ -1522,11 +1985,27 @@ impl Embedded {
         res
     }
 
+    /// Reject a certified write input carrying a non-finite float **before**
+    /// the write commits: the content binding serializes floats through JSON,
+    /// where `NaN`/`±Inf` collapse to `null` (ambiguous).
+    fn reject_non_finite_certified(input: &MemoryInput) -> Result<()> {
+        if let Some(path) = crate::attestation::first_non_finite_input(input) {
+            return Err(Error::Validation {
+                field: "input".into(),
+                reason: format!(
+                    "non-finite float at {path}: certified writes require finite floats (the content binding would be ambiguous)"
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Insert or update a record and emit a **write receipt** (VER-10).
     ///
     /// The write itself is [`Embedded::put`] (same semantics, quota and audit
     /// trail); the receipt is built from the persisted record and carries a
-    /// content binding plus a reference to the VER-01 chained WAL
+    /// content binding, the `record_hash` of the WAL frame that committed the
+    /// write (on the `wal` surface) plus a reference to the VER-01 chained WAL
     /// (`vanta-cli verify` is the chain authority). Attestation is **opt-in**:
     /// plain `put` pays nothing.
     ///
@@ -1546,16 +2025,9 @@ impl Embedded {
     ) -> Result<(MemoryRecord, crate::attestation::WriteReceipt)> {
         // Reject before the write commits: a rejected certified write must
         // not have persisted anything (see the finiteness note above).
-        if let Some(path) = crate::attestation::first_non_finite_input(&input) {
-            return Err(Error::Validation {
-                field: "input".into(),
-                reason: format!(
-                    "non-finite float at {path}: certified writes require finite floats (the content binding would be ambiguous)"
-                ),
-            });
-        }
-        let record = self.put(input)?;
-        let receipt = crate::attestation::build_write_receipt(&record)?;
+        Self::reject_non_finite_certified(&input)?;
+        let (record, wal_frame_record_hash) = self.put_with_frame(input)?;
+        let receipt = crate::attestation::build_write_receipt(&record, wal_frame_record_hash)?;
         Ok((record, receipt))
     }
 
@@ -1626,19 +2098,91 @@ impl Embedded {
             .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
         let res = self.put_batch_inner(inputs);
         // MEMG-04: same quota-reason surfacing as `put`.
-        let reason = match &res {
+        self.audit_batch_outcome(&namespace, &key, &res);
+        res
+    }
+
+    /// Shared MEMG-04 audit trail for a batch write outcome. A quota
+    /// rejection is audited with its reason (the generic err outcome would
+    /// otherwise be silent about *why*). Emitted by `put_batch` and
+    /// [`Embedded::put_batch_certified`].
+    fn audit_batch_outcome<T>(&self, namespace: &str, key: &str, res: &Result<T>) {
+        let reason = match res {
             Err(Error::ResourceLimit(msg)) => Some(format!("quota_rejected: {msg}")),
             Err(Error::QuotaExceeded(msg)) => Some(format!("quota_rejected: {msg}")),
             _ => None,
         };
         self.audit(crate::audit::AuditEvent::new(
             "put_batch",
-            &namespace,
-            &key,
+            namespace,
+            key,
             if res.is_ok() { "ok" } else { "err" },
             reason,
         ));
-        res
+    }
+
+    /// Validate a certified batch before it commits: finite floats in every
+    /// input and no in-batch duplicate key (the later upsert supersedes the
+    /// earlier record, so the earlier receipt could never verify).
+    fn validate_certified_batch(inputs: &[MemoryInput]) -> Result<()> {
+        let mut seen: HashSet<u128> = HashSet::with_capacity(inputs.len());
+        for input in inputs {
+            Self::reject_non_finite_certified(input)?;
+            if !seen.insert(memory_node_id(&input.namespace, &input.key)) {
+                return Err(Error::Validation {
+                    field: "inputs".into(),
+                    reason: format!(
+                        "duplicate key '{}' in namespace '{}': a certified batch emits one receipt per stored record and an in-batch duplicate supersedes the earlier one (split the batch or use put_batch)",
+                        input.key, input.namespace
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Insert or update multiple records and emit a **write receipt** per
+    /// record (VER-10) — the batch counterpart of [`Embedded::put_certified`].
+    ///
+    /// The write is [`Embedded::put_batch`] (same staged Stage A/B/C commit,
+    /// atomicity and audit trail); each receipt is built from the persisted
+    /// record with the same builder/verifier as the single write, and is
+    /// verified with [`Embedded::verify_write_receipt`] (serialize it to JSON
+    /// first).
+    ///
+    /// # The `wal` surface is `no-frame` (honest, by construction)
+    ///
+    /// The whole batch commits as ONE shared WAL transaction frame
+    /// (`batch_insert_with_opts`: `Begin` → `Insert` records → `Prepare` →
+    /// apply → `Commit`) and the engine returns no `record_hash` for it:
+    /// there is no per-record frame hash to cite. Each receipt reports the
+    /// `wal` surface as `no-frame` with evidence saying so — the receipt never
+    /// guesses a batch hash. Citing the commit frame's hash requires the
+    /// engine signature to return it (tracked separately, FIND-307-adjacent).
+    ///
+    /// Certified writes require **finite floats**: every input is checked
+    /// before the batch commits (nothing is persisted on rejection).
+    /// In-batch duplicate keys are rejected: the later upsert supersedes the
+    /// earlier record, so the earlier receipt would not verify.
+    #[tracing::instrument(skip(self, inputs), err)]
+    pub fn put_batch_certified(
+        &self,
+        inputs: Vec<MemoryInput>,
+    ) -> Result<Vec<(MemoryRecord, crate::attestation::WriteReceipt)>> {
+        Self::validate_certified_batch(&inputs)?;
+        let (namespace, key) = inputs
+            .first()
+            .map(|i| (i.namespace.clone(), i.key.clone()))
+            .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
+        let write = self.put_batch_inner(inputs);
+        self.audit_batch_outcome(&namespace, &key, &write);
+        write?
+            .into_iter()
+            .map(|record| {
+                let receipt = crate::attestation::build_write_receipt(&record, None)?;
+                Ok((record, receipt))
+            })
+            .collect()
     }
 
     fn put_batch_inner(&self, mut inputs: Vec<MemoryInput>) -> Result<Vec<MemoryRecord>> {
@@ -1651,10 +2195,18 @@ impl Embedded {
         // the typed `Validation{read_only}` error.
         self.check_read_only()?;
 
-        for input in &inputs {
+        // IA-6 / §3.5: admission precedes every mutation, embedding and purge.
+        // The decision is per-record but all-or-nothing — the first `Reject`
+        // cancels the whole batch before Stage A (same semantics as the
+        // dimension validation below). A `Quarantine` is a write decision; its
+        // stamps are applied to the record in Stage A.
+        let admission_tokens = self.admit_write_batch(&inputs)?;
+
+        for (input, admission_token) in inputs.iter().zip(&admission_tokens) {
             validate_namespace(&input.namespace)?;
             validate_key(&input.key)?;
             validate_metadata(&input.metadata)?;
+            validate_quarantine_declaration(input, admission_token.quarantine.is_some())?;
             validate_input_vectors_finiteness(
                 input.vector.as_deref(),
                 input.sparse_vector.as_ref(),
@@ -1718,9 +2270,14 @@ impl Embedded {
         // cleanup after the batch insert), parallel to `records`.
         let mut stale_lineage: Vec<Vec<(u128, &'static str)>> = Vec::with_capacity(inputs.len());
         // SCH-05 review F3: T1 entries of this batch, audited post-commit.
-        let mut entered_quarantine: Vec<(String, String)> = Vec::new();
+        // Owned strings: the reason may borrow from the caller-declared
+        // stamps of each input (T1b), which do not outlive the batch loop.
+        let mut entered_quarantine: Vec<(String, String, String)> = Vec::new();
+        // FIND-1066: projected quarantine counts for the whole batch, so a
+        // batch cannot overshoot the cap between staging and commit.
+        let mut quarantine_budget: BTreeMap<String, usize> = BTreeMap::new();
 
-        for input in &inputs {
+        for (idx, input) in inputs.iter().enumerate() {
             let node_id = memory_node_id(&input.namespace, &input.key);
             // Existing record: in-batch duplicate wins (already bumped), else
             // consult the engine like put_one (pre-existing records from
@@ -1746,17 +2303,50 @@ impl Embedded {
                     }
                 };
             let created_at_ms = prev_created_at_ms.unwrap_or(timestamp);
+            // FIND-685: batch CAS against the version the record will have
+            // immediately before this write (in-batch duplicate wins via
+            // `seen`, else the stored record). Evaluated in Stage A, so a
+            // conflict aborts the whole batch before Stage B commits anything.
+            if let Some(expected) = input.expected_version {
+                let actual = prev_version.unwrap_or(0);
+                if actual != expected {
+                    return Err(Error::ExecutionConflict {
+                        resource: format!("{}/{}", input.namespace, input.key),
+                        detail: format!(
+                            "expected version {expected}, but the record is at version {actual}"
+                        ),
+                    });
+                }
+            }
             let version = prev_version.map(|v| v.saturating_add(1)).unwrap_or(1);
 
-            // T1 (ADR-046 §D5): same write-time flag semantics as put_one
-            // (sticky wins; entry only when not already quarantined).
-            let quarantine_entered = quarantine.at_ms.is_none() && input.quarantine;
+            // T1 (ADR-046 §D5) + T4 (IA-7): the explicit write-time flag and an
+            // admission `Quarantine` decision both enter the quarantine state;
+            // sticky — an existing quarantine always wins (entry only when not
+            // already quarantined).
+            let admission_q = admission_tokens[idx].quarantine;
+            let quarantine_entered =
+                quarantine.at_ms.is_none() && (input.quarantine || admission_q.is_some());
             if quarantine_entered {
+                // FIND-1066: entry is the choke point (the explicit flag
+                // reaches here without an admission token); the budget
+                // tally makes the whole batch fail before any commit.
+                self.check_quarantine_cap(&input.namespace, &mut quarantine_budget)?;
                 quarantine.at_ms = Some(timestamp);
-                quarantine.reason = Some("explicit_write".into());
-                quarantine.by = Some("system:put_batch".into());
+                // IA-7: admission stamps `policy_match` / `system:admission`;
+                // the explicit client flag keeps `explicit_write` /
+                // `system:put_batch` unless the caller declared its own
+                // stamps (T1b).
+                let (reason, by) =
+                    effective_quarantine_stamps(admission_q, input, "system:put_batch");
+                quarantine.reason = Some(reason.to_string());
+                quarantine.by = Some(by.to_string());
                 quarantine.review_due_ms = self.quarantine_review_due_ms(timestamp);
-                entered_quarantine.push((input.namespace.clone(), input.key.clone()));
+                entered_quarantine.push((
+                    input.namespace.clone(),
+                    input.key.clone(),
+                    reason.to_string(),
+                ));
             }
 
             let (confidence_class, confidence, derived_from) =
@@ -1790,6 +2380,7 @@ impl Embedded {
                 quarantine_reason: quarantine.reason,
                 quarantined_by: quarantine.by,
                 quarantine_review_due_ms: quarantine.review_due_ms,
+                property_sources: BTreeMap::new(),
             };
             let (mut node, record) = memory_record_to_node_owned(record);
             // MEMG-03: a rewrite must not wipe node-resident graph state
@@ -1811,6 +2402,31 @@ impl Embedded {
             previous.push(prev);
             records.push(record);
         }
+
+        // §3.5: one admission audit event per batch — the pre-commit journal.
+        // A `Reject` never reaches here (it cancelled the batch in
+        // `admit_write_batch`); what remains is either all admitted or some
+        // quarantined.
+        let quarantined_count = admission_tokens
+            .iter()
+            .filter(|t| t.quarantine.is_some())
+            .count();
+        let admission_reason = if quarantined_count == 0 {
+            format!("admitted:{}", inputs.len())
+        } else {
+            format!("quarantined:{quarantined_count}")
+        };
+        let (batch_ns, batch_key) = inputs
+            .first()
+            .map(|i| (i.namespace.clone(), i.key.clone()))
+            .unwrap_or_else(|| ("N/A".to_string(), "N/A".to_string()));
+        self.audit_commit(crate::audit::AuditEvent::new(
+            "put_batch",
+            &batch_ns,
+            &batch_key,
+            "accepted",
+            Some(admission_reason),
+        ))?;
 
         // ── Stage B: single atomic node commit (FIND-640) ──
         // One `batch_insert_with_opts` call for the WHOLE batch: the engine
@@ -1844,7 +2460,11 @@ impl Embedded {
             ..Default::default()
         };
         let rebuild_needed = opts.needs_rebuild(nodes.len());
-        engine.batch_insert_with_opts(&nodes, opts)?;
+        // The batch commit requires the token minted by `admit_write_batch`
+        // (§3.4). An empty batch has no records and nothing to commit.
+        if let Some(batch_token) = admission_tokens.first() {
+            commit_batch(&engine, &nodes, opts, batch_token)?;
+        }
 
         // ── Stage C: post-commit derived state ──
 
@@ -1878,14 +2498,16 @@ impl Embedded {
         self.replace_derived_indexes_batch(&engine, &previous, &records)?;
 
         // SCH-05 review F3: audit each T1 entry post-commit (mirrors
-        // put_one; the write-time quarantine flag is a domain event).
-        for (ns, key) in &entered_quarantine {
+        // put_one; the write-time quarantine flag is a domain event). T4: the
+        // reason now reflects the source — `explicit_write` (client flag) or
+        // `policy_match` (admission).
+        for (ns, key, reason) in &entered_quarantine {
             self.audit(crate::audit::AuditEvent::new(
                 "quarantine_enter",
                 ns,
                 key,
                 "ok",
-                Some("explicit_write".to_string()),
+                Some(reason.clone()),
             ));
         }
 
@@ -2310,6 +2932,45 @@ impl Embedded {
         crate::attestation::verify_certificate(&engine, &certificate)
     }
 
+    /// Verify this database's on-disk WAL hash-chain (VER-01, tamper-evident).
+    ///
+    /// Read-only and offline: walks every on-disk shard of `<data>/vanta.wal`
+    /// without opening or mutating anything, reusing the exact verification the
+    /// CLI runs (`vanta-cli verify`), so both surfaces give the same verdict
+    /// for the same on-disk state. Detects altered records (even with a
+    /// recomputed CRC), removed/inserted/reordered records (chain link break)
+    /// and frame damage, reporting the first offending byte offset + 1-based
+    /// record index per shard.
+    ///
+    /// A live database can show an `incomplete_tail`: the writer may be
+    /// mid-append when the file length is sampled, and a crash tail is not
+    /// tamper (recovery/quarantine owns it). Legacy (pre-chain v1/v2) files are
+    /// reported as `legacy`, never as tampering. The documented limits
+    /// (clean-boundary truncation, consistent whole-file rewrite, whole-segment
+    /// deletion) travel in the report itself, never silently.
+    #[tracing::instrument(skip(self), err)]
+    pub fn verify_wal_chain(&self) -> Result<crate::wal::WalChainReport> {
+        let engine = self.engine_handle()?;
+        let data_dir = engine.data_dir();
+        if data_dir.as_os_str().is_empty() {
+            // Pure in-memory engine: no on-disk WAL exists, and joining the
+            // empty dir would resolve `vanta.wal` against the process cwd.
+            return Ok(crate::wal::WalChainReport::from_shards(
+                std::path::Path::new(""),
+                Vec::new(),
+                None,
+            ));
+        }
+        let wal_base = data_dir.join("vanta.wal");
+        let num_shards = crate::wal_sharded::resolve_shard_count(&wal_base);
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&wal_base, num_shards)?;
+        Ok(crate::wal::WalChainReport::from_shards(
+            &wal_base,
+            reports,
+            incoherence,
+        ))
+    }
+
     /// Verify a stored write receipt (VER-10): schema + integrity hash, then
     /// the live evidence — the record is re-read and its content binding
     /// recomputed.
@@ -2374,7 +3035,7 @@ impl Embedded {
                 vec![key]
             }
             ForgetTarget::Filter(filters) => {
-                validate_metadata(&filters)?;
+                validate_filter_metadata(&filters)?;
                 if filters.is_empty() {
                     return Err(Error::Validation {
                         field: "filters".into(),
@@ -2488,11 +3149,26 @@ impl Embedded {
     /// validated them — a hostile `records` payload must not persist
     /// out-of-range scores, inconsistent classes or inverted windows
     /// (ADR-046 §D4/§D7).
-    pub(crate) fn put_record_exact(&self, mut record: MemoryRecord) -> Result<MemoryRecord> {
+    pub(crate) fn put_record_exact(&self, record: MemoryRecord) -> Result<MemoryRecord> {
+        // Proof-of-write (§2.2): the raw transport is the import choke point,
+        // so it admits before persisting anything.
+        let admission = self.admit_write(Self::record_intent(WriteOp::Import, &record))?;
+        self.put_record_exact_admitted(record, &admission)
+    }
+
+    /// Admitted body of [`Self::put_record_exact`]: the caller holds the
+    /// [`AdmissionToken`] for this record (import mints its own; merge passes
+    /// the one from its own gate so the policy is evaluated exactly once).
+    fn put_record_exact_admitted(
+        &self,
+        mut record: MemoryRecord,
+        admission: &AdmissionToken,
+    ) -> Result<MemoryRecord> {
         self.check_read_only()?;
         validate_namespace(&record.namespace)?;
         validate_key(&record.key)?;
         validate_metadata(&record.metadata)?;
+        validate_property_sources(&record.property_sources)?;
         validate_input_vectors_finiteness(
             record.vector.as_deref(),
             record.sparse_vector.as_ref(),
@@ -2565,6 +3241,17 @@ impl Embedded {
                 }
             }
         }
+        // IA-7: an admission `Quarantine` stamps the incoming record unless it
+        // already carries quarantine state (sticky, I2).
+        if record.quarantined_at_ms.is_none() {
+            if let Some((reason, by)) = admission.quarantine {
+                let now = now_ms();
+                record.quarantined_at_ms = Some(now);
+                record.quarantine_reason = Some(reason.to_string());
+                record.quarantined_by = Some(by.to_string());
+                record.quarantine_review_due_ms = self.quarantine_review_due_ms(now);
+            }
+        }
 
         let (mut node, record) = memory_record_to_node_owned(record);
         // MEMG-03: only an existing node can hold graph state (see `put_one`).
@@ -2580,7 +3267,7 @@ impl Embedded {
             &record.derived_from,
             record.superseded_by.as_deref(),
         );
-        engine.insert(&node)?;
+        commit_record(&engine, &node, admission)?;
         // The raw transport does not validate parent existence (unlike
         // `materialize_confidence`), so lineage edges are best-effort here — a
         // dangling parent must not fail the import.
@@ -2682,6 +3369,7 @@ impl Embedded {
         validate_namespace(&record.namespace)?;
         validate_key(&record.key)?;
         validate_metadata(&record.metadata)?;
+        validate_property_sources(&record.property_sources)?;
         validate_input_vectors_finiteness(
             record.vector.as_deref(),
             record.sparse_vector.as_ref(),
@@ -2708,6 +3396,11 @@ impl Embedded {
             }
         }
 
+        // Proof-of-write (§2.2): a merge creates/updates content, so it is
+        // admitted before anything can mutate — the resolve below can purge
+        // expired records (IA-6).
+        let admission = self.admit_write(Self::record_intent(WriteOp::Merge, &record))?;
+
         let engine = self.engine_handle()?;
         // REVIEW-13 pattern: the engine's `insert_lock` only serializes the
         // individual insert, not the SDK-level resolve + decide. Holding the
@@ -2724,6 +3417,11 @@ impl Embedded {
             .resolve_existing_for_write(&engine, &record.namespace, &record.key)?
             .0;
 
+        // Strict no-write contract (`src/sdk/merge.rs`): `AlreadyCurrent` and
+        // `StaleRejected` MUST NOT mutate the stored record — including its
+        // `property_sources` — preventing provenance spoofing by stale writers
+        // and avoiding spurious WAL/quota/HNSW writes. Multi-source union runs
+        // strictly in `MergeDecision::Store`.
         match resolve_merge(existing.as_ref(), &record)? {
             MergeDecision::Unchanged => Ok(MergeResult {
                 outcome: MergeOutcome::AlreadyCurrent,
@@ -2747,11 +3445,17 @@ impl Embedded {
                     // version counter advances past the record it replaces.
                     record.created_at_ms = prev.created_at_ms;
                     record.version = prev.version.saturating_add(1).max(record.version);
+                    // MEMG-22: union field-level provenance strictly on `Store`
+                    // so the winning writer prevails on conflicting keys while
+                    // inheriting non-conflicting lineage from `prev`.
+                    let mut merged_sources = prev.property_sources.clone();
+                    merged_sources.extend(record.property_sources);
+                    record.property_sources = merged_sources;
                 }
                 // Deterministic identity is derived, not trusted from the
                 // transport (unlike the raw import path, which validates it).
                 record.node_id = memory_node_id(&record.namespace, &record.key);
-                let stored = self.put_record_exact(record)?;
+                let stored = self.put_record_exact_admitted(record, &admission)?;
                 Ok(MergeResult {
                     outcome: if inserted {
                         MergeOutcome::Inserted
@@ -2828,6 +3532,9 @@ impl Embedded {
                 ),
             });
         }
+        // Proof-of-write (§2.2): supersede marks the lifecycle of existing
+        // content; admit before mutating anything.
+        let admission = self.admit_write(Self::record_intent(WriteOp::Supersede, &record))?;
         record.superseded_by = Some(new_key.to_string());
         record.superseded_at_ms = Some(now);
         // ADR-046 §D3-3: 0.8.0 keeps the validity window aligned with the
@@ -2844,6 +3551,15 @@ impl Embedded {
         // self-consistent (old marked, new present). Full 2PC deferred to
         // ACID Phase 0, same as insert.
         let engine = self.engine_handle()?;
+        // IA-7: apply an admission quarantine (sticky: an existing one wins).
+        if record.quarantined_at_ms.is_none() {
+            if let Some((reason, by)) = admission.quarantine {
+                record.quarantined_at_ms = Some(now);
+                record.quarantine_reason = Some(reason.to_string());
+                record.quarantined_by = Some(by.to_string());
+                record.quarantine_review_due_ms = self.quarantine_review_due_ms(now);
+            }
+        }
         let (mut node, record) = memory_record_to_node_owned(record);
         carry_graph_state(&engine, &mut node)?;
         // MEMG-03: drop stale lineage edges (legacy or previous state); the
@@ -2855,7 +3571,7 @@ impl Embedded {
             &record.derived_from,
             record.superseded_by.as_deref(),
         );
-        engine.insert(&node)?;
+        commit_record(&engine, &node, &admission)?;
         for (target, label) in stale_lineage {
             let _ = self.remove_edge(node.id, target, label);
         }
@@ -3051,6 +3767,13 @@ impl Embedded {
         };
         if record.quarantined_at_ms.is_some() {
             return Ok(record); // sticky: already quarantined (I2)
+        }
+        // FIND-1066: explicit policy for a full queue — reject the new entry
+        // (never silently drop content under review). Sticky re-apply above
+        // does not grow the queue and is never capped.
+        {
+            let mut budget = BTreeMap::new();
+            self.check_quarantine_cap(namespace, &mut budget)?;
         }
         let now = now_ms();
         self.enter_quarantine(&mut record, reason, "system:quarantine_apply", now);
@@ -3679,7 +4402,17 @@ impl Embedded {
             }
         }
 
+        // FIND-304: the raw path must honor the per-namespace quotas too.
+        // Pre-checked over the WHOLE payload before any chunk is written (same
+        // all-or-nothing discipline as the dimension validation above): a
+        // violation in chunk N must not leave chunks 1..N-1 imported. The
+        // returned fresh ids feed the text namespace counter below (empty when
+        // no quota is configured).
+        let mut fresh_ids = self.check_batch_namespace_quota(&engine, &records)?;
+
         for chunk in records.chunks(commit_interval) {
+            // FIND-304: fresh records written by this chunk, per namespace.
+            let mut fresh_per_namespace: HashMap<&str, u64> = HashMap::new();
             for input in chunk {
                 let node_id = memory_node_id(&input.namespace, &input.key);
                 let mut node = UnifiedNode::new(node_id);
@@ -3802,10 +4535,19 @@ impl Embedded {
                 let stale_lineage =
                     reconcile_lineage_edges(&engine, &mut node, &input.namespace, &[], None);
                 engine.insert(&node)?;
+                // FIND-304: a fresh key moves the namespace document counter
+                // (consumed once: an in-file duplicate is an overwrite, not a
+                // second document).
+                if fresh_ids.remove(&node_id) {
+                    *fresh_per_namespace
+                        .entry(input.namespace.as_str())
+                        .or_default() += 1;
+                }
                 for (target, label) in stale_lineage {
                     let _ = self.remove_edge(node.id, target, label);
                 }
             }
+            self.bump_text_namespace_doc_counts(&engine, &fresh_per_namespace)?;
             batches += 1;
         }
 
@@ -3836,12 +4578,37 @@ impl Embedded {
         let mut file = std::fs::File::open(&resolved)?;
         self.bulk_import_stream(&mut file)
     }
+
+    /// Number of WAL records (frames) in the live WAL segments.
+    ///
+    /// Summed across shards, this is the exact unit the WAL replays and
+    /// `checkpoint_seq` numbers: a benchmark can read it before and after an
+    /// operation and attribute the delta to WAL work (unlike the vector-index
+    /// node count, which only moves for indexed inserts).
+    ///
+    /// Declared limits: it counts the **live** segments only. A shard that
+    /// auto-rotates at 256 MiB archives its segment and restarts its counter
+    /// (`WalWriter::try_auto_rotate`), so the total can DROP across a rotation
+    /// and a delta spanning one is not a frame count; at open it also includes
+    /// the records recovered from the live segments, not just frames this
+    /// process wrote. Use it for same-process deltas, not as a lifetime total.
+    ///
+    /// Returns `0` when the WAL is disabled (in-memory backend) or the engine
+    /// is already closed, so the accessor can be read unconditionally. It is
+    /// read-only: it never mutates the WAL, it only reads each shard's record
+    /// counter under that shard's lock.
+    pub fn wal_records_written(&self) -> u64 {
+        self.engine_handle()
+            .map(|engine| engine.wal_coordinator().total_records_written())
+            .unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::admission::RejectionCode;
+    use crate::config::{Config, MemoryGovernanceCfg};
     use crate::error::Error;
 
     /// FIND-1018: a `forget(.., Hard)` deletes the record's node, and the node's
@@ -4898,6 +5665,91 @@ mod tests {
         assert_eq!(stored.payload, "rewritten payload");
     }
 
+    /// T1b (ADR-046 §D5): the caller-declared reason/applier are stamped on a
+    /// write-time quarantine entry instead of the historical defaults.
+    #[test]
+    fn put_declared_quarantine_stamps_are_persisted() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let ns = "declared_quarantine";
+        let record = db
+            .put(MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("derived_promotion".into()),
+                quarantine_by: Some("system:dream_promote".into()),
+                ..MemoryInput::new(ns, "k", "payload")
+            })
+            .expect("put");
+        assert!(record.quarantined_at_ms.is_some());
+        assert_eq!(
+            record.quarantine_reason.as_deref(),
+            Some("derived_promotion")
+        );
+        assert_eq!(
+            record.quarantined_by.as_deref(),
+            Some("system:dream_promote")
+        );
+        assert!(record.quarantine_review_due_ms.is_some());
+    }
+
+    /// T1b (ADR-046 §D5): the batch path stamps the caller-declared
+    /// reason/applier too (its own `system:put_batch` fallback).
+    #[test]
+    fn put_batch_declared_quarantine_stamps_are_persisted() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let records = db
+            .put_batch(vec![MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("derived_promotion".into()),
+                quarantine_by: Some("system:dream_promote".into()),
+                ..MemoryInput::new("declared_batch", "k", "payload")
+            }])
+            .expect("batch");
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].quarantine_reason.as_deref(),
+            Some("derived_promotion")
+        );
+        assert_eq!(
+            records[0].quarantined_by.as_deref(),
+            Some("system:dream_promote")
+        );
+        assert!(records[0].quarantined_at_ms.is_some());
+    }
+
+    /// T1b: `policy_match` is the admission's own attribution; a caller can
+    /// not declare it without an admission decision.
+    #[test]
+    fn put_rejects_reserved_policy_match_without_admission() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let err = db
+            .put(MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("policy_match".into()),
+                ..MemoryInput::new("ns", "k", "payload")
+            })
+            .expect_err("policy_match is reserved for admission");
+        assert!(matches!(err, Error::Validation { ref field, .. } if field == "quarantine_reason"));
+        assert!(db.get("ns", "k").expect("get").is_none());
+    }
+
+    /// T1b boundary: a malformed declared reason is rejected before any write.
+    #[test]
+    fn put_rejects_malformed_declared_quarantine_reason() {
+        let db = Embedded::open_with_config(Config::in_memory()).expect("open db");
+        let err = db
+            .put(MemoryInput {
+                quarantine: true,
+                quarantine_reason: Some("Not Snake".into()),
+                ..MemoryInput::new("ns", "k", "payload")
+            })
+            .expect_err("uppercase/space reason must be rejected");
+        assert!(matches!(err, Error::Validation { ref field, .. } if field == "quarantine_reason"));
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "nothing persisted"
+        );
+    }
+
     /// FIND-250 (review round 1): T2 is the documented exit from quarantine,
     /// so it must reach a record whose TTL already lapsed — otherwise the TTL
     /// shield leaves it retained forever with no way out. After the promote
@@ -5220,5 +6072,1229 @@ mod tests {
                 .is_none(),
             "put_batch with empty metadata must purge stale shredded row"
         );
+    }
+
+    // ── T3: admission gate on `put` / `put_certified` ─────────────────
+
+    /// Open an in-memory DB with the given memory-governance policy.
+    fn governance_db(policy: MemoryGovernanceCfg) -> Embedded {
+        let mut config = Config::in_memory();
+        config.memory_governance = policy;
+        Embedded::open_with_config(config).expect("open governed in-memory db")
+    }
+
+    /// Open a disk-backed (Fjall) DB with the given policy — required for the
+    /// WAL assertions (IA-2): the in-memory backend has no WAL.
+    fn governance_disk_db(policy: MemoryGovernanceCfg) -> (Embedded, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config {
+            storage_path: dir.path().to_string_lossy().into_owned(),
+            memory_governance: policy,
+            ..Config::default()
+        };
+        let db = Embedded::open_with_config(config).expect("open governed disk db");
+        (db, dir)
+    }
+
+    /// IA-1: a policy `Reject` never returns `Ok` — it is
+    /// `Err(Error::AdmissionRejected)` with the stable rejection code.
+    #[test]
+    fn admission_put_reject_returns_err() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let err = db
+            .put(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect_err("payload over the limit must be rejected");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+    }
+
+    /// IA-2: a `Reject` appends no WAL frames. A successful put on the same
+    /// backend must *increment* the counter first — otherwise the equal-assert
+    /// below would pass vacuously on a WAL-less backend.
+    #[test]
+    fn admission_put_reject_does_not_append_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let engine = db.engine_handle().expect("engine");
+
+        let before_ok = engine.wal_coordinator().total_records_written();
+        db.put(MemoryInput::new("ns", "ok", "fits"))
+            .expect("successful put");
+        let after_ok = engine.wal_coordinator().total_records_written();
+        assert!(
+            after_ok > before_ok,
+            "a successful put must append WAL frames (sanity)"
+        );
+
+        let before = engine.wal_coordinator().total_records_written();
+        let _ = db
+            .put(MemoryInput::new("ns", "rej", "payload over the limit"))
+            .expect_err("reject");
+        let after = engine.wal_coordinator().total_records_written();
+        assert_eq!(before, after, "a rejected put must not append WAL frames");
+    }
+
+    /// IA-3 / IA-6: a `Reject` does not mutate state — the dedup bloom is not
+    /// marked (`check_and_mark` runs *after* admission), no exact-registry
+    /// entry is recorded, and no record is created.
+    #[test]
+    fn admission_put_reject_does_not_mark_bloom_or_create_record() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let mut input = MemoryInput::new("ns", "k1", "payload over the limit");
+        input.dedup_policy = Some(DedupPolicy::Semantic);
+        let err = db.put(input).expect_err("reject");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+
+        let norm_text = normalize_content("payload over the limit");
+        let filter_key = format!("{}\0{}", "ns", norm_text);
+        assert!(
+            !db.dedup_filter.check_and_mark(filter_key.as_bytes()),
+            "a rejected put must not mark the dedup bloom filter"
+        );
+        assert!(
+            db.dedup_filter
+                .lookup_exact("ns", hash_content(&norm_text))
+                .is_none(),
+            "a rejected put must not register in the exact dedup registry"
+        );
+        assert!(db.get("ns", "k1").expect("get").is_none());
+    }
+
+    /// IA-3: after a rejection, a permissive write of the same key reports a
+    /// brand-new record (`version == 1`) — the rejected write left nothing.
+    #[test]
+    fn admission_put_reject_leaves_permissive_put_reporting_new() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let _ = db
+            .put(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect_err("reject");
+        let rec = db.put(MemoryInput::new("ns", "k", "ok")).expect("put");
+        assert_eq!(
+            rec.version, 1,
+            "the rejected write must have created nothing"
+        );
+        assert_eq!(rec.payload, "ok");
+    }
+
+    /// IA-6: admission precedes the purge-on-write. A rejected put targeting a
+    /// key whose record is already expired must not purge that record —
+    /// `resolve_existing_for_write` (which purges) runs only after admission.
+    #[test]
+    fn admission_put_reject_precedes_purge_of_expired_record() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let node_id = memory_node_id("ttl", "k");
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ttl".into(),
+                key: "k".into(),
+                payload: "expired".into(),
+                node_id,
+                expires_at_ms: Some(1),
+                ..Default::default()
+            },
+        );
+
+        let err = db
+            .put(MemoryInput::new("ttl", "k", "payload over the limit"))
+            .expect_err("reject");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        assert!(
+            db.get_node(node_id).expect("get node").is_some(),
+            "a rejected put must not purge the expired record (admission precedes purge)"
+        );
+    }
+
+    /// IA-7: an `instruction` with an unauthorized origin is **quarantined**,
+    /// not discarded — persisted with `policy_match` / `system:admission`.
+    #[test]
+    fn admission_put_quarantines_instruction_with_untrusted_origin() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut input = MemoryInput::new("ns", "instr", "do the thing");
+        input.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        input.metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+
+        let rec = db
+            .put(input)
+            .expect("a quarantine is a write, not a rejection");
+        assert!(rec.quarantined_at_ms.is_some(), "must be quarantined");
+        assert_eq!(rec.quarantine_reason.as_deref(), Some("policy_match"));
+        assert_eq!(rec.quarantined_by.as_deref(), Some("system:admission"));
+        assert!(
+            rec.quarantine_review_due_ms.is_some(),
+            "review deadline stamped"
+        );
+    }
+
+    /// IA-7 (absent origin): an `instruction` with no `origin` is quarantined
+    /// with the same admission stamps (never stored as plain content).
+    #[test]
+    fn admission_put_quarantines_instruction_without_origin() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut input = MemoryInput::new("ns", "instr", "do the thing");
+        input.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+
+        let rec = db.put(input).expect("quarantine is a write");
+        assert_eq!(rec.quarantine_reason.as_deref(), Some("policy_match"));
+        assert_eq!(rec.quarantined_by.as_deref(), Some("system:admission"));
+    }
+
+    /// A rejected `put_certified` emits no receipt: the rejection short-circuits
+    /// in `put` (via `put_one`), before `build_write_receipt` runs.
+    #[test]
+    fn admission_put_certified_rejected_emits_no_receipt() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let err = db
+            .put_certified(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect_err("certified write must be rejected, no receipt");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected, got {err:?}"
+        );
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "a rejected certified write must not persist the record"
+        );
+    }
+
+    /// `strict=false` (the rollback valve): a policy `Reject` is logged, not
+    /// returned as `Err` — the write proceeds.
+    #[test]
+    fn admission_put_strict_false_valve_lets_rejection_through() {
+        let db = governance_db(MemoryGovernanceCfg {
+            strict: false,
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let rec = db
+            .put(MemoryInput::new("ns", "k", "payload over the limit"))
+            .expect("strict=false valve must let the write through");
+        assert_eq!(rec.key, "k");
+        assert!(
+            db.get("ns", "k").expect("get").is_some(),
+            "the valve must persist the record"
+        );
+    }
+
+    // ── T4: admission gate on `put_batch` ────────────────────────────
+
+    /// Open a disk-backed DB with an audit log at a known path — used to assert
+    /// the per-batch admission audit `reason` (§3.5).
+    fn governance_disk_db_with_audit(
+        policy: MemoryGovernanceCfg,
+    ) -> (Embedded, tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit_path = dir.path().join("audit.jsonl");
+        let config = Config {
+            storage_path: dir.path().to_string_lossy().into_owned(),
+            audit_log_path: Some(audit_path.clone()),
+            memory_governance: policy,
+            ..Config::default()
+        };
+        let db = Embedded::open_with_config(config).expect("open governed disk db");
+        (db, dir, audit_path)
+    }
+
+    /// IA-4: a policy `Reject` on any record rejects the whole batch — even the
+    /// records that would individually admit. `put_batch` returns `Err` and
+    /// zero records are written.
+    #[test]
+    fn admission_batch_reject_rejects_whole_batch() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let err = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok1", "fits"),
+                MemoryInput::new("ns", "bad", "payload over the limit"),
+                MemoryInput::new("ns", "ok2", "also"),
+            ])
+            .expect_err("one over-limit record must reject the whole batch");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+        assert!(db.get("ns", "ok1").expect("get").is_none(), "zero records");
+        assert!(db.get("ns", "ok2").expect("get").is_none(), "zero records");
+        assert!(db.get("ns", "bad").expect("get").is_none(), "zero records");
+    }
+
+    /// IA-4: a rejected batch appends no WAL frames. A successful batch on the
+    /// same backend must increment the counter first (sanity, otherwise the
+    /// equal-assert below would pass vacuously on a WAL-less backend).
+    #[test]
+    fn admission_batch_reject_does_not_append_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let engine = db.engine_handle().expect("engine");
+
+        let before_ok = engine.wal_coordinator().total_records_written();
+        db.put_batch(vec![MemoryInput::new("ns", "ok", "fits")])
+            .expect("successful batch");
+        let after_ok = engine.wal_coordinator().total_records_written();
+        assert!(
+            after_ok > before_ok,
+            "a successful batch must append WAL frames (sanity)"
+        );
+
+        let before = engine.wal_coordinator().total_records_written();
+        let _ = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok", "fits"),
+                MemoryInput::new("ns", "bad", "payload over the limit"),
+            ])
+            .expect_err("reject");
+        let after = engine.wal_coordinator().total_records_written();
+        assert_eq!(before, after, "a rejected batch must not append WAL frames");
+    }
+
+    /// IA-7 / §3.5: a `Quarantine` decision in a batch is a write, not a
+    /// rejection — that record is persisted quarantined (`policy_match` /
+    /// `system:admission`) and the rest of the batch continues as active.
+    #[test]
+    fn admission_batch_quarantine_partial_writes() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut instruction = MemoryInput::new("ns", "instr", "do the thing");
+        instruction.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        instruction.metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+
+        let records = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "content", "plain content"),
+                instruction,
+            ])
+            .expect("a quarantine is a write, not a rejection");
+
+        assert_eq!(records.len(), 2);
+        assert!(
+            records[0].quarantined_at_ms.is_none(),
+            "plain content stays active"
+        );
+        assert!(
+            records[1].quarantined_at_ms.is_some(),
+            "instruction is quarantined"
+        );
+        assert_eq!(
+            records[1].quarantine_reason.as_deref(),
+            Some("policy_match")
+        );
+        assert_eq!(
+            records[1].quarantined_by.as_deref(),
+            Some("system:admission")
+        );
+
+        // Both persisted; the quarantine does not cancel the batch.
+        assert!(db.get("ns", "content").expect("get").is_some());
+        assert!(db.get("ns", "instr").expect("get").is_some());
+    }
+
+    /// §3.5: an all-admitted batch emits ONE audit event with
+    /// `reason = admitted:<n>`.
+    #[test]
+    fn admission_batch_audit_reason_admitted() {
+        let (db, _dir, audit_path) = governance_disk_db_with_audit(MemoryGovernanceCfg::default());
+        db.put_batch(vec![
+            MemoryInput::new("ns", "k1", "one"),
+            MemoryInput::new("ns", "k2", "two"),
+        ])
+        .expect("admitted batch");
+
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"reason\":\"admitted:2\""),
+            "expected admitted:2 in audit log, got:\n{log}"
+        );
+    }
+
+    /// §3.5: a batch with one quarantined record emits `reason = quarantined:<n>`.
+    #[test]
+    fn admission_batch_audit_reason_quarantined() {
+        let (db, _dir, audit_path) = governance_disk_db_with_audit(MemoryGovernanceCfg::default());
+        let mut instruction = MemoryInput::new("ns", "instr", "do it");
+        instruction.metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        instruction.metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+        db.put_batch(vec![
+            MemoryInput::new("ns", "content", "plain"),
+            instruction,
+        ])
+        .expect("batch with a quarantine");
+
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"reason\":\"quarantined:1\""),
+            "expected quarantined:1 in audit log, got:\n{log}"
+        );
+    }
+
+    /// §3.5: a rejected batch emits `reason = rejected:<code>:<key>` naming the
+    /// offending record's key.
+    #[test]
+    fn admission_batch_audit_reason_rejected() {
+        let (db, _dir, audit_path) = governance_disk_db_with_audit(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let _ = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok", "fits"),
+                MemoryInput::new("ns", "bad", "payload over the limit"),
+            ])
+            .expect_err("reject");
+
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"reason\":\"rejected:payload_too_large:bad\""),
+            "expected rejected:payload_too_large:bad in audit log, got:\n{log}"
+        );
+    }
+
+    /// `strict=false` (the rollback valve): a policy `Reject` in a batch is
+    /// logged and the record is written — the batch continues.
+    #[test]
+    fn admission_batch_strict_false_valve_lets_batch_through() {
+        let db = governance_db(MemoryGovernanceCfg {
+            strict: false,
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let records = db
+            .put_batch(vec![
+                MemoryInput::new("ns", "ok", "fits"),
+                MemoryInput::new("ns", "over", "payload over the limit"),
+            ])
+            .expect("strict=false valve must let the batch through");
+        assert_eq!(records.len(), 2);
+        assert!(db.get("ns", "ok").expect("get").is_some());
+        assert!(
+            db.get("ns", "over").expect("get").is_some(),
+            "the valve must persist the over-limit record"
+        );
+    }
+
+    // ── T5: admission gate on the lifecycle (merge / supersede / import) ──
+
+    /// Seed a record through the raw engine, bypassing the governed surface:
+    /// a rejection test needs pre-existing state that the policy under test
+    /// would refuse to create (`engine.insert` is the engine-raw opt-in path
+    /// of §2.1, used here only as a fixture).
+    fn seed_raw_record(db: &Embedded, record: MemoryRecord) {
+        let engine = db.engine_handle().expect("engine");
+        let (node, _) = memory_record_to_node_owned(record);
+        engine.insert(&node).expect("raw seed");
+    }
+
+    /// A policy rejection on `merge_record` returns `Err` and appends no WAL
+    /// frames (the merge gate precedes `resolve_existing_for_write`, which can
+    /// purge, and the `put_record_exact` write).
+    #[test]
+    fn admission_lifecycle_merge_reject_returns_err_and_no_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let engine = db.engine_handle().expect("engine");
+        let before = engine.wal_coordinator().total_records_written();
+
+        let incoming = MemoryRecord {
+            namespace: "ns".into(),
+            key: "merged".into(),
+            payload: "payload over the limit".into(),
+            updated_at_ms: 1,
+            ..Default::default()
+        };
+        let err = db
+            .merge_record(incoming)
+            .expect_err("an over-limit merge must be rejected");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+        assert_eq!(
+            before,
+            engine.wal_coordinator().total_records_written(),
+            "a rejected merge must not append WAL frames"
+        );
+        assert!(
+            db.get("ns", "merged").expect("get").is_none(),
+            "a rejected merge must persist nothing"
+        );
+    }
+
+    /// A policy rejection on `supersede` returns `Err`, appends no WAL frames
+    /// and leaves the old record unmarked.
+    #[test]
+    fn admission_lifecycle_supersede_reject_returns_err_and_no_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        // Both records pre-exist and the old one is over the limit: seeded raw
+        // because the governed surface would refuse to create it.
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ns".into(),
+                key: "old".into(),
+                payload: "payload over the limit".into(),
+                node_id: memory_node_id("ns", "old"),
+                ..Default::default()
+            },
+        );
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ns".into(),
+                key: "new".into(),
+                payload: "ok".into(),
+                node_id: memory_node_id("ns", "new"),
+                ..Default::default()
+            },
+        );
+
+        let engine = db.engine_handle().expect("engine");
+        let before = engine.wal_coordinator().total_records_written();
+        let err = db
+            .supersede("ns", "old", "new")
+            .expect_err("an over-limit supersede must be rejected");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+        assert_eq!(
+            before,
+            engine.wal_coordinator().total_records_written(),
+            "a rejected supersede must not append WAL frames"
+        );
+        let old = db.get("ns", "old").expect("get").expect("old record");
+        assert!(
+            old.superseded_by.is_none(),
+            "a rejected supersede must not mark the record"
+        );
+    }
+
+    /// The import choke point (`put_record_exact`) admits before persisting: a
+    /// rejected record returns `Err`, appends no WAL frames and is not stored.
+    #[test]
+    fn admission_lifecycle_import_reject_returns_err_and_no_wal() {
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let engine = db.engine_handle().expect("engine");
+        let before = engine.wal_coordinator().total_records_written();
+
+        let record = MemoryRecord {
+            namespace: "imp".into(),
+            key: "k".into(),
+            payload: "payload over the limit".into(),
+            node_id: memory_node_id("imp", "k"),
+            ..Default::default()
+        };
+        let err = db
+            .put_record_exact(record)
+            .expect_err("an over-limit import record must be rejected");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{payload_too_large}}, got {err:?}"
+        );
+        assert_eq!(
+            before,
+            engine.wal_coordinator().total_records_written(),
+            "a rejected import record must not append WAL frames"
+        );
+        assert!(
+            db.get("imp", "k").expect("get").is_none(),
+            "a rejected import record must persist nothing"
+        );
+    }
+
+    /// The public import entry point (`import_records` → `put_record_exact`)
+    /// surfaces an admission rejection as a per-record import error and does
+    /// not persist the record.
+    #[test]
+    fn admission_lifecycle_import_entry_counts_rejection() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(5),
+            ..Default::default()
+        });
+        let report = db
+            .import_records(
+                vec![MemoryRecord {
+                    namespace: "imp".into(),
+                    key: "entry".into(),
+                    payload: "payload over the limit".into(),
+                    node_id: memory_node_id("imp", "entry"),
+                    ..Default::default()
+                }],
+                false,
+            )
+            .expect("import reports per-record errors instead of failing the call");
+        assert_eq!(report.errors, 1);
+        assert_eq!(report.inserted, 0);
+        assert!(db.get("imp", "entry").expect("get").is_none());
+    }
+
+    /// IA-7 on the import path: an `instruction` with an untrusted origin is
+    /// quarantined (a write), not discarded.
+    #[test]
+    fn admission_lifecycle_import_quarantines_untrusted_instruction() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        let mut metadata = MemoryMetadata::new();
+        metadata.insert(
+            CONTENT_KIND_KEY.to_string(),
+            Value::String("instruction".to_string()),
+        );
+        metadata.insert(
+            ORIGIN_KEY.to_string(),
+            Value::String("untrusted:web".to_string()),
+        );
+        let rec = db
+            .put_record_exact(MemoryRecord {
+                namespace: "imp".into(),
+                key: "instr".into(),
+                payload: "do the thing".into(),
+                metadata,
+                node_id: memory_node_id("imp", "instr"),
+                ..Default::default()
+            })
+            .expect("a quarantine is a write, not a rejection");
+        assert_eq!(rec.quarantine_reason.as_deref(), Some("policy_match"));
+        assert_eq!(rec.quarantined_by.as_deref(), Some("system:admission"));
+        assert!(rec.quarantine_review_due_ms.is_some());
+    }
+
+    /// §2.2: `reinforce` is deliberately **not** admitted (state-only change).
+    /// Even under the harshest content policy it still succeeds.
+    #[test]
+    fn admission_lifecycle_reinforce_is_not_gated() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(0),
+            ..Default::default()
+        });
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ns".into(),
+                key: "state".into(),
+                payload: "content the policy would reject".into(),
+                node_id: memory_node_id("ns", "state"),
+                ..Default::default()
+            },
+        );
+        db.reinforce("ns", "state", ReinforceOutcome::Used)
+            .expect("§2.2: reinforce is not an admitted write");
+    }
+
+    /// §2.2: `forget` follows the deletion policy, not the write-admission
+    /// gate. A soft forget of an over-limit record still marks it invalid.
+    #[test]
+    fn admission_lifecycle_forget_is_not_gated() {
+        let db = governance_db(MemoryGovernanceCfg {
+            max_payload_bytes: Some(0),
+            ..Default::default()
+        });
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ns".into(),
+                key: "del".into(),
+                payload: "content the policy would reject".into(),
+                node_id: memory_node_id("ns", "del"),
+                ..Default::default()
+            },
+        );
+        let report = db
+            .forget("ns", ForgetTarget::Key("del".to_string()), ForgetMode::Soft)
+            .expect("§2.2: forget follows the deletion policy, not admission");
+        assert_eq!(report.forgotten_count, 1);
+    }
+
+    // ── T7: audit required (sink state, default path, fail-closed) ────
+
+    /// Open a disk-backed DB whose audit sink cannot be opened: `audit.jsonl`
+    /// already exists as a *directory*, so `OpenOptions` fails deterministically
+    /// on every platform without relying on permission bits (works as root).
+    fn governance_disk_db_with_broken_audit(
+        policy: MemoryGovernanceCfg,
+    ) -> (Embedded, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit_path = dir.path().join("audit.jsonl");
+        std::fs::create_dir(&audit_path).expect("create a directory where the audit file goes");
+        let config = Config {
+            storage_path: dir.path().join("db").to_string_lossy().into_owned(),
+            audit_log_path: Some(audit_path),
+            memory_governance: policy,
+            ..Config::default()
+        };
+        let db =
+            Embedded::open_with_config(config).expect("a broken audit sink must never fail open");
+        (db, dir)
+    }
+
+    /// §6.2: without `audit_log_path` a file-backed DB journals to
+    /// `<storage_path>/audit.jsonl`.
+    #[test]
+    fn audit_required_default_path_is_storage_path_audit_jsonl() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = dir.path().join("db");
+        let db = Embedded::open_with_config(Config {
+            storage_path: storage.to_string_lossy().into_owned(),
+            ..Config::default()
+        })
+        .expect("open disk db");
+
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("required audit is satisfied by the default path");
+
+        let audit_path = storage.join("audit.jsonl");
+        assert!(
+            audit_path.exists(),
+            "the default audit journal must live at <storage_path>/audit.jsonl"
+        );
+        let log = std::fs::read_to_string(&audit_path).expect("read audit log");
+        assert!(
+            log.contains("\"outcome\":\"accepted\""),
+            "the pre-commit journal must record the accepted write, got:\n{log}"
+        );
+    }
+
+    /// §6.5: an unwritable audit path does not fail `open` (reads must keep
+    /// working); a write under required audit fails closed with
+    /// `GovernanceUnavailable` and appends no WAL frames.
+    #[test]
+    fn audit_required_unwritable_path_rejects_writes_without_wal() {
+        let (db, _dir) = governance_disk_db_with_broken_audit(MemoryGovernanceCfg::default());
+        let engine = db.engine_handle().expect("engine");
+
+        // Reads are not part of the write claim: they must work with no sink.
+        seed_raw_record(
+            &db,
+            MemoryRecord {
+                namespace: "ns".into(),
+                key: "seed".into(),
+                payload: "hello world".into(),
+                node_id: memory_node_id("ns", "seed"),
+                ..Default::default()
+            },
+        );
+        assert!(
+            db.get("ns", "seed").expect("get").is_some(),
+            "reads must keep working without an audit sink"
+        );
+        db.search(MemorySearchRequest {
+            namespace: "ns".into(),
+            text_query: Some("hello".into()),
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("search must keep working without an audit sink");
+
+        let before = engine.wal_coordinator().total_records_written();
+        let err = db
+            .put(MemoryInput::new("ns", "k", "hello"))
+            .expect_err("required audit unavailable must reject the write");
+        assert!(
+            matches!(
+                err,
+                Error::AdmissionRejected {
+                    code: RejectionCode::GovernanceUnavailable,
+                    ..
+                }
+            ),
+            "expected AdmissionRejected{{governance_unavailable}}, got {err:?}"
+        );
+        assert_eq!(
+            before,
+            engine.wal_coordinator().total_records_written(),
+            "a governance rejection must append no WAL frames"
+        );
+        assert!(
+            db.get("ns", "k").expect("get").is_none(),
+            "a rejected write must persist nothing"
+        );
+    }
+
+    /// §6.6 valve: `audit = best_effort` is a declared degraded mode — the sink
+    /// failure is a warning and the write continues.
+    #[test]
+    fn audit_required_best_effort_valve_writes_without_sink() {
+        let (db, _dir) = governance_disk_db_with_broken_audit(MemoryGovernanceCfg {
+            audit: crate::config::MemoryGovernanceAudit::BestEffort,
+            ..Default::default()
+        });
+        assert!(
+            !db.audit_available(),
+            "the broken sink must be reported as unavailable"
+        );
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("best_effort must let the write through");
+        assert!(db.get("ns", "k").expect("get").is_some());
+    }
+
+    /// §6.6 valve: `strict = false` demotes a `GovernanceUnavailable` rejection
+    /// to a logged event; the write proceeds.
+    #[test]
+    fn audit_required_strict_false_valve_writes_without_sink() {
+        let (db, _dir) = governance_disk_db_with_broken_audit(MemoryGovernanceCfg {
+            strict: false,
+            ..Default::default()
+        });
+        assert!(
+            !db.audit_available(),
+            "the broken sink must be reported as unavailable"
+        );
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("strict=false must let the write through");
+        assert!(db.get("ns", "k").expect("get").is_some());
+    }
+
+    /// §6.2.3: `:memory:` backends get a process-lifetime in-memory sink (no
+    /// file, declared non-durable) so required audit still satisfies writes.
+    #[test]
+    fn audit_required_in_memory_backend_uses_process_sink() {
+        let db = governance_db(MemoryGovernanceCfg::default());
+        assert_eq!(
+            db.audit_path(),
+            None,
+            "the :memory: sink must not be file-backed"
+        );
+        assert!(
+            db.audit_available(),
+            "the :memory: sink is available for the process lifetime"
+        );
+        db.put(MemoryInput::new("ns", "k", "hello"))
+            .expect("required audit is satisfied by the process sink");
+        assert!(db.get("ns", "k").expect("get").is_some());
+    }
+
+    // ── WAL accessor (FIND-1033) ──
+
+    /// FIND-1033: the public accessor is the exact WAL frame count, not a
+    /// proxy: a WAL-less engine reports 0, a committed write advances it, it
+    /// agrees with the internal coordinator counter, and a closed engine
+    /// reports 0 instead of panicking.
+    #[test]
+    fn wal_accessor_reports_frames_written_by_this_engine() {
+        // No WAL on the in-memory backend: 0, not a panic or a fabricated count.
+        let in_memory = Embedded::in_memory().expect("in-memory db");
+        assert_eq!(in_memory.wal_records_written(), 0);
+
+        // Disk-backed: the WAL is enabled, so a committed write must advance it.
+        let (db, _dir) = governance_disk_db(MemoryGovernanceCfg::default());
+        let before = db.wal_records_written();
+        db.put(MemoryInput::new("ns", "k", "payload")).expect("put");
+        let after = db.wal_records_written();
+        assert!(after > before, "a committed put must append WAL frames");
+
+        // The accessor reflects the real coordinator counter, not a proxy.
+        let engine = db.engine_handle().expect("engine");
+        assert_eq!(after, engine.wal_coordinator().total_records_written());
+
+        // Closed engine: documented 0, never a panic.
+        drop(engine);
+        db.close().expect("close");
+        assert_eq!(db.wal_records_written(), 0);
+    }
+
+    // ── Quarantine queue gauges (FIND-1066) ──
+
+    /// FIND-1066: `quarantine_counts` sees the whole queue and only the
+    /// entries past their review deadline as overdue. `enter_quarantine` with
+    /// a past `now` stamps a deadline (now + 30d) that is already in the past
+    /// relative to the wall clock — the deterministic way to age an entry in
+    /// a unit test.
+    #[test]
+    fn quarantine_counts_reports_total_and_overdue() {
+        let db = Embedded::in_memory().expect("in-memory db");
+
+        // One fresh entry (due in 30 days: not overdue).
+        let fresh = db
+            .put(MemoryInput {
+                quarantine: true,
+                ..MemoryInput::new("ns", "fresh", "fresh body")
+            })
+            .expect("put fresh quarantined");
+        assert!(fresh.quarantined_at_ms.is_some());
+
+        // One aged entry: entered "at" epoch+1ms, so its 30-day deadline is
+        // decades behind the wall clock.
+        let mut aged = db
+            .put(MemoryInput::new("ns", "aged", "aged body"))
+            .expect("put aged active")
+            .clone();
+        db.enter_quarantine(&mut aged, "explicit_write", "system:test", 1);
+        let engine = db.engine_handle().expect("engine");
+        let (node, _) = memory_record_to_node_owned(aged);
+        engine.insert(&node).expect("persist aged quarantine");
+
+        let (total, overdue) = db.quarantine_counts(None).expect("counts");
+        assert_eq!(total, 2, "both quarantined records are counted");
+        assert_eq!(overdue, 1, "only the aged entry is past its deadline");
+
+        let (ns_total, ns_overdue) = db.quarantine_counts(Some("ns")).expect("namespace counts");
+        assert_eq!((ns_total, ns_overdue), (2, 1));
+
+        let (other_total, _) = db
+            .quarantine_counts(Some("other"))
+            .expect("other-namespace counts");
+        assert_eq!(other_total, 0, "the namespace filter excludes the rest");
+
+        // The operational snapshot exposes the same gauges.
+        let metrics = db.operational_metrics();
+        assert_eq!(metrics.quarantined_records, 2);
+        assert_eq!(metrics.quarantine_overdue_records, 1);
+    }
+
+    /// VER-01 (FIND-266): the SDK exposes the WAL hash-chain verdict so an
+    /// agent/MCP client can close the certificate loop without the CLI.
+    #[test]
+    fn verify_wal_chain_reports_a_clean_chain() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Embedded::open(dir.path()).expect("open db");
+        db.put(MemoryInput::new("wal", "k1", "alpha")).expect("put");
+        // compact_wal syncs the WAL shards (rotate keeps the history in place);
+        // `flush()` alone does not touch the WAL buffer.
+        db.compact_wal().expect("compact wal");
+
+        let report = db.verify_wal_chain().expect("verify");
+        assert!(report.ok, "clean chain must be ok: {report:?}");
+        assert!(report.shard_counts_coherent);
+        assert!(!report.shards.is_empty(), "a persisted DB has WAL shards");
+        assert!(
+            report.shards.iter().map(|s| s.records).sum::<u64>() > 0,
+            "the synced WAL has records to verify: {report:?}"
+        );
+        assert!(
+            report.shards.iter().all(|s| s.ok && s.status == "verified"),
+            "every shard verifies: {report:?}"
+        );
+        assert!(
+            !report.limits.is_empty(),
+            "limits are declared, never silent"
+        );
+    }
+
+    /// A pure in-memory engine has no on-disk WAL: nothing is walked, and the
+    /// verdict never resolves the empty data dir to a cwd-relative file.
+    #[test]
+    fn verify_wal_chain_on_in_memory_reports_nothing_walked() {
+        let db = Embedded::in_memory().expect("in-memory db");
+
+        let report = db.verify_wal_chain().expect("verify");
+        assert!(report.ok);
+        assert!(report.shards.is_empty());
+        assert_eq!(report.wal, "");
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|l| l.contains("nothing was verified")),
+            "an empty walk says so instead of a silent green: {report:?}"
+        );
+    }
+
+    // ── FIND-685: optimistic concurrency (CAS) on `expected_version` ──────
+
+    #[test]
+    fn f685_cas_stale_expected_version_conflicts_and_leaves_record_untouched() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "k", "v1")).expect("seed");
+        let err = db
+            .put(MemoryInput {
+                expected_version: Some(9),
+                ..MemoryInput::new("cas", "k", "v2")
+            })
+            .expect_err("stale expected_version must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        let rec = db.get("cas", "k").expect("get").expect("record");
+        assert_eq!(rec.payload, "v1");
+        assert_eq!(rec.version, 1);
+    }
+
+    #[test]
+    fn f685_expected_version_zero_creates_absent_and_rejects_existing() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        let created = db
+            .put(MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "fresh", "v1")
+            })
+            .expect("Some(0) on an absent key must create the record");
+        assert_eq!(created.version, 1);
+
+        let err = db
+            .put(MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "fresh", "v2")
+            })
+            .expect_err("Some(0) on an existing key must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert_eq!(
+            db.get("cas", "fresh")
+                .expect("get")
+                .expect("record")
+                .payload,
+            "v1"
+        );
+    }
+
+    #[test]
+    fn f685_expected_version_nonzero_rejects_missing_record() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        let err = db
+            .put(MemoryInput {
+                expected_version: Some(1),
+                ..MemoryInput::new("cas", "missing", "v1")
+            })
+            .expect_err("non-zero expected_version on absent key must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert!(db.get("cas", "missing").expect("get").is_none());
+    }
+
+    #[test]
+    fn f685_dedup_policy_does_not_bypass_cas() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        // Same content under another key would be reinforced by Exact dedup
+        // (returning Ok without a version bump) — CAS must stay authoritative.
+        db.put(MemoryInput::new("cas", "existing", "same content"))
+            .expect("seed");
+        let rec = db
+            .put(MemoryInput {
+                dedup_policy: Some(DedupPolicy::Exact),
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "new-key", "same content")
+            })
+            .expect("CAS write must not be short-circuited by dedup");
+        assert_eq!(rec.key, "new-key");
+        assert_eq!(rec.version, 1);
+
+        let err = db
+            .put(MemoryInput {
+                dedup_policy: Some(DedupPolicy::Exact),
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "new-key", "same content")
+            })
+            .expect_err("second CAS write must conflict instead of reinforcing");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn f685_cas_two_threads_same_expected_version_exactly_one_wins() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "race", "v1")).expect("seed");
+        let outcomes = std::sync::Mutex::new(Vec::new());
+        let db_ref = &db;
+        std::thread::scope(|scope| {
+            for i in 0..2 {
+                let outcomes = &outcomes;
+                scope.spawn(move || {
+                    let res = db_ref.put(MemoryInput {
+                        expected_version: Some(1),
+                        ..MemoryInput::new("cas", "race", format!("v2-{i}"))
+                    });
+                    let ok = res.is_ok();
+                    let conflict = matches!(res, Err(Error::ExecutionConflict { .. }));
+                    outcomes.lock().expect("lock").push((ok, conflict));
+                });
+            }
+        });
+        let outcomes = outcomes.into_inner().expect("lock");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(
+            outcomes.iter().filter(|(ok, _)| *ok).count(),
+            1,
+            "exactly one writer must win the CAS: {outcomes:?}"
+        );
+        assert_eq!(
+            outcomes.iter().filter(|(_, conflict)| *conflict).count(),
+            1,
+            "the loser must get ExecutionConflict: {outcomes:?}"
+        );
+        let rec = db.get("cas", "race").expect("get").expect("record");
+        assert_eq!(rec.version, 2);
+    }
+
+    #[test]
+    fn f685_batch_cas_conflict_aborts_whole_batch() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "existing", "v1"))
+            .expect("seed");
+        let inputs = vec![
+            MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "fresh", "new")
+            },
+            MemoryInput {
+                expected_version: Some(5),
+                ..MemoryInput::new("cas", "existing", "stale")
+            },
+        ];
+        let err = db
+            .put_batch(inputs)
+            .expect_err("a CAS conflict must abort the whole batch");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert!(
+            db.get("cas", "fresh").expect("get").is_none(),
+            "an earlier batch item must not commit when a later one conflicts"
+        );
+        let existing = db.get("cas", "existing").expect("get").expect("record");
+        assert_eq!(existing.payload, "v1");
+        assert_eq!(existing.version, 1);
+    }
+
+    #[test]
+    fn f685_batch_cas_in_batch_duplicate_second_conflicts_and_commits_nothing() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        let inputs = vec![
+            MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "dup", "one")
+            },
+            MemoryInput {
+                expected_version: Some(0),
+                ..MemoryInput::new("cas", "dup", "two")
+            },
+        ];
+        let err = db
+            .put_batch(inputs)
+            .expect_err("second in-batch write with expected 0 must conflict");
+        assert!(
+            matches!(err, Error::ExecutionConflict { .. }),
+            "got {err:?}"
+        );
+        assert!(db.get("cas", "dup").expect("get").is_none());
+    }
+
+    #[test]
+    fn f685_batch_expected_version_matches_current_versions() {
+        let db = Embedded::in_memory().expect("in-memory db");
+        db.put(MemoryInput::new("cas", "k", "v1")).expect("seed");
+        let records = db
+            .put_batch(vec![
+                MemoryInput {
+                    expected_version: Some(1),
+                    ..MemoryInput::new("cas", "k", "v2")
+                },
+                MemoryInput {
+                    expected_version: Some(0),
+                    ..MemoryInput::new("cas", "other", "v1")
+                },
+            ])
+            .expect("matching expected versions must commit");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].version, 2);
+        assert_eq!(records[1].version, 1);
     }
 }

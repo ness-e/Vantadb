@@ -49,6 +49,11 @@ pub mod profile;
 /// consultable per session/layer (MEM-41).
 pub mod memory_generation_log;
 
+/// MEMG-26: semantic event log for memory-state transitions with stable
+/// content-addressed ids. Boundary against genlog/audit/lineage/transport:
+/// `docs/dev/research/memg-26-event-log.md`.
+pub mod memory_event_log;
+
 /// MEM-61: Dreaming — idle consolidation (sleep-time tiering, Letta pattern).
 /// Pure LLM-free primitives (`detect_idle`, `merge_duplicates`,
 /// `resolve_contradictions`, `normalize_relative_dates`) + `Dreamer` trait

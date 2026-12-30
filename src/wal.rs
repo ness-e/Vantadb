@@ -1,3 +1,58 @@
+//! Write-ahead log: append-only record journal with a tamper-evident hash
+//! chain (VER-01), optional per-frame encryption (ADR-0057), crash-tail
+//! quarantine and size-based segment rotation.
+//!
+//! # Durability contract (`SyncMode`)
+//!
+//! An append is **acknowledged** when it returns `Ok`; the `fsync`
+//! (`sync_data`) is what makes it survive a crash or a power cut, and the mode
+//! decides when it runs (`crate::config::SyncMode`):
+//!
+//! | Mode | fsync trigger | Acked records a crash/power cut can lose | What `open()` reads back |
+//! |------|---------------|------------------------------------------|--------------------------|
+//! | `Always` | every append / batch append | none: the append returns `Err` if the fsync fails | every acked record |
+//! | `Periodic` (default) | every N records per shard since the last sync (`flush_threshold`, default 128) | the unsynced tail: up to N-1 records per shard (≤127 × shards ≈ 508 with the default 4) plus whatever the OS did not write; a torn frame can cut the rest of that shard's tail | each shard's last synced prefix; a torn tail is quarantined (`.corrupt`) and truncated at open; a cross-shard hole that breaks the round-robin shape aborts `open()` (FIND-1052) |
+//! | `Never` | never automatically: only an explicit `sync()`, `rotate()`, `compact_wal` and the best-effort `Drop` (a failure there is only logged) | everything since the last sync | whatever the OS wrote; same recovery as `Periodic` |
+//!
+//! Notes:
+//!
+//! * A record that did not reach the disk may still be readable after a crash
+//!   (the OS may have flushed it): the table states the guarantee, not the
+//!   optimistic case. `Drop` syncs on a clean exit, so `Never` only loses data
+//!   on a crash or kill, not on a graceful close (FIND-1035).
+//! * Recovery is fail-soft: a corrupt frame is skipped by scan-forward and the
+//!   next valid transaction is replayed. A length prefix above
+//!   `MAX_WAL_RECORD_BYTES` is reported as **oversized** on purpose (a writer
+//!   refuses such a record now), never silently as a generic CRC failure.
+//! * `Always` does not protect against a media failure or a disk that lies
+//!   about its cache: it is the strongest guarantee the process can ask for.
+//!
+//! The user-facing operation guide is `docs/user/operations/DURABILITY_GUARANTEES.md`.
+//!
+//! # Segment rotation, retention and purge (FIND-1120)
+//!
+//! * **Rotation is a size event.** `try_auto_rotate` archives the active
+//!   segment as `<shard>.wal.<millis>` once it passes `max_segment_size`
+//!   (256 MiB) and starts a fresh one at the same path. It runs after every
+//!   append / batch append — the only places where bytes grow — and fsyncs
+//!   before the rename. `ShardedWal::flush_all` (a sync) does not rotate: it
+//!   cannot see new bytes.
+//! * **Compaction does not archive.** `compact_wal` uses
+//!   `ShardedWal::rotate_all`, which re-opens the same path: no WAL bytes are
+//!   freed there (only `redact_erased` shrinks them, FIND-343).
+//! * **Retention today is unbounded, deliberately.** Rotated segments are the
+//!   replay substrate and the source of `wal-shipping` (it discovers them by
+//!   the `.wal.` infix and ships those after its `.wal_ship_marker`); deleting
+//!   one while the engine runs shifts every later checkpoint offset and can
+//!   drop records a replica has not received yet.
+//! * **Ceiling:** disk usage grows with the unredacted write volume per shard
+//!   (a segment closes at 256 MiB plus the record that crossed the threshold).
+//!   The hard ceiling is free disk;
+//!   the declared policy is offline reclaim after a clean shutdown
+//!   (`docs/user/operations/DURABILITY_GUARANTEES.md` §5).
+//! * **Owner of the online purge:** deferred to the Backlog row `FIND-1176`
+//!   (gating on the ship marker plus snapshot refcounts), not implemented here.
+
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -101,6 +156,45 @@ pub(crate) const CHAIN_GENESIS: [u8; CHAIN_HASH_SIZE] = [0u8; CHAIN_HASH_SIZE];
 pub const WAL_POSTCARD_VERSION: u16 = 1;
 
 const KIB: usize = 1024;
+
+/// The largest record length the WAL **stores and reads back**, in bytes.
+///
+/// ONE cap for both sides of the file. Every reader validates the stored
+/// length prefix against it — the replay (`WalReader`), the recovery scan,
+/// the offline verify (plaintext and encrypted) and the encrypted frame
+/// decoder — so it is also the bound on the allocation a corrupt prefix can
+/// request. The writer refuses a record that would exceed it (every append
+/// path and the encrypted frame builder), so a record can never be written
+/// that the replay would refuse to read: the error is explicit at append time
+/// instead of silent data loss after a restart.
+///
+/// 10 MB is the value the readers already enforced (never a new restriction)
+/// and it is ~250x the largest legitimate vector payload (`MAX_VEC_DIM` =
+/// 10_000 f32 = 40 KB); only a pathological content/metadata blob approaches
+/// it.
+pub(crate) const MAX_WAL_RECORD_BYTES: usize = 10_000_000;
+
+/// Refuse a record whose stored length prefix would exceed
+/// [`MAX_WAL_RECORD_BYTES`].
+///
+/// The length checked is the one the matching reader validates: the postcard
+/// payload length on the plaintext path, the AEAD blob length (`plaintext +
+/// tag`) on the encrypted one.
+fn check_wal_record_len(len: u64) -> Result<()> {
+    if len > MAX_WAL_RECORD_BYTES as u64 {
+        return Err(Error::Validation {
+            field: "wal_record_bytes".to_string(),
+            reason: format!(
+                "WAL record length {len} bytes exceeds MAX_WAL_RECORD_BYTES \
+                 ({MAX_WAL_RECORD_BYTES}): the WAL reader refuses longer records, so it \
+                 would be unreadable on replay; split the payload (e.g. reduce content \
+                 or vector size)"
+            ),
+        });
+    }
+    Ok(())
+}
+
 use crc32c::crc32c; // ← Import specific function to avoid namespace conflict
 
 /// CRC32C (Castagnoli) using hardware-accelerated crate for performance
@@ -587,6 +681,10 @@ impl WalCrypto {
             .cipher
             .encrypt_with_nonce(nonce.as_bytes(), payload, &aad)
             .map_err(crypto_error)?;
+        // FIND-1120: the reader caps the stored AEAD blob (`ct_len`) at
+        // `MAX_WAL_RECORD_BYTES`; refuse it here, before the frame is written.
+        // The nonce is already consumed, which is harmless (it is never reused).
+        check_wal_record_len(ct.len() as u64)?;
         let ct_len = ct.len() as u32;
         let crc = compute_crc32c(&ct);
         let record_hash = chain_hash_v4(
@@ -941,6 +1039,20 @@ impl WalWriter {
         let buffer_size = buffer_size.clamp(KIB, 32 * 1024 * KIB);
         let identifier = wal_identifier(&path);
 
+        // FIND-1120: no durability warning existed for the one mode that never
+        // fsyncs. Actionable on purpose: says what can be lost and what to use
+        // instead (the full matrix is in the module docs).
+        if sync_mode == crate::config::SyncMode::Never {
+            warn!(
+                path = %path.display(),
+                "WAL opened with SyncMode::Never: appends are not fsynced, so a crash or \
+                 power cut can lose every record since the last sync() (recovery can only \
+                 replay what reached the OS page cache; a clean close still syncs via Drop). \
+                 Use SyncMode::Periodic (default, bounded loss) or SyncMode::Always (zero \
+                 loss) unless losing the tail is acceptable."
+            );
+        }
+
         Ok(Self {
             writer: BufWriter::with_capacity(buffer_size, file),
             path,
@@ -959,6 +1071,20 @@ impl WalWriter {
 
     /// Append a single record to the WAL
     pub fn append(&mut self, record: &WalRecord) -> Result<()> {
+        self.append_with_frame(record).map(|_| ())
+    }
+
+    /// Append a single record and return the `record_hash` of the frame just
+    /// written (`None` on a non-chained format).
+    ///
+    /// The hash is captured **before** `try_auto_rotate`: a rotation resets the
+    /// chain head to genesis, so reading it afterwards would cite a frame that
+    /// does not exist. This is the per-frame identity the VER-10 write receipt
+    /// cites (FIND-307).
+    pub(crate) fn append_with_frame(
+        &mut self,
+        record: &WalRecord,
+    ) -> Result<Option<[u8; CHAIN_HASH_SIZE]>> {
         #[cfg(feature = "failpoints")]
         fail::fail_point!("wal_append_fail", |_| {
             Err(Error::Io(std::io::Error::other(
@@ -967,6 +1093,9 @@ impl WalWriter {
         });
 
         let payload = postcard::to_allocvec(record).map_err(Error::serialization)?;
+        // FIND-1120: same cap the reader enforces, checked before any byte is
+        // written (the plaintext length prefix is the payload length).
+        check_wal_record_len(payload.len() as u64)?;
 
         // Encrypted frame (v4): the AEAD envelope replaces the plaintext
         // payload and the CRC covers the **ciphertext**.
@@ -984,7 +1113,7 @@ impl WalWriter {
             self.records_since_sync += 1;
             self.maybe_sync()?;
             self.try_auto_rotate()?;
-            return Ok(());
+            return Ok(Some(record_hash));
         }
 
         let len = payload.len() as u32;
@@ -993,6 +1122,7 @@ impl WalWriter {
         self.writer.write_all(&len.to_le_bytes())?;
         self.writer.write_all(&payload)?;
         self.writer.write_all(&crc.to_le_bytes())?;
+        let mut frame_hash = None;
         if is_chained(self.format_version) {
             // VER-01: prev_hash ‖ record_hash — the running chain head is the
             // previous record's `record_hash` (genesis for the first record).
@@ -1001,6 +1131,7 @@ impl WalWriter {
             self.writer.write_all(&prev)?;
             self.writer.write_all(&record_hash)?;
             self.chain_head = record_hash;
+            frame_hash = Some(record_hash);
         }
 
         self.bytes_written +=
@@ -1010,7 +1141,7 @@ impl WalWriter {
 
         self.maybe_sync()?;
         self.try_auto_rotate()?;
-        Ok(())
+        Ok(frame_hash)
     }
 
     /// Append multiple records in a single write call to reduce I/O overhead.
@@ -1040,10 +1171,13 @@ impl WalWriter {
         // so the payload Vec never reallocates across records of similar size.
         // On-disk framing is unchanged ([len u32 LE][payload][crc u32 LE]).
         let mut payload = Vec::with_capacity(128);
+        let mut prev_head = self.chain_head;
 
         for record in records {
             payload.clear();
             postcard::to_io(record, &mut payload).map_err(Error::serialization)?;
+            // FIND-1120: refuse the whole batch before any byte is written.
+            check_wal_record_len(payload.len() as u64)?;
             let len = payload.len() as u32;
             let crc = crc32c(&payload);
             buf.extend_from_slice(&len.to_le_bytes());
@@ -1051,16 +1185,20 @@ impl WalWriter {
             buf.extend_from_slice(&crc.to_le_bytes());
             if is_chained(self.format_version) {
                 // VER-01: same chain rule as `append` (byte-identical framing).
-                let prev = self.chain_head;
+                // The head is kept local and committed only once the frames are
+                // on the writer: a batch that fails mid-way (oversized record,
+                // I/O error) must leave the chain head untouched.
+                let prev = prev_head;
                 let record_hash =
                     chain_hash(&prev, &len.to_le_bytes(), &payload, &crc.to_le_bytes());
                 buf.extend_from_slice(&prev);
                 buf.extend_from_slice(&record_hash);
-                self.chain_head = record_hash;
+                prev_head = record_hash;
             }
         }
 
         self.writer.write_all(&buf)?;
+        self.chain_head = prev_head;
         self.bytes_written += buf.len() as u64;
         self.record_count += records.len() as u64;
         self.records_since_sync += records.len() as u64;
@@ -1107,9 +1245,18 @@ impl WalWriter {
     }
 
     /// Conditionally sync based on sync mode and flush threshold.
-    /// Default threshold for `Periodic` when none is configured: 1 (sync every write)
-    /// to avoid losing more than one record on crash.
-    const DEFAULT_PERIODIC_THRESHOLD: u64 = 1;
+    /// Default threshold for `Periodic` when none is configured: 128 records
+    /// (FIND-1045). Measured on this host (release probe, 20k single appends):
+    /// threshold 1 ~= Always (239-738 rec/s — the "intermediate" mode was the
+    /// slowest), 16 -> 3.7k rec/s (5x), 128 -> 30.6k rec/s (41x vs Always in
+    /// the probe; ~100x on the criterion re-measure: 31,515 vs 310 elem/s),
+    /// 1024 -> 221k rec/s. 128 keeps the crash-loss window bounded and
+    /// explicit: at most 127 unsynced records PER SHARD can be lost on crash
+    /// — ≤127 × `wal_shards` (≈508 with the default 4 shards) across the
+    /// sharded WAL (vs 0 extra at threshold 1). Callers that need the
+    /// old zero-extra-loss guarantee pass `flush_threshold = 1` explicitly
+    /// or use `SyncMode::Always`.
+    const DEFAULT_PERIODIC_THRESHOLD: u64 = 128;
 
     fn maybe_sync(&mut self) -> Result<()> {
         match self.sync_mode {
@@ -1130,10 +1277,24 @@ impl WalWriter {
         Ok(())
     }
 
-    /// Flush buffer and fsync to disk
+    /// Flush buffer and fsync to disk.
+    ///
+    /// The fsync is skipped when nothing was appended since the last sync
+    /// (`Always` mode, or a previous explicit sync): the buffer is empty then,
+    /// so there is nothing to make durable and `flush_all()` does not pay one
+    /// fsync per shard for nothing.
     pub fn sync(&mut self) -> Result<()> {
         self.writer.flush()?;
+        if self.records_since_sync == 0 {
+            return Ok(());
+        }
         self.writer.get_ref().sync_data()?;
+        // After the fsync on purpose: a failpoint before it would only prove
+        // that `sync()` is called, not that the data reached the disk.
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("wal_sync_fail", |_| {
+            Err(Error::wal_error("Simulated WAL sync failure"))
+        });
         self.records_since_sync = 0;
         Ok(())
     }
@@ -1231,6 +1392,10 @@ impl WalWriter {
 
         let header = WalHeader::new(self.segment_version() as u32);
         file.write_all(&header.serialize())?;
+        // The header bytes themselves must be durable before any append lands:
+        // a crash can leave a torn header that `WalReader::open` refuses. Once
+        // per 256 MiB rotation, so the fsync is free in context.
+        file.sync_data()?;
         // Fresh segment at the original path is a new directory entry — make it
         // durable before any of its appends are (see open_with_buffer).
         crate::utils::fs::sync_parent_dir(&old_path)?;
@@ -1246,6 +1411,31 @@ impl WalWriter {
         self.chain_head = CHAIN_GENESIS;
 
         Ok(true)
+    }
+}
+
+impl Drop for WalWriter {
+    /// Last-chance durability: a writer dropped with records that were never
+    /// fsynced (`SyncMode::Never`, `Periodic` below its threshold, or a
+    /// `BufWriter` tail) must not lose them to a power cut. `Drop` cannot
+    /// fail, so the error is logged instead of propagated; the explicit
+    /// `flush_all()` path is the one that reports.
+    ///
+    /// The `records_since_sync` guard keeps this from fsyncing twice: every
+    /// explicit `sync()` (including `rotate`, `redact_erased` and
+    /// `ShardedWal::flush_all`) already resets the counter.
+    fn drop(&mut self) {
+        if self.records_since_sync == 0 {
+            return;
+        }
+        if let Err(err) = self.sync() {
+            warn!(
+                error = %err,
+                path = %self.path.display(),
+                unsynced_records = self.records_since_sync,
+                "WAL writer dropped with unsynced records: final sync failed"
+            );
+        }
     }
 }
 
@@ -1576,7 +1766,8 @@ fn check_record_at<R: Read + Seek>(reader: &mut R, pos: u64, file_len: u64, extr
         return false;
     }
     let len = u32::from_le_bytes(len_buf) as u64;
-    if len == 0 || len > 10_000_000 || pos + 4 + len + 4 + extra as u64 > file_len {
+    if len == 0 || len > MAX_WAL_RECORD_BYTES as u64 || pos + 4 + len + 4 + extra as u64 > file_len
+    {
         return false;
     }
     let mut record_bytes = vec![0u8; len as usize + 4];
@@ -1657,11 +1848,27 @@ fn recover_valid_records(path: &Path, file_len: u64, extra: usize) -> Result<(u6
             current_offset += 4 + len + 4 + extra as u64;
             valid_bytes_limit = current_offset;
         } else {
-            warn!(
-                path = %path.display(),
-                offset = current_offset,
-                "Corrupt record detected in WAL. Entering Scan-Forward mode to locate next valid transaction..."
-            );
+            if len > MAX_WAL_RECORD_BYTES as u64 {
+                // FIND-1120: an oversized length prefix is NOT ordinary
+                // corruption. No writer of this build produces one (the append
+                // refuses it), so it is a legacy record the cap cannot allocate
+                // for or a damaged prefix. Scan-forward still runs (fail-soft
+                // recovery), but the log says which case it is.
+                warn!(
+                    path = %path.display(),
+                    offset = current_offset,
+                    len,
+                    max = MAX_WAL_RECORD_BYTES,
+                    "WAL record length prefix is oversized (over MAX_WAL_RECORD_BYTES). \
+                     Entering Scan-Forward mode to locate next valid transaction..."
+                );
+            } else {
+                warn!(
+                    path = %path.display(),
+                    offset = current_offset,
+                    "Corrupt record detected in WAL. Entering Scan-Forward mode to locate next valid transaction..."
+                );
+            }
 
             if let Some(found) = try_scan_forward(&mut file_handle, file_len, current_offset, extra)
             {
@@ -1736,7 +1943,7 @@ fn read_encrypted_frame<R: Read + Seek>(
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes.copy_from_slice(&prefix[8..20]);
 
-    if !(V4_MIN_BLOB..=10_000_000).contains(&ct_len) {
+    if !(V4_MIN_BLOB..=MAX_WAL_RECORD_BYTES as u64).contains(&ct_len) {
         return Ok((EncryptedFrameStatus::Damaged, 0, Vec::new()));
     }
     let frame_len = V4_FRAME_PREFIX + ct_len + CHAIN_FRAME_EXTRA as u64;
@@ -1824,24 +2031,34 @@ fn recover_valid_records_v4(path: &Path, file_len: u64, key: &WalKey) -> Result<
 
 /// Copy the corrupt trailing bytes `[valid_end, file_len)` of the WAL at
 /// `path` to a quarantine backup file before they are truncated away, so the
-/// bytes stay recoverable. Fails soft: recovery must never depend on backup
-/// succeeding, so a failure is logged and ignored.
+/// bytes stay recoverable. Streams at most [`MAX_WAL_RECORD_BYTES`] bytes to
+/// prevent unbounded allocation when a corrupt WAL grows very large. Fails
+/// soft: recovery must never depend on backup succeeding, so a failure is
+/// logged and ignored.
 fn quarantine_corrupt_tail(path: &Path, valid_end: u64, file_len: u64) {
     if valid_end >= file_len {
         return;
     }
+    let tail_len = file_len - valid_end;
+    let cap = MAX_WAL_RECORD_BYTES as u64;
     let backup = quarantine_backup_path(path);
-    let result = (|| -> std::io::Result<()> {
+    let result = (|| -> std::io::Result<u64> {
         let mut src = File::open(path)?;
         src.seek(SeekFrom::Start(valid_end))?;
-        let mut tail = vec![0u8; (file_len - valid_end) as usize];
-        src.read_exact(&mut tail)?;
-        std::fs::write(&backup, tail)
+        let mut dst = File::create(&backup)?;
+        std::io::copy(&mut src.take(cap), &mut dst)
     })();
     match result {
-        Ok(()) => warn!(
+        Ok(copied) if tail_len > cap => warn!(
             backup = %backup.display(),
-            bytes = file_len - valid_end,
+            copied_bytes = copied,
+            total_corrupt_bytes = tail_len,
+            cap_bytes = cap,
+            "Quarantined corrupt WAL tail truncated to cap before recovery truncation"
+        ),
+        Ok(copied) => warn!(
+            backup = %backup.display(),
+            bytes = copied,
             "Quarantined corrupt WAL tail before truncation"
         ),
         Err(e) => warn!(
@@ -1875,7 +2092,6 @@ fn quarantine_backup_path(path: &Path) -> PathBuf {
 // tail (`IncompleteTail`), and reports legacy (pre-chain) files explicitly.
 
 /// Outcome of verifying one WAL file's integrity.
-#[cfg(any(feature = "cli", test))]
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) enum WalVerifyStatus {
@@ -1910,7 +2126,6 @@ pub(crate) enum WalVerifyStatus {
     },
 }
 
-#[cfg(any(feature = "cli", test))]
 #[allow(dead_code)]
 impl WalVerifyStatus {
     /// True when the file is not evidence of integrity failure (verified,
@@ -1935,7 +2150,6 @@ impl WalVerifyStatus {
 }
 
 /// Per-file WAL verification report.
-#[cfg(any(feature = "cli", test))]
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct WalVerifyReport {
@@ -1947,6 +2161,131 @@ pub(crate) struct WalVerifyReport {
     pub records: u64,
     /// Verification outcome.
     pub status: WalVerifyStatus,
+}
+
+/// Aggregate, wire-stable verdict of a WAL hash-chain verification (VER-01).
+///
+/// Unlike `WalVerifyStatus`/`WalVerifyReport` (crate-internal), this type
+/// is `Serialize` and flat: it is the SDK/MCP boundary of the same verdict the
+/// CLI prints as JSON (`vanta-cli verify --json`), so an agent can close the
+/// certificate loop without re-implementing the walk.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize)]
+pub struct WalChainReport {
+    /// True when every shard is not evidence of integrity failure (verified,
+    /// legacy or crash-tail) and the round-robin layout is coherent.
+    pub ok: bool,
+    /// WAL base path the verification walked (empty when there is no on-disk WAL).
+    pub wal: String,
+    /// Per-shard reports, in shard order (shards absent on disk are omitted).
+    pub shards: Vec<WalShardReport>,
+    /// Round-robin layout guard: true when no shard-count incoherence was found.
+    pub shard_counts_coherent: bool,
+    /// Layout incoherence message when `shard_counts_coherent` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shard_coherence_error: Option<String>,
+    /// What this verification cannot detect (never silent).
+    pub limits: Vec<String>,
+}
+
+/// One shard's verdict: flat JSON mirror of the CLI's per-file projection.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize)]
+pub struct WalShardReport {
+    /// Path of the verified shard file.
+    pub path: String,
+    /// On-disk format version from the header (0 when the header is invalid).
+    pub format_version: u16,
+    /// Number of records that validated completely.
+    pub records: u64,
+    /// `verified` | `legacy` | `tampered` | `corrupt` | `incomplete_tail`.
+    pub status: String,
+    /// True when the status is not evidence of integrity failure.
+    pub ok: bool,
+    /// Byte offset of the first offending frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// 1-based index of the offending record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<u64>,
+    /// Human-readable cause.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl WalChainReport {
+    /// Project the crate-internal shard reports into the public verdict.
+    ///
+    /// `ok` uses the same rule as the CLI exit code: every shard is not
+    /// evidence of integrity failure **and** the round-robin layout is
+    /// coherent. An empty `reports` list (no WAL on disk) is `ok` with no
+    /// shards, exactly like `vanta-cli verify`'s "nothing to verify".
+    pub(crate) fn from_shards(
+        wal_base: &Path,
+        reports: Vec<WalVerifyReport>,
+        incoherence: Option<String>,
+    ) -> Self {
+        let ok = reports.iter().all(|r| r.status.is_ok()) && incoherence.is_none();
+        let mut limits = declared_verify_limits();
+        if reports.is_empty() {
+            limits.push(
+                "no shard files were found: nothing was verified (the expected shard count is not attestable without a manifest)"
+                    .to_string(),
+            );
+        }
+        Self {
+            ok,
+            wal: wal_base.display().to_string(),
+            shards: reports.iter().map(WalShardReport::from).collect(),
+            shard_counts_coherent: incoherence.is_none(),
+            shard_coherence_error: incoherence,
+            limits,
+        }
+    }
+}
+
+impl From<&WalVerifyReport> for WalShardReport {
+    fn from(report: &WalVerifyReport) -> Self {
+        let (offset, record, reason) = match &report.status {
+            WalVerifyStatus::Verified | WalVerifyStatus::Legacy => (None, None, None),
+            WalVerifyStatus::Tampered {
+                offset,
+                record,
+                reason,
+            }
+            | WalVerifyStatus::Corrupt {
+                offset,
+                record,
+                reason,
+            } => (Some(*offset), Some(*record), Some(reason.clone())),
+            WalVerifyStatus::IncompleteTail { offset } => (Some(*offset), None, None),
+        };
+        Self {
+            path: report.path.display().to_string(),
+            format_version: report.format_version,
+            records: report.records,
+            status: report.status.as_str().to_string(),
+            ok: report.status.is_ok(),
+            offset,
+            record,
+            reason,
+        }
+    }
+}
+
+/// Declared limits of the chain verification (never silent) — the same
+/// caveats `verify_wal_file` documents, carried into the wire report.
+fn declared_verify_limits() -> Vec<String> {
+    [
+        "a clean-boundary suffix truncation is indistinguishable from a clean WAL without an external anchor",
+        "a fully consistent whole-file rewrite is undetectable without an external anchor",
+        "whole-segment deletion is undetectable without an external anchor",
+        "an incomplete tail is not tamper: it is a crash or live-append tail owned by recovery/quarantine",
+        "an encrypted (v4) WAL is verified without the key: the chain covers the ciphertext, not the plaintext",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// Verify a WAL file's integrity offline (read-only, no engine, no mutation).
@@ -1961,7 +2300,6 @@ pub(crate) struct WalVerifyReport {
 /// Documented limits: a clean-boundary suffix truncation, a fully consistent
 /// whole-file rewrite, and whole-segment deletion are indistinguishable without
 /// an external anchor (signature/manifest) — a v1.0 follow-up.
-#[cfg(any(feature = "cli", test))]
 pub(crate) fn verify_wal_file(path: &Path) -> Result<WalVerifyReport> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
@@ -2041,11 +2379,24 @@ pub(crate) fn verify_wal_file(path: &Path) -> Result<WalVerifyReport> {
             break WalVerifyStatus::IncompleteTail { offset };
         }
         let len = u32::from_le_bytes(len_buf) as u64;
-        if len == 0 || len > 10_000_000 {
+        if len == 0 {
             break WalVerifyStatus::Corrupt {
                 offset,
                 record: record + 1,
                 reason: format!("invalid record length prefix: {len}"),
+            };
+        }
+        if len > MAX_WAL_RECORD_BYTES as u64 {
+            // FIND-1120: distinguished from generic corruption on purpose. A
+            // writer of this build refuses such a record, so the prefix is
+            // either from an older file or damaged.
+            break WalVerifyStatus::Corrupt {
+                offset,
+                record: record + 1,
+                reason: format!(
+                    "oversized record length {len} exceeds MAX_WAL_RECORD_BYTES \
+                     ({MAX_WAL_RECORD_BYTES})"
+                ),
             };
         }
         let frame_len = 4 + len + 4 + extra as u64;
@@ -2120,7 +2471,7 @@ pub(crate) fn verify_wal_file(path: &Path) -> Result<WalVerifyReport> {
 /// layer that proves the *plaintext* — is checked by the replay path, which
 /// does have the key. `format_version` is the one read from the header, so the
 /// report never invents a version (P2-01 M1).
-#[cfg(all(any(feature = "cli", test), feature = "encryption"))]
+#[cfg(feature = "encryption")]
 fn verify_wal_file_v4(
     path: &Path,
     file: &mut File,
@@ -2156,11 +2507,21 @@ fn verify_wal_file_v4(
         let mut nonce = [0u8; 12];
         nonce.copy_from_slice(&prefix[8..20]);
 
-        if !(V4_MIN_BLOB..=10_000_000).contains(&ct_len) {
+        if !(V4_MIN_BLOB..=MAX_WAL_RECORD_BYTES as u64).contains(&ct_len) {
+            // FIND-1120: oversized is reported as such, never as a generic
+            // invalid prefix (the writer refuses it now).
+            let reason = if ct_len > MAX_WAL_RECORD_BYTES as u64 {
+                format!(
+                    "oversized ciphertext length {ct_len} exceeds MAX_WAL_RECORD_BYTES \
+                     ({MAX_WAL_RECORD_BYTES})"
+                )
+            } else {
+                format!("invalid ciphertext length prefix: {ct_len} (shorter than the AEAD tag)")
+            };
             break WalVerifyStatus::Corrupt {
                 offset,
                 record: record + 1,
-                reason: format!("invalid ciphertext length prefix: {ct_len}"),
+                reason,
             };
         }
         let frame_len = V4_FRAME_PREFIX + ct_len + CHAIN_FRAME_EXTRA as u64;
@@ -2336,8 +2697,9 @@ impl WalReader {
 
             let mut is_valid = false;
             let mut payload = Vec::new();
+            let oversized = len > MAX_WAL_RECORD_BYTES as u64;
             if len > 0
-                && len <= 10_000_000
+                && !oversized
                 && current_pos + 4 + len + 4 + self.frame_extra as u64 <= file_len
             {
                 payload = vec![0u8; len as usize];
@@ -2377,6 +2739,17 @@ impl WalReader {
                         current_pos
                     );
                 }
+            } else if oversized {
+                // FIND-1120: say WHICH limit was hit. No writer of this build
+                // emits such a prefix (the append refuses it), so it is a
+                // legacy record or a damaged prefix; scan-forward still runs.
+                tracing::warn!(
+                    "WAL: record at pos {} has an oversized length prefix len={} (MAX_WAL_RECORD_BYTES={}). \
+                     Treating it as an unreadable record...",
+                    current_pos,
+                    len,
+                    MAX_WAL_RECORD_BYTES
+                );
             } else {
                 tracing::warn!(
                     "WAL: Bounds check failed for record at pos {}: len={}, file_len={}",
@@ -2612,6 +2985,46 @@ mod tests {
                 "explicit sync() still resets the counter"
             );
         }
+    }
+
+    /// FIND-1045 review (Optional 2): the `Always` twin of the Never test —
+    /// every append syncs, so the counter never survives an append.
+    #[test]
+    fn test_sync_mode_always_syncs_every_append() {
+        use crate::config::SyncMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("always.wal");
+        let mut w = WalWriter::open(&dir, SyncMode::Always).unwrap();
+        for i in 0..3u128 {
+            w.append(&WalRecord::Insert(UnifiedNode::new(i))).unwrap();
+            assert_eq!(w.records_since_sync, 0, "Always must sync on every append");
+        }
+    }
+
+    /// FIND-1035: a writer dropped with unsynced records must fsync them.
+    /// The `wal_sync_fail` panicking failpoint (fired at the end of `sync()`)
+    /// is the proof: without the `Drop` impl nothing calls `sync`, so nothing
+    /// panics and `catch_unwind` returns `Ok`.
+    #[cfg(feature = "failpoints")]
+    #[test]
+    fn wal_writer_drop_syncs_unsynced_records() {
+        use crate::config::SyncMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("drop_sync.wal");
+        let mut w = WalWriter::open(&path, SyncMode::Never).unwrap();
+        w.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
+        assert_eq!(w.records_since_sync, 1, "Never leaves the record unsynced");
+
+        fail::cfg("wal_sync_fail", "panic").expect("arm wal_sync_fail");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(w)));
+        fail::cfg("wal_sync_fail", "off").expect("disarm wal_sync_fail");
+
+        assert!(
+            outcome.is_err(),
+            "Drop must sync the pending WAL records (the failpoint never fired)"
+        );
     }
 
     /// WAL v2 (RES-01 / ACID Phase 4a): `Prepare { txn_id, op_count }` round-trips
@@ -2912,6 +3325,24 @@ mod tests {
             .expect("the test tree must be removable once every handle is closed");
     }
 
+    /// `quarantine_corrupt_tail` must stream with a hard cap so a huge corrupt
+    /// WAL tail never causes an unbounded heap allocation during recovery.
+    #[test]
+    fn quarantine_corrupt_tail_caps_backup_size_to_max_wal_record_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("huge_tail.wal");
+        let tail_len = MAX_WAL_RECORD_BYTES as u64 + 1024;
+        let file = File::create(&path).unwrap();
+        file.set_len(tail_len).unwrap();
+        drop(file);
+
+        quarantine_corrupt_tail(&path, 0, tail_len);
+
+        let backup = PathBuf::from(format!("{}.corrupt", path.display()));
+        let meta = std::fs::metadata(&backup).expect("quarantine backup must exist");
+        assert_eq!(meta.len(), MAX_WAL_RECORD_BYTES as u64);
+    }
+
     #[test]
     fn test_auto_rotate_triggers_at_limit() {
         let dir = tempfile::tempdir().unwrap();
@@ -2945,6 +3376,62 @@ mod tests {
         // bytes_written reset to header-only size
         assert_eq!(w.bytes_written, WalHeader::SIZE as u64);
         assert_eq!(w.record_count, 0);
+    }
+
+    /// FIND-307: the append that writes a frame must hand back **that frame's**
+    /// `record_hash`. Rotation resets the chain head to genesis *after* the
+    /// frame is written, so a hash read from the writer afterwards would cite
+    /// genesis (a frame that does not exist) instead of the written one.
+    #[test]
+    fn append_with_frame_returns_the_written_frame_hash_even_across_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let mut w =
+            WalWriter::open_with_buffer(&path, crate::config::SyncMode::Periodic, 4096, None)
+                .unwrap();
+        // Tiny limit: every append rotates right after writing its frame.
+        w.max_segment_size = 1;
+
+        let first = w
+            .append_with_frame(&WalRecord::Insert(UnifiedNode::new(7)))
+            .unwrap()
+            .expect("the v3 format is chained: the frame has a record_hash");
+        assert_ne!(
+            first, CHAIN_GENESIS,
+            "must cite the written frame, not the post-rotation genesis"
+        );
+        assert_eq!(
+            w.chain_head, CHAIN_GENESIS,
+            "rotation did happen — this is the trap the test guards"
+        );
+        assert_eq!(w.record_count, 0);
+
+        let second = w
+            .append_with_frame(&WalRecord::Insert(UnifiedNode::new(8)))
+            .unwrap()
+            .expect("chained");
+        assert_ne!(second, first, "each frame has its own hash");
+        assert_ne!(second, CHAIN_GENESIS);
+    }
+
+    #[test]
+    fn append_with_frame_matches_the_chain_head_without_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let mut w =
+            WalWriter::open_with_buffer(&path, crate::config::SyncMode::Periodic, 4096, None)
+                .unwrap();
+        let frame = w
+            .append_with_frame(&WalRecord::Insert(UnifiedNode::new(1)))
+            .unwrap()
+            .expect("chained");
+        assert_eq!(
+            frame, w.chain_head,
+            "the returned hash IS the frame's chain link"
+        );
+        // `append` keeps its contract and the chain keeps advancing.
+        w.append(&WalRecord::Insert(UnifiedNode::new(2))).unwrap();
+        assert_ne!(w.chain_head, frame);
     }
 
     #[test]
@@ -3298,6 +3785,62 @@ mod tests {
         }
     }
 
+    /// VER-01 public report: a clean shard aggregates to `ok` and keeps the
+    /// per-shard verdict + declared limits (the shape the MCP tool serves).
+    #[test]
+    fn wal_chain_report_clean_shard_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clean.wal");
+        write_chain_wal(&path, 3);
+
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&path, 1).unwrap();
+        let report = WalChainReport::from_shards(&path, reports, incoherence);
+
+        assert!(report.ok, "clean chain must be ok: {report:?}");
+        assert!(report.shard_counts_coherent);
+        assert_eq!(report.shards.len(), 1);
+        assert_eq!(report.shards[0].status, "verified");
+        assert_eq!(report.shards[0].records, 3);
+        assert_eq!(report.shards[0].offset, None);
+        assert_eq!(report.shards[0].record, None);
+        assert!(
+            !report.limits.is_empty(),
+            "limits are declared, never silent"
+        );
+    }
+
+    /// VER-01 public report: a broken chain is never `ok`, and the offending
+    /// position crosses the boundary instead of being flattened away.
+    #[test]
+    fn wal_chain_report_tampered_shard_is_not_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("removed.wal");
+        write_chain_wal(&path, 4);
+        let bytes = std::fs::read(&path).unwrap();
+        let frames = chained_frame_bounds(&bytes);
+        let mut tampered = Vec::with_capacity(bytes.len());
+        tampered.extend_from_slice(&bytes[..frames[1].0]);
+        tampered.extend_from_slice(&bytes[frames[2].0..]);
+        std::fs::write(&path, &tampered).unwrap();
+
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&path, 1).unwrap();
+        let report = WalChainReport::from_shards(&path, reports, incoherence);
+
+        assert!(!report.ok, "a broken chain is never ok: {report:?}");
+        assert_eq!(report.shards[0].status, "tampered");
+        assert_eq!(report.shards[0].offset, Some(frames[1].0 as u64));
+        assert_eq!(report.shards[0].record, Some(2));
+        assert!(
+            report.shards[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("link broken"),
+            "reason must survive: {:?}",
+            report.shards[0].reason
+        );
+    }
+
     #[test]
     fn wal_chain_continues_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -3378,6 +3921,40 @@ mod tests {
         assert_eq!(count, 2, "legacy framing append must replay");
     }
 
+    /// Anti-bypass (FIND-189): the chain is a property of the on-disk format,
+    /// never of a runtime setting. A fresh writer with no chain-related flags
+    /// (there is no chain setting to pass) produces a frame **with** the chain
+    /// tail (a 64-byte-shorter frame would mean an opt-out appeared), while a
+    /// pre-chain file keeps the legacy layout only because its format version
+    /// says so (`wal_writer_keeps_legacy_framing_on_v2_file`).
+    #[test]
+    fn wal_writer_always_chains_new_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        {
+            let mut w = WalWriter::open(&path, crate::config::SyncMode::Never).unwrap();
+            w.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
+            w.sync().unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let header = WalHeader::deserialize(&bytes[..WalHeader::SIZE]).unwrap();
+        assert!(
+            is_chained(header.base.format_version),
+            "a fresh segment is chained: format v{}",
+            header.base.format_version
+        );
+        let payload_len = u32::from_le_bytes(
+            bytes[WalHeader::SIZE..WalHeader::SIZE + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        assert_eq!(
+            bytes.len(),
+            WalHeader::SIZE + 4 + payload_len + 4 + CHAIN_FRAME_EXTRA,
+            "the on-disk frame carries prev_hash ‖ record_hash (no opt-out)"
+        );
+    }
+
     #[test]
     fn wal_chain_verify_reports_incomplete_tail_not_tamper() {
         let dir = tempfile::tempdir().unwrap();
@@ -3396,6 +3973,18 @@ mod tests {
             report.status
         );
         assert!(report.status.is_ok());
+
+        // The public projection keeps the same semantics: ok, offset only.
+        let (reports, incoherence) = crate::wal_sharded::verify_shards(&path, 1).unwrap();
+        let chain = WalChainReport::from_shards(&path, reports, incoherence);
+        assert!(
+            chain.ok,
+            "a crash tail is not an integrity failure: {chain:?}"
+        );
+        assert_eq!(chain.shards[0].status, "incomplete_tail");
+        assert!(chain.shards[0].offset.is_some(), "the tail offset survives");
+        assert_eq!(chain.shards[0].record, None);
+        assert_eq!(chain.shards[0].reason, None);
     }
 
     #[test]
@@ -3671,6 +4260,290 @@ mod tests {
             live,
             std::collections::HashSet::from([2u128]),
             "the replayed state must be identical after the redaction"
+        );
+    }
+    /// FIND-1045: with NO explicit threshold, `Periodic` must not sync on
+    /// the first records — it syncs once the count since the last sync
+    /// reaches `DEFAULT_PERIODIC_THRESHOLD` (128), and not before.
+    #[test]
+    fn test_periodic_default_threshold_syncs_at_128() {
+        use crate::config::SyncMode;
+        // FIND-1045 review R3: pin the value itself — a relative test would
+        // stay green if the constant moved while the docs (128) rotted.
+        assert_eq!(WalWriter::DEFAULT_PERIODIC_THRESHOLD, 128);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("vanta.wal");
+        let mut w = WalWriter::open(&dir, SyncMode::Periodic).unwrap();
+        let below = WalWriter::DEFAULT_PERIODIC_THRESHOLD - 1;
+        for i in 0..below {
+            w.append(&WalRecord::Insert(UnifiedNode::new(i as u128)))
+                .unwrap();
+        }
+        assert_eq!(
+            w.records_since_sync, below,
+            "no auto-sync below the default threshold"
+        );
+        w.append(&WalRecord::Insert(UnifiedNode::new(below as u128)))
+            .unwrap();
+        assert_eq!(
+            w.records_since_sync, 0,
+            "auto-sync fires exactly at the default threshold"
+        );
+    }
+
+    // ─── FIND-1120: symmetric record cap + oversized vs corrupt ──────
+
+    /// WARN-level sink for the tests that assert on emitted warnings.
+    #[derive(Clone, Default)]
+    struct CaptureWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("capture buffer")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+        type Writer = CaptureWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Run `f` under a scoped WARN subscriber and return what it logged.
+    fn capture_warnings<F: FnOnce()>(f: F) -> String {
+        let sink = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(sink.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = sink.0.lock().expect("capture buffer").clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// A node whose serialized WAL payload alone exceeds the cap.
+    fn oversized_record() -> WalRecord {
+        let mut node = UnifiedNode::new(1);
+        node.ext_metadata
+            .insert("blob".to_string(), vec![0u8; MAX_WAL_RECORD_BYTES]);
+        WalRecord::Insert(node)
+    }
+
+    #[test]
+    fn record_len_cap_is_inclusive_at_the_limit() {
+        assert!(
+            check_wal_record_len(MAX_WAL_RECORD_BYTES as u64).is_ok(),
+            "the cap itself is a valid length"
+        );
+        let err = check_wal_record_len(MAX_WAL_RECORD_BYTES as u64 + 1).unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "got: {err}");
+        assert!(
+            err.to_string().contains("MAX_WAL_RECORD_BYTES"),
+            "the error must name the limit: {err}"
+        );
+    }
+
+    /// The cap is inclusive end to end: a record whose serialized payload is
+    /// exactly `MAX_WAL_RECORD_BYTES` is written, read back and replayed.
+    #[test]
+    fn append_accepts_a_record_at_the_cap_and_replays_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("vanta.wal");
+
+        // Calibrate the blob so the serialized record lands exactly on the cap.
+        let mut node = UnifiedNode::new(1);
+        node.ext_metadata
+            .insert("blob".to_string(), vec![0u8; MAX_WAL_RECORD_BYTES]);
+        let overhead = postcard::to_allocvec(&WalRecord::Insert(node.clone()))
+            .unwrap()
+            .len()
+            - MAX_WAL_RECORD_BYTES;
+        node.ext_metadata.insert(
+            "blob".to_string(),
+            vec![0u8; MAX_WAL_RECORD_BYTES - overhead],
+        );
+        let record = WalRecord::Insert(node);
+        assert_eq!(
+            postcard::to_allocvec(&record).unwrap().len(),
+            MAX_WAL_RECORD_BYTES,
+            "the fixture must sit exactly on the cap"
+        );
+
+        let mut w = WalWriter::open(&path, crate::config::SyncMode::Periodic).unwrap();
+        w.append(&record).unwrap();
+        w.sync().unwrap();
+        drop(w);
+
+        let mut r = WalReader::open(&path).unwrap();
+        let replayed = r
+            .next_record()
+            .unwrap()
+            .expect("a record at the cap must be readable");
+        assert_eq!(
+            postcard::to_allocvec(&replayed).unwrap().len(),
+            MAX_WAL_RECORD_BYTES
+        );
+        assert!(r.next_record().unwrap().is_none(), "exactly one record");
+    }
+
+    #[test]
+    fn append_rejects_a_record_over_the_cap_and_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("vanta.wal");
+        let mut w = WalWriter::open(&path, crate::config::SyncMode::Periodic).unwrap();
+
+        let err = w.append(&oversized_record()).unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "got: {err}");
+        w.sync().unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            WalHeader::SIZE as u64,
+            "a rejected record must not leave bytes behind"
+        );
+        assert_eq!(w.record_count(), 0);
+        assert_eq!(w.chain_head, CHAIN_GENESIS);
+    }
+
+    #[test]
+    fn batch_append_rejects_an_oversized_record_before_writing_any() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("vanta.wal");
+        let mut w = WalWriter::open(&path, crate::config::SyncMode::Periodic).unwrap();
+
+        let records = vec![WalRecord::Insert(UnifiedNode::new(1)), oversized_record()];
+        let err = w.batch_append(&records).unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "got: {err}");
+        w.sync().unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            WalHeader::SIZE as u64,
+            "the whole batch is refused before any byte is written"
+        );
+        assert_eq!(
+            w.record_count(),
+            0,
+            "no record of the rejected batch counts"
+        );
+        assert_eq!(
+            w.chain_head, CHAIN_GENESIS,
+            "the rejected batch must not advance the chain head"
+        );
+    }
+
+    #[test]
+    fn verify_reports_an_oversized_length_prefix_as_oversized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("oversized.wal");
+        let mut bytes = WalHeader::new(WAL_FORMAT_VERSION as u32)
+            .serialize()
+            .to_vec();
+        bytes.extend_from_slice(&((MAX_WAL_RECORD_BYTES as u32) + 1).to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 100]); // past the minimum-frame check
+        std::fs::write(&path, &bytes).unwrap();
+
+        let report = verify_wal_file(&path).unwrap();
+        match &report.status {
+            WalVerifyStatus::Corrupt { reason, .. } => {
+                assert!(reason.contains("MAX_WAL_RECORD_BYTES"), "reason: {reason}");
+                assert!(reason.contains("oversized"), "reason: {reason}");
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_reports_a_zero_length_prefix_as_invalid_not_oversized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("zero.wal");
+        let mut bytes = WalHeader::new(WAL_FORMAT_VERSION as u32)
+            .serialize()
+            .to_vec();
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 100]); // past the minimum-frame check
+        std::fs::write(&path, &bytes).unwrap();
+
+        let report = verify_wal_file(&path).unwrap();
+        match &report.status {
+            WalVerifyStatus::Corrupt { reason, .. } => {
+                assert!(
+                    reason.contains("invalid record length prefix: 0"),
+                    "reason: {reason}"
+                );
+                assert!(
+                    !reason.contains("MAX_WAL_RECORD_BYTES"),
+                    "a zero prefix is not an oversized one: {reason}"
+                );
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reader_warns_oversized_and_still_resynchronizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+
+        // Two valid records, then break the FIRST one's length prefix into an
+        // oversized value: scan-forward must resync at record 2.
+        {
+            let mut w = WalWriter::open(&path, crate::config::SyncMode::Periodic).unwrap();
+            w.append(&WalRecord::Insert(UnifiedNode::new(1))).unwrap();
+            w.append(&WalRecord::Insert(UnifiedNode::new(2))).unwrap();
+            w.sync().unwrap();
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[WalHeader::SIZE..WalHeader::SIZE + 4]
+            .copy_from_slice(&((MAX_WAL_RECORD_BYTES as u32) + 1).to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+
+        let mut r = WalReader::open(&path).unwrap();
+        let captured = capture_warnings(|| {
+            let record = r.next_record().unwrap();
+            assert!(
+                matches!(record, Some(WalRecord::Insert(n)) if n.id == 2),
+                "scan-forward must resync at the next valid record"
+            );
+        });
+        assert!(
+            captured.contains("MAX_WAL_RECORD_BYTES"),
+            "the oversized prefix must be named, not reported as generic corruption: {captured}"
+        );
+    }
+
+    #[test]
+    fn opening_with_sync_mode_never_warns_with_the_alternatives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("never.wal");
+        let captured = capture_warnings(|| {
+            let writer = WalWriter::open(&path, crate::config::SyncMode::Never).unwrap();
+            drop(writer);
+        });
+        assert!(captured.contains("SyncMode::Never"), "captured: {captured}");
+        assert!(
+            captured.contains("SyncMode::Periodic") && captured.contains("SyncMode::Always"),
+            "the warning must name the safer alternatives: {captured}"
+        );
+
+        // Control: the default mode stays quiet.
+        let quiet_path = tmp.path().join("periodic.wal");
+        let captured = capture_warnings(|| {
+            let writer = WalWriter::open(&quiet_path, crate::config::SyncMode::Periodic).unwrap();
+            drop(writer);
+        });
+        assert!(
+            !captured.contains("SyncMode::Never"),
+            "the default mode must not warn: {captured}"
         );
     }
 }
@@ -4491,5 +5364,104 @@ mod encryption_tests {
         assert_eq!(all.len(), 200);
         let unique: std::collections::HashSet<&[u8; 12]> = all.iter().collect();
         assert_eq!(unique.len(), 200, "a nonce repeated across shards");
+    }
+
+    // ─── FIND-1120: the cap on the encrypted path ───────────────────
+
+    /// The encrypted writer refuses a frame whose AEAD blob would exceed the
+    /// cap the reader enforces (`ct_len` = plaintext + 16B tag).
+    #[test]
+    fn wal_v4_append_rejects_a_record_over_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = wal_path(dir.path());
+        let crypto = WalCrypto::open(dir.path(), &master(0x95)).unwrap();
+        let mut w =
+            WalWriter::open_encrypted(&path, crate::config::SyncMode::Periodic, crypto).unwrap();
+
+        let mut node = UnifiedNode::new(1);
+        node.ext_metadata.insert(
+            "blob".to_string(),
+            vec![0u8; MAX_WAL_RECORD_BYTES - V4_MIN_BLOB as usize],
+        );
+        let err = w.append(&WalRecord::Insert(node)).unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "got: {err}");
+        w.sync().unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            WalHeader::SIZE as u64,
+            "a rejected frame must not leave bytes behind"
+        );
+    }
+
+    /// `verify` names the oversized ciphertext prefix instead of reporting a
+    /// generic invalid one.
+    #[test]
+    fn wal_v4_verify_reports_an_oversized_ciphertext_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oversized_v4.wal");
+        let mut bytes = WalHeader::new(WAL_ENCRYPTED_FORMAT_VERSION as u32)
+            .serialize()
+            .to_vec();
+        bytes.extend_from_slice(&((MAX_WAL_RECORD_BYTES as u32) + 1).to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 8 + 12]); // crc + nonce
+        bytes.extend_from_slice(&[0u8; 100]); // past the minimum-frame check
+        std::fs::write(&path, &bytes).unwrap();
+
+        let report = verify_wal_file(&path).unwrap();
+        match &report.status {
+            WalVerifyStatus::Corrupt { reason, .. } => {
+                assert!(reason.contains("MAX_WAL_RECORD_BYTES"), "reason: {reason}");
+                assert!(reason.contains("oversized"), "reason: {reason}");
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    /// The cap applies to the AEAD blob (`ct = plaintext + 16B tag`), not just
+    /// to the plaintext: a payload of exactly the cap is still refused, and
+    /// `ct` of exactly the cap is accepted (inclusive).
+    #[test]
+    fn wal_v4_frame_cap_counts_the_aead_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut crypto = WalCrypto::open(dir.path(), &master(0x96)).unwrap();
+        let identifier = wal_identifier(Path::new("vanta.wal"));
+
+        let oversized_payload = vec![0u8; MAX_WAL_RECORD_BYTES];
+        let err = crypto
+            .frame(&identifier, &oversized_payload, 0, &CHAIN_GENESIS)
+            .unwrap_err();
+        assert!(matches!(err, Error::Validation { .. }), "got: {err}");
+
+        // ct == MAX exactly: the cap is inclusive.
+        let at_cap_payload = vec![0u8; MAX_WAL_RECORD_BYTES - V4_MIN_BLOB as usize];
+        let (frame, _) = crypto
+            .frame(&identifier, &at_cap_payload, 1, &CHAIN_GENESIS)
+            .expect("the cap is inclusive on the ciphertext length");
+        let ct_len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
+        assert_eq!(ct_len, MAX_WAL_RECORD_BYTES);
+    }
+
+    /// The replay/recovery path of an encrypted WAL applies the same cap: an
+    /// oversized blob is a damaged tail (never a `MAX+1` allocation).
+    #[test]
+    fn wal_v4_replay_treats_an_oversized_ciphertext_prefix_as_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.wal");
+        let mut bytes = WalHeader::new(WAL_ENCRYPTED_FORMAT_VERSION as u32)
+            .serialize()
+            .to_vec();
+        bytes.extend_from_slice(&((MAX_WAL_RECORD_BYTES as u32) + 1).to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 8 + 12]); // crc + nonce
+        bytes.extend_from_slice(&[0u8; 100]); // past the minimum-frame check
+        std::fs::write(&path, &bytes).unwrap();
+
+        let key = WalKey {
+            cipher: Cipher::new(&master(0x97)),
+        };
+        let mut reader = WalReader::open_with_key(&path, key).unwrap();
+        assert!(
+            reader.next_record().unwrap().is_none(),
+            "an oversized blob ends the replay as a damaged tail"
+        );
     }
 }

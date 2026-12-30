@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe anything-llm: recibo de ingesta por proyección, freshness por revisión, scope por transporte, manifest de entrega, consentimiento de egress, resultado de extracción y selección completa"
 tags: [extraccion, backlog, anything-llm]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\anything-llm` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `Mintplex-Labs/anything-llm` en esa ruta (rama `master`, SHA `308b27662b2f6fd4947791d61c797945c609fcbc`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Anything-LLM
 

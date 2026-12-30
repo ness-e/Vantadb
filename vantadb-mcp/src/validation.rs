@@ -47,7 +47,7 @@ pub(crate) fn validate_identifier(
 /// `mmd/s1/history` → IQL table `mmd_s1_history`), so they should keep
 /// using the permissive `validate_identifier`. File paths (e.g.
 /// `bulk_import_file.path`) use [`validate_safe_path`], which allows `/`
-/// but blocks `..` and null bytes.
+/// in relative paths but blocks `..`, absolute paths, and null bytes.
 pub(crate) fn validate_path_segment(
     value: &str,
     label: &str,
@@ -71,20 +71,30 @@ pub(crate) fn validate_path_segment(
     Ok(())
 }
 
-/// MCP-34: validator for filesystem paths the MCP layer passes through to
-/// the host filesystem (e.g. `bulk_import_file.path`). Allows `/` (legitimate
-/// path separator) but blocks `..` (parent-directory traversal), null bytes,
-/// and Windows-style `\` separators (so cross-platform clients can't sneak
-/// in a Windows-only escape on a Unix host). The file-IO layer enforces
-/// existence — this guard only shapes the surface.
+/// MCP-34 + FIND-1043: validator for filesystem paths the MCP layer passes
+/// through to the host filesystem (e.g. `bulk_import_file.path`). Allows `/`
+/// as a separator in RELATIVE paths, but blocks `..` (parent-directory
+/// traversal), null bytes, Windows-style `\` separators (so cross-platform
+/// clients can't sneak in a Windows-only escape on a Unix host), and
+/// ABSOLUTE paths (POSIX `/...`, Windows drive `C:...`/`C:/...`, UNC
+/// `//server/...`) — the MCP `path` parameter is model/tool-generated
+/// input, i.e. untrusted, so it may only name files relative to the server
+/// working directory. The file-IO layer enforces existence and the size
+/// cap — this guard only shapes the surface.
 pub(crate) fn validate_safe_path(value: &str, label: &str, max_len: usize) -> Result<(), McpError> {
     validate_identifier(value, label, max_len)?;
-    if value.contains('\0')
+    // FIND-1043: absolute forms — POSIX root, Windows drive (absolute or
+    // drive-relative), and UNC shares (also caught by the leading-`/` rule).
+    let bytes = value.as_bytes();
+    let is_absolute = value.starts_with('/')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    if is_absolute
+        || value.contains('\0')
         || value.contains('\\')
         || value.split(['/', '\\']).any(|seg| seg == "..")
     {
         return Err(McpError::validation(format!(
-            "'{label}' must be a safe filesystem path (no '..', '\\', or null bytes)"
+            "'{label}' must be a safe filesystem path (no '..', '\\', null bytes, or absolute paths)"
         )));
     }
     Ok(())
@@ -304,24 +314,62 @@ pub(crate) fn parse_metadata(
     Ok(meta)
 }
 
-/// Parse a JSON `filters` object into an operator-based `MemoryFilter`,
-/// accepting BOTH published filter formats (AUD-048 — unified semantics with
-/// the CLI channel):
+/// Parse a JSON `filters` object into an operator-based `MemoryFilter`, plus
+/// an optional `$or` group ([`FilterAny`](vantadb::sdk::FilterAny)), accepting
+/// BOTH published filter formats (AUD-048 — unified semantics with the CLI
+/// channel):
 ///
 /// - Flat values `{"field": value}` → implicit equality (`$eq`). This is the
 ///   MCP's long-published form and keeps working unchanged.
 /// - Operator objects `{"field": {"$eq": v}}` / `{"field": {"$gt": v}}` etc.
 ///   → explicit operators, matching the CLI's `parse_filter_json`.
+/// - `$or` (FIND-180) → `{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}`:
+///   OR of AND-clauses, each branch using the same flat/operator grammar. One
+///   level only (a branch cannot nest `$or`), at least one non-empty branch, at
+///   most [`MAX_FILTER_ANY_BRANCHES`](vantadb::sdk::MAX_FILTER_ANY_BRANCHES).
 ///
 /// Any object value whose keys are not known operators is rejected explicitly
 /// (never silently ignored), same error contract as the CLI channel.
 pub(crate) fn parse_filter_ops(
     obj: &serde_json::Map<String, Value>,
-) -> Result<vantadb::sdk::MemoryFilter, McpError> {
-    use vantadb::sdk::{FilterOp, MemoryFilterItem};
+) -> Result<(vantadb::sdk::MemoryFilter, Option<vantadb::sdk::FilterAny>), McpError> {
+    use vantadb::sdk::{FilterAny, FilterOp, MemoryFilterItem, MAX_FILTER_ANY_BRANCHES};
 
     let mut ops = Vec::with_capacity(obj.len());
+    let mut any_branches: Vec<vantadb::sdk::MemoryFilter> = Vec::new();
+    let mut saw_or = false;
     for (field, spec) in obj {
+        if field == "$or" {
+            saw_or = true;
+            let branches = spec.as_array().ok_or_else(|| {
+                McpError::invalid_params("'$or' must be an array of filter objects")
+            })?;
+            if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                return Err(McpError::validation(format!(
+                    "'$or' accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                    branches.len()
+                )));
+            }
+            for branch in branches {
+                let branch_obj = branch.as_object().ok_or_else(|| {
+                    McpError::invalid_params("each '$or' branch must be a filter object")
+                })?;
+                let (branch_ops, nested) = parse_filter_ops(branch_obj)?;
+                if nested.is_some() {
+                    return Err(McpError::invalid_params(
+                        "'$or' cannot be nested inside a '$or' branch",
+                    ));
+                }
+                any_branches.push(branch_ops);
+            }
+            continue;
+        }
+        if field.starts_with('$') {
+            return Err(McpError::invalid_params(format!(
+                "Unknown filter operator '{field}'. Supported: $or (group), $eq, $neq, $gt, $gte, $lt, $lte"
+            )));
+        }
+
         let Some(spec_obj) = spec.as_object() else {
             // Flat value → implicit equality (MCP published flat form).
             ops.push(MemoryFilterItem {
@@ -354,7 +402,15 @@ pub(crate) fn parse_filter_ops(
             });
         }
     }
-    Ok(ops)
+    let any = if saw_or {
+        let any = FilterAny::Any(any_branches);
+        any.validate()
+            .map_err(|e| McpError::validation(e.to_string()))?;
+        Some(any)
+    } else {
+        None
+    };
+    Ok((ops, any))
 }
 
 /// Parse a graph node id from a JSON-RPC value.
@@ -1022,18 +1078,18 @@ mod tests {
     #[test]
     fn validate_safe_path_allows_slash_blocks_traversal() {
         let max_len = 4096;
-        // Legitimate paths pass.
+        // Legitimate relative paths pass.
         for ok in [
             "./local/file.vdbdump",
             "abs/path/to/file.vdbdump",
-            "C:/Users/x/file.bin", // windows-style with / also fine
             "simple.bin",
             "a/b/c/d/e.vdbdump",
         ] {
             validate_safe_path(ok, "path", max_len)
                 .unwrap_or_else(|e| panic!("{ok:?} should pass, got error: {}", e.message));
         }
-        // '..' segments, '\', and null bytes are rejected.
+        // '..' segments, '\', null bytes, and ABSOLUTE paths (FIND-1043:
+        // POSIX root, Windows drive absolute/drive-relative, UNC) rejected.
         for bad in [
             "../escape",
             "a/../../escape",
@@ -1041,6 +1097,11 @@ mod tests {
             "has\\backslash",
             "with\0null",
             "/abs/../../etc",
+            "/etc/passwd",
+            "//server/share/file.bin",
+            "C:/Users/x/file.bin",
+            "C:evil.bin",
+            "c:/windows/win.ini",
         ] {
             let err =
                 validate_safe_path(bad, "path", max_len).expect_err("unsafe path must be rejected");

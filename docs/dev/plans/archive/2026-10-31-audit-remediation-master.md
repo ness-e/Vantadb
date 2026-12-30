@@ -60,7 +60,7 @@ node scripts/docs/check-docs.mjs
 
 ---
 
-### Tareas en Detalle
+## Tareas en Detalle
 
 ### AUDIT-01: Reparación de Calidad de Recuperación en LongMemEval
 - **Problema:** En las evaluaciones de `LongMemEval`, los embeddings sintéticos o modelos remotos no acoplados introducen latencias elevadas o fallas de contexto. El chunking previo por longitud de caracteres fragmentaba mensajes conversacionales entre turnos, degradando el recall de aguja en pajar.

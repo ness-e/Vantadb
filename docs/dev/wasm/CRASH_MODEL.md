@@ -9,17 +9,17 @@ tags: [vantadb, wasm, crash-model, durability]
 
 # WASM Crash and Durability Model
 
-> Last reviewed: 2026-08-22 — sync post-PERF-08 (differential persistence, `vantadb-wasm/src/lib.rs`).
+> Last reviewed: 2026-08-22 — sync post-PERF-08 (differential persistence, `vantadb/wasm/src/lib.rs`).
 
 ## Persistence Model
 
 - Data lives in WASM linear memory until explicitly saved.
-- Since PERF-08, `save()` (OPFS) and `save_idb()` (IndexedDB) use **differential persistence** via `PersistCache` (`vantadb-wasm/src/lib.rs:265-299`). Only records whose `version` changed — or that were deleted — since the last successful persist are re-serialized; unchanged records reuse their cached JSON string (`persist_payload`, `vantadb-wasm/src/lib.rs:661-720`).
-- **What is serialized:** the dirty set (`put`/`delete` and other mutation entry points feed it) plus deletions. If nothing changed since the last persist, the file write is skipped entirely (`vantadb-wasm/src/lib.rs:743`, `:761`). A failed write invalidates the cache so the next save does a full rebuild instead of silently skipping (`vantadb-wasm/src/lib.rs:736-739`, `:756-757`).
-- **Bulk operations** whose changed keys are not individually known (import/bulk/reindex/purge) mark the cache invalid (`cache_invalid`) and force a one-time full rebuild + rewrite on the next save (`vantadb-wasm/src/lib.rs:276-288`, `:671-684`).
+- Since PERF-08, `save()` (OPFS) and `save_idb()` (IndexedDB) use **differential persistence** via `PersistCache` (`vantadb/wasm/src/lib.rs:265-299`). Only records whose `version` changed — or that were deleted — since the last successful persist are re-serialized; unchanged records reuse their cached JSON string (`persist_payload`, `vantadb/wasm/src/lib.rs:661-720`).
+- **What is serialized:** the dirty set (`put`/`delete` and other mutation entry points feed it) plus deletions. If nothing changed since the last persist, the file write is skipped entirely (`vantadb/wasm/src/lib.rs:743`, `:761`). A failed write invalidates the cache so the next save does a full rebuild instead of silently skipping (`vantadb/wasm/src/lib.rs:736-739`, `:756-757`).
+- **Bulk operations** whose changed keys are not individually known (import/bulk/reindex/purge) mark the cache invalid (`cache_invalid`) and force a one-time full rebuild + rewrite on the next save (`vantadb/wasm/src/lib.rs:276-288`, `:671-684`).
 - The output is always a complete `db_state.json`: a valid `Vec<VantaMemoryRecord>` JSON array, byte-for-byte loadable by `load()`/`load_idb()`. "Differential" refers to serialization cost only — there is no append-only delta log; whenever anything changed, the whole snapshot file is rewritten.
 - No WAL, no crash recovery, no `fsync` guarantees.
-- `load()` / `load_idb()` parse `db_state.json` back into memory via `import_records()` and seed the cache from the loaded snapshot, so the next `save` is a no-op unless a mutation occurs (`populate_cache_from_records`, `vantadb-wasm/src/lib.rs:625-650`).
+- `load()` / `load_idb()` parse `db_state.json` back into memory via `import_records()` and seed the cache from the loaded snapshot, so the next `save` is a no-op unless a mutation occurs (`populate_cache_from_records`, `vantadb/wasm/src/lib.rs:625-650`).
 
 ## Storage Backend Comparison
 
@@ -78,6 +78,6 @@ Differential persistence changes *when* work happens, not the durability model. 
 
 - [WASM Storage Review](../architecture/WASM_STORAGE_REVIEW.md) — Full gap analysis with recommendations
 - [ADR-0008](../architecture/adr/ADR-0008-wasm-support-strategy.md) — WASM architecture decisions
-- `vantadb-wasm/src/opfs.rs` — OPFS backend implementation
-- `vantadb-wasm/src/idb.rs` — IndexedDB backend implementation
-- `vantadb-wasm/src/worker.rs` — Worker bridge implementation
+- `vantadb/wasm/src/opfs.rs` — OPFS backend implementation
+- `vantadb/wasm/src/idb.rs` — IndexedDB backend implementation
+- `vantadb/wasm/src/worker.rs` — Worker bridge implementation

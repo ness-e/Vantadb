@@ -4,7 +4,7 @@ kind: runbook
 status: active
 description: Cuatro jobs independientes que miden cuatro números que antes no se medían
 tags: [vantadb, ci, gate-docs, documentation]
-related: [.github/workflows/gate-docs-links.yml, RULES.md, gate-docs-21.md, TRIGGERS.md]
+related: [.github/workflows/gate-docs-links.yml, RULES.md, docs-gates.md, TRIGGERS.md]
 ---
 
 # `gate-docs-links.yml` — GATE: Docs — Links, Schema, Indexes

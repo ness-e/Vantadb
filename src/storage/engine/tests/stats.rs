@@ -272,6 +272,7 @@ fn test_check_pressure_governor_watermark() {
     };
     let engine = StorageEngine::open_with_config(":memory:", Some(config)).unwrap();
     engine
+        .governors
         .memory_governor
         .as_ref()
         .unwrap()

@@ -5,6 +5,8 @@ status: proposed
 description: "Lectura estática de grafos enriquecidos, fingerprints, contexto y visor de Understand Anything para conectores opcionales de VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\Understand-Anything` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `Egonex-AI/Understand-Anything` en esa ruta (rama `main`, SHA `a6ea4024767df85ce4f99140d4f12ecfc5a81eb6`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Understand Anything: semántica y exploración sobre evidencia canónica
 

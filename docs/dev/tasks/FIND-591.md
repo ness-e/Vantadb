@@ -1,6 +1,7 @@
 ---
 title: "FIND-591 — Eliminar casts desalineados en decodificación de vectores + Miri con `encryption`"
 kind: task
+status: active
 ---
 
 # FIND-591 — Eliminar casts desalineados en decodificación de vectores + Miri con `encryption`

@@ -7,16 +7,16 @@ use crate::error::{ChainedError, Error, Result};
 use crate::node::{UnifiedNode, VectorRepresentations};
 use crate::parser::parse_statement;
 use crate::query::{
-    DeleteStatement, InsertMessageStatement, InsertStatement, LogicalOperator, LogicalPlan, Query,
-    RelateStatement, SelectStatement, Statement, UpdateStatement,
+    DeleteStatement, InsertMessageStatement, InsertStatement, LogicalOperator, LogicalPlan,
+    MemoryFilters, Query, RelateStatement, SelectStatement, Statement, UpdateStatement,
 };
 use crate::storage::StorageEngine;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(feature = "remote-inference")]
-use crate::sdk::serialization::{EMBED_STATUS_FAILED, EMBED_STATUS_SYNTHETIC, FIELD_EMBED_STATUS};
+use crate::node::memory_schema::{EMBED_STATUS_FAILED, EMBED_STATUS_SYNTHETIC, FIELD_EMBED_STATUS};
 #[cfg(not(feature = "remote-inference"))]
-use crate::sdk::serialization::{EMBED_STATUS_UNAVAILABLE, FIELD_EMBED_STATUS};
+use crate::node::memory_schema::{EMBED_STATUS_UNAVAILABLE, FIELD_EMBED_STATUS};
 
 const GIB: usize = 1024 * 1024 * 1024;
 
@@ -184,6 +184,17 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
             if head.starts_with("SIGUE") {
                 return "malformed SIGUE traversal clause: expected `SIGUE <min>..<max> \"<label>\"` with min <= max and both depths in range".to_string();
             }
+            // FIND-1133: a present memory-filter keyword commits — a malformed
+            // window/confidence/polarity is reported, never silently dropped.
+            if head.starts_with("VALID") {
+                return "invalid valid-time window: expected `VALID FROM <from_ms> TO <to_ms>` with from_ms < to_ms".to_string();
+            }
+            if head.starts_with("MIN CONFIDENCE") {
+                return "invalid min confidence: expected `MIN CONFIDENCE <score>` with score in [0.0, 1.0]".to_string();
+            }
+            if head.starts_with("KEEP") || head.starts_with("HIDE") {
+                return "malformed or duplicated memory filter: expected `KEEP|HIDE QUARANTINED` or `KEEP|HIDE SUPERSEDED`".to_string();
+            }
             // FIND-522: `min` is a cosine-similarity threshold — outside
             // [0, 1] it can never (or always) match, silently.
             if head.starts_with("min") {
@@ -203,23 +214,29 @@ fn iql_parse_error_message(err: &nom::Err<nom::error::Error<&str>>) -> String {
         if inner.code == nom::error::ErrorKind::Fail {
             let head = inner.input.trim_start();
             if head.starts_with("GROUP BY") {
-                return "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM) and a group field that does not collide with an aggregate output name".to_string();
+                return "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM/AVG/MIN/MAX), distinct fields, and no field colliding with an aggregate output name".to_string();
+            }
+            if head.starts_with("HAVING") {
+                return "invalid HAVING clause: requires at least one aggregate function and a field that is an aggregate output name or a group field".to_string();
             }
             if head.starts_with("AS OF") {
                 return "AS OF is not supported with aggregation queries".to_string();
             }
-            if head.starts_with("LIMIT") || head.starts_with("OFFSET") {
-                return "LIMIT/OFFSET are not supported with aggregation queries".to_string();
-            }
             if head.starts_with("FROM") || head.starts_with("MATCH") {
-                return "aggregation (COUNT/SUM/GROUP BY) is only supported in SELECT queries"
+                return "aggregation (COUNT/SUM/AVG/MIN/MAX/GROUP BY/HAVING) is only supported in SELECT queries"
                     .to_string();
-            }
-            if head.starts_with(',') {
-                return "only a single GROUP BY field is supported".to_string();
             }
             if head.starts_with("SELECT") {
                 return "cannot mix plain fields and aggregate functions in SELECT; group keys come from GROUP BY".to_string();
+            }
+            // FIND-1133: the memory-record view filters run post-plan, over
+            // synthetic aggregate rows → loud rejection (same rule as AS OF).
+            if head.starts_with("VALID")
+                || head.starts_with("MIN CONFIDENCE")
+                || head.starts_with("KEEP")
+                || head.starts_with("HIDE")
+            {
+                return "memory filters are not supported with aggregation queries".to_string();
             }
             return "invalid aggregation syntax".to_string();
         }
@@ -393,18 +410,31 @@ impl<'a> Executor<'a> {
     }
 
     /// Parse and execute a hybrid (IQL) query string.
+    ///
+    /// FIND-1047: this is the single query funnel — HTTP handler, MCP tools,
+    /// Python/CLI bindings and the embedded SDK all route here — so the
+    /// canonical `QUERY_LATENCY` sample is recorded here, once per call
+    /// (success or error), instead of only in the HTTP handler. The handler
+    /// used to record it; embedded/MCP deployments were blind.
     #[tracing::instrument(skip(self), err)]
     pub fn execute_hybrid(&self, query_string: &str) -> Result<ExecutionResult> {
+        // `web_time` (not `std::time`) because this funnel is shared with the
+        // wasm32 build, where `std::time::Instant::now()` panics (unsupported).
+        let started = web_time::Instant::now();
         let trimmed = query_string.trim_start();
-        if trimmed.starts_with('(') {
+        let result = if trimmed.starts_with('(') {
             Err(Error::Iql(ChainedError::msg(
                 "LISP query execution is not supported (archived 2024-06). Use IQL syntax instead - see docs/api/IQL.md.",
             )))
         } else {
             // FIND-722: one formatter for both paths — this used to build the
             // `IqlParse` inline, so a binding's `parse()` had no way to reuse it.
-            self.execute_statement(parse_iql(trimmed)?)
-        }
+            // (`and_then`, not `?`: a parse error must still publish its latency
+            // sample below, exactly as the HTTP handler did.)
+            parse_iql(trimmed).and_then(|statement| self.execute_statement(statement))
+        };
+        crate::metrics::record_query_latency(started.elapsed().as_millis() as u64);
+        result
     }
 
     /// Execute a pre-parsed statement against the storage engine.
@@ -442,44 +472,75 @@ impl<'a> Executor<'a> {
         self.storage.check_pressure()
     }
 
-    /// SELECT path: logical plan → Volcano execution → valid-time filter.
+    /// SELECT path: logical plan → Volcano execution → shared read
+    /// post-processing.
     fn execute_select(&self, select: SelectStatement) -> Result<ExecutionResult> {
         let as_of_ms = select.as_of_ms;
+        let memory_filters = select.memory_filters;
         let plan = select.into_logical_plan();
         let nodes = self.execute_plan(plan)?;
-        Ok(ExecutionResult::Read(Self::filter_valid_at(
-            nodes, as_of_ms,
-        )))
+        Ok(Self::finish_read(nodes, as_of_ms, memory_filters))
     }
 
-    /// QUERY path: logical plan → execution → archaeological interception
-    /// filter + valid-time filter (`AS OF`, SCH-03).
+    /// QUERY path: logical plan → Volcano execution → shared read
+    /// post-processing.
     fn execute_query(&self, query: Query) -> Result<ExecutionResult> {
         let as_of_ms = query.as_of_ms;
+        let memory_filters = query.memory_filters;
         let plan = query.into_logical_plan();
         let nodes = self.execute_plan(plan)?;
+        Ok(Self::finish_read(nodes, as_of_ms, memory_filters))
+    }
+
+    /// The one post-plan pipeline every read spelling shares (FIND-1134:
+    /// `SELECT` used to skip the archaeological interception that `QUERY`
+    /// applied, so the same stored summary was hidden or returned depending
+    /// on the spelling of the query).
+    ///
+    /// Order is part of the contract: interception (confidence) runs BEFORE
+    /// the valid-time filter, exactly as `QUERY` always did. A summary that is
+    /// both low-confidence and outside its `AS OF` window is reported by the
+    /// interception warning instead of being dropped silently by time.
+    fn finish_read(
+        nodes: Vec<UnifiedNode>,
+        as_of_ms: Option<u64>,
+        memory_filters: MemoryFilters,
+    ) -> ExecutionResult {
         let nodes = Self::filter_low_confidence_summaries(nodes);
-        Ok(ExecutionResult::Read(Self::filter_valid_at(
-            nodes, as_of_ms,
-        )))
+        let nodes = Self::filter_valid_at(nodes, as_of_ms);
+        let nodes = Self::filter_memory_view(nodes, memory_filters);
+        ExecutionResult::Read(nodes)
     }
 
     /// Phase 30: Archaeological Interception (non-blocking).
+    ///
     /// Drops low-confidence `SemanticSummary` nodes from read results.
+    /// Synthetic aggregate rows ([`crate::physical_plan::SYNTHETIC_ROW_ID`])
+    /// are never intercepted: they are query output, not stored summaries,
+    /// and a `GROUP BY type` row can legitimately carry
+    /// `type = "SemanticSummary"`.
     fn filter_low_confidence_summaries(nodes: Vec<UnifiedNode>) -> Vec<UnifiedNode> {
         use crate::node::AccessStats;
+        // Confidence below which a summary is not trusted enough to return
+        // (Phase 30 supervised mode).
+        const LOW_CONFIDENCE: f32 = 0.4;
+        // Node-type marker of an LLM-produced summary record.
+        const SUMMARY_TYPE: &str = "SemanticSummary";
+
         let mut filtered_nodes = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let is_low_confidence_summary =
-                if let Some(crate::node::FieldValue::String(node_type)) =
-                    node.relational.get(crate::physical_plan::FIELD_TYPE)
-                {
-                    node_type == "SemanticSummary" && node.confidence_score() < 0.4
-                } else {
-                    false
-                };
+            let is_low_confidence_summary = node.id != crate::physical_plan::SYNTHETIC_ROW_ID
+                && matches!(
+                    node.relational.get(crate::physical_plan::FIELD_TYPE),
+                    Some(crate::node::FieldValue::String(node_type))
+                        if node_type == SUMMARY_TYPE
+                            && node.confidence_score() < LOW_CONFIDENCE
+                );
 
             if is_low_confidence_summary {
+                // Deliberately per intercepted node, not per returned row:
+                // only summaries under the bar warn, so this is the one place
+                // that explains a row the user asked for and did not get.
                 tracing::warn!(
                     "[Executor] Supervised mode: Low-confidence summary detected (ID {}). Skipping.",
                     node.id
@@ -516,14 +577,111 @@ impl<'a> Executor<'a> {
                 _ => None,
             }
         }
-        let valid_at = u64_field(node, crate::sdk::serialization::FIELD_VALID_AT_MS)
+        let valid_at = u64_field(node, crate::node::memory_schema::FIELD_VALID_AT_MS)
             .filter(|value| *value > 0)
-            .or_else(|| u64_field(node, crate::sdk::serialization::FIELD_CREATED_AT_MS));
+            .or_else(|| u64_field(node, crate::node::memory_schema::FIELD_CREATED_AT_MS));
         let Some(valid_at) = valid_at else {
             return true;
         };
-        let invalid_at = u64_field(node, crate::sdk::serialization::FIELD_INVALID_AT_MS);
+        let invalid_at = u64_field(node, crate::node::memory_schema::FIELD_INVALID_AT_MS);
         valid_at <= t_ms && invalid_at.is_none_or(|invalid| invalid > t_ms)
+    }
+
+    /// Memory-record view filters for IQL (FIND-1133): the exact predicates of
+    /// the SDK search/list surface (`src/sdk/search/page.rs:443-489`,
+    /// `src/sdk/api/namespaces.rs:203-234`). `MemoryFilters::default()` = no
+    /// filter (early return, zero cost on the default path).
+    fn filter_memory_view(nodes: Vec<UnifiedNode>, filters: MemoryFilters) -> Vec<UnifiedNode> {
+        if filters.is_empty() {
+            return nodes;
+        }
+        // The supersession predicate compares the record's window end against
+        // "now": read ONCE per query, exactly like the SDK assembly does.
+        let supersession_ref_ms =
+            (filters.exclude_superseded == Some(true)).then(crate::node::memory_schema::now_ms);
+        nodes
+            .into_iter()
+            .filter(|node| Self::memory_view_keeps(node, &filters, supersession_ref_ms))
+            .collect()
+    }
+
+    /// One node against the four SDK filters, reading the same stored fields as
+    /// the SDK reader (`record_from_node`) with the same ADR-046 §D7
+    /// normalization:
+    ///
+    /// - the record marker is `__vanta_namespace` (every memory record has it,
+    ///   a plain graph node does not) → a plain node passes: it carries no
+    ///   memory lifecycle state, the same rule `AS OF` documents;
+    /// - `valid_at` = `__vanta_valid_at_ms` when set (non-zero), else
+    ///   `__vanta_created_at_ms` (`0` is the v1 "unset" sentinel);
+    /// - `confidence` = the node header value for a v2 record (it carries
+    ///   `__vanta_valid_at_ms`), else `D_a` = 1.0 (v1 records ignore the legacy
+    ///   header value).
+    ///
+    /// A field-level predicate instead of a `MemoryRecord`: the projection
+    /// (`PhysicalProject`) keeps only `SYSTEM_METADATA_FIELDS` after the plan,
+    /// so the fields read here are exactly the ones added there
+    /// (`src/physical_plan/project.rs`) — materializing the full record would
+    /// force `payload`/`key`/`version` through every projection for no gain.
+    fn memory_view_keeps(
+        node: &UnifiedNode,
+        filters: &MemoryFilters,
+        supersession_ref_ms: Option<u64>,
+    ) -> bool {
+        use crate::node::memory_schema as ser;
+        use crate::node::AccessStats;
+
+        let u64_field = |field: &str| match node.relational.get(field) {
+            Some(crate::node::FieldValue::Int(value)) if *value >= 0 => Some(*value as u64),
+            _ => None,
+        };
+        let string_field = |field: &str| {
+            matches!(
+                node.relational.get(field),
+                Some(crate::node::FieldValue::String(_))
+            )
+        };
+        if !string_field(ser::FIELD_NAMESPACE) {
+            return true;
+        }
+        let valid_at = u64_field(ser::FIELD_VALID_AT_MS)
+            .filter(|value| *value > 0)
+            .or_else(|| u64_field(ser::FIELD_CREATED_AT_MS))
+            .unwrap_or(0);
+        let invalid_at = u64_field(ser::FIELD_INVALID_AT_MS);
+
+        if let Some(window) = filters.valid_window {
+            // Same half-open overlap as `MemoryRecord::validity_overlaps`.
+            let overlaps = valid_at < window.to_ms
+                && invalid_at.is_none_or(|invalid| invalid > window.from_ms);
+            if !overlaps {
+                return false;
+            }
+        }
+        if filters.include_quarantined == Some(false)
+            && u64_field(ser::FIELD_QUARANTINED_AT_MS).is_some()
+        {
+            return false;
+        }
+        if let Some(ref_ms) = supersession_ref_ms {
+            // Same predicate as the SDK assembly: superseded, or window ended.
+            if string_field(ser::FIELD_SUPERSEDED_BY)
+                || invalid_at.is_some_and(|invalid| invalid <= ref_ms)
+            {
+                return false;
+            }
+        }
+        if let Some(min_confidence) = filters.min_confidence {
+            let confidence = if node.relational.contains_key(ser::FIELD_VALID_AT_MS) {
+                node.confidence_score()
+            } else {
+                1.0
+            };
+            if confidence < min_confidence {
+                return false;
+            }
+        }
+        true
     }
 
     /// INSERT path: builds a Hot node from fields + vector/embed logic, then stores it.
@@ -562,6 +720,16 @@ impl<'a> Executor<'a> {
 
         self.auto_embed_insert(&mut node, &vector, &fields, node_id);
         Self::apply_explicit_vector(&mut node, vector);
+        // FIND-1132: the vector that will be persisted (explicit or
+        // auto-embedded) is validated before the write, like every SDK entry
+        // point does.
+        if let Some(stored) = node.vector.as_f32_slice() {
+            Self::validate_write_vector(
+                self.storage.vec_index().vector_dimension(),
+                stored,
+                "IQL INSERT VECTOR",
+            )?;
+        }
         // FIND-712: the mark is the single source of truth for "this write
         // degraded" — absent means a vector was produced (or never attempted).
         let degraded = node.get_field(FIELD_EMBED_STATUS).is_some();
@@ -658,7 +826,7 @@ impl<'a> Executor<'a> {
     /// field = auto-embedding never ran or succeeded.
     fn mark_embed_status(node: &mut UnifiedNode, status: &str) {
         node.set_field(
-            crate::sdk::serialization::FIELD_EMBED_STATUS,
+            crate::node::memory_schema::FIELD_EMBED_STATUS,
             crate::node::FieldValue::String(status.to_string()),
         );
     }
@@ -673,6 +841,29 @@ impl<'a> Executor<'a> {
             // a vector makes the diagnosis lie about the data.
             node.relational.remove(FIELD_EMBED_STATUS);
         }
+    }
+
+    /// Validate the vector an IQL write is about to persist (FIND-1132).
+    ///
+    /// The SDK rejects a non-finite or wrongly-dimensioned vector at its entry
+    /// points; IQL passed it straight to storage, where the index keeps the
+    /// first dimension (`index/graph/core.rs::note_vector_dimension`) and a
+    /// mismatch is silently scored as garbage. Same rule and wording as
+    /// `sdk/api/memory.rs::validate_dense_vector_finiteness` (private to
+    /// `sdk`) plus `sdk::serialization::validate_vector_dimension`.
+    /// `expected_dimension = None` means the index holds no vector yet, so the
+    /// write establishes the dimension (FIND-411).
+    fn validate_write_vector(
+        expected_dimension: Option<usize>,
+        vector: &[f32],
+        context: &str,
+    ) -> Result<()> {
+        if let Some((index, value)) = vector.iter().enumerate().find(|(_, x)| !x.is_finite()) {
+            return Err(Error::InvalidInput(format!(
+                "{context}: dense vector contains non-finite component at index {index} ({value})"
+            )));
+        }
+        crate::node::memory_schema::validate_vector_dimension(expected_dimension, vector.len())
     }
 
     /// UPDATE path: merges fields (+ optional vector) into the stored node.
@@ -693,9 +884,23 @@ impl<'a> Executor<'a> {
             if k == FIELD_EMBED_STATUS {
                 continue;
             }
+            // FIND-937: this node was read back from storage and is re-inserted
+            // with its old Bloom projection. A field merged here must set its
+            // bit, or a query mask over the new value rejects the node before
+            // its payload is read (lost hit on the cold path).
+            crate::node::memory_schema::project_relational_field(&mut node, &k, &v);
             node.set_field(k, v);
         }
-        Self::apply_explicit_vector(&mut node, update.vector);
+        if let Some(vector) = update.vector {
+            // FIND-1132: only the vector this statement supplies is validated;
+            // the node's existing vector is accepted exactly as it was stored.
+            Self::validate_write_vector(
+                self.storage.vec_index().vector_dimension(),
+                &vector,
+                "IQL UPDATE VECTOR",
+            )?;
+            Self::apply_explicit_vector(&mut node, Some(vector));
+        }
 
         self.storage.insert(&node)?;
         Ok(ExecutionResult::Write {
@@ -766,6 +971,18 @@ impl<'a> Executor<'a> {
 
     /// INSERT-MESSAGE path: syntactic sugar for chat threads (message node + belongs_to edge).
     fn execute_insert_message(&self, msg: InsertMessageStatement) -> Result<ExecutionResult> {
+        self.execute_insert_message_with_vec(msg, None)
+    }
+
+    /// Core implementation of [`Self::execute_insert_message`], accepting an
+    /// optional pre-computed vector override so tests can exercise
+    /// `validate_write_vector` deterministically without `remote-inference`
+    /// or external providers (FIND-1181).
+    fn execute_insert_message_with_vec(
+        &self,
+        msg: InsertMessageStatement,
+        vector_override: Option<Vec<f32>>,
+    ) -> Result<ExecutionResult> {
         StorageEngine::guard_write_allowed(&self.storage.config)?;
         // Normally we'd use a UUID generator, but for MVP we use a timestamp-based ID or random
         let msg_id = web_time::SystemTime::now()
@@ -786,7 +1003,24 @@ impl<'a> Executor<'a> {
             crate::node::FieldValue::String(msg.content.clone()),
         );
 
-        self.auto_embed_message(&mut node, &msg.content, msg_id);
+        match vector_override {
+            Some(vec) => {
+                node.vector = VectorRepresentations::Full(vec);
+                node.flags.set(crate::node::NodeFlags::HAS_VECTOR);
+            }
+            None => self.auto_embed_message(&mut node, &msg.content, msg_id),
+        }
+
+        // FIND-1181: validate the auto-embedded vector before persisting,
+        // matching INSERT/UPDATE (FIND-1132) so a broken provider cannot
+        // silently corrupt the index.
+        if let Some(stored) = node.vector.as_f32_slice() {
+            Self::validate_write_vector(
+                self.storage.vec_index().vector_dimension(),
+                stored,
+                "IQL INSERT MESSAGE VECTOR",
+            )?;
+        }
 
         // Now create relationship: MESSAGE -> belongs_to -> THREAD
         let belongs_to_id = self.storage.intern_label("belongs_to_thread");
@@ -1105,7 +1339,11 @@ mod tests {
 
     // ── execute_hybrid ──
 
+    // FIND-1047 review: these two call `execute_hybrid` too — serialize them
+    // with the count test below so their samples cannot leak into its
+    // snapshot under libtest parallelism (nextest is process-per-test).
     #[test]
+    #[serial_test::serial(metrics)]
     fn test_execute_hybrid_rejects_lisp() {
         let (storage, _dir) = setup_storage();
         let ex = Executor::new(&storage);
@@ -1115,11 +1353,43 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(metrics)]
     fn test_execute_hybrid_parse_error() {
         let (storage, _dir) = setup_storage();
         let ex = Executor::new(&storage);
         let err = ex.execute_hybrid("NOT_VALID_IQL").unwrap_err();
         assert!(matches!(err, Error::IqlParse { .. }));
+    }
+
+    /// FIND-1047: `execute_hybrid` is the single funnel (HTTP, MCP, embedded
+    /// SDK) — each call publishes exactly one `QUERY_LATENCY` sample, on
+    /// success and on parse error alike; the HTTP handler no longer
+    /// double-records.
+    #[cfg(feature = "prometheus")]
+    #[test]
+    #[serial_test::serial(metrics)]
+    fn test_execute_hybrid_records_query_latency_once_per_call() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        let hist = crate::metrics::QUERY_LATENCY
+            .as_ref()
+            .expect("histogram must be registered under the prometheus feature");
+        let before = hist.get_sample_count();
+
+        ex.execute_hybrid("FROM Doc")
+            .expect("empty select executes");
+        assert_eq!(
+            hist.get_sample_count(),
+            before + 1,
+            "exactly one sample per successful call"
+        );
+
+        let _ = ex.execute_hybrid("NOT_VALID_IQL").unwrap_err();
+        assert_eq!(
+            hist.get_sample_count(),
+            before + 2,
+            "parse errors publish a sample too (the handler recorded them)"
+        );
     }
 
     /// FIND-722: `parse_iql` is the single formatter — it returns exactly the
@@ -1250,13 +1520,13 @@ mod tests {
         node.set_field("type", FieldValue::String(node_type.to_string()));
         if let Some(valid) = valid_at_ms {
             node.set_field(
-                crate::sdk::serialization::FIELD_VALID_AT_MS,
+                crate::node::memory_schema::FIELD_VALID_AT_MS,
                 FieldValue::Int(valid as i64),
             );
         }
         if let Some(invalid) = invalid_at_ms {
             node.set_field(
-                crate::sdk::serialization::FIELD_INVALID_AT_MS,
+                crate::node::memory_schema::FIELD_INVALID_AT_MS,
                 FieldValue::Int(invalid as i64),
             );
         }
@@ -1318,11 +1588,11 @@ mod tests {
         // v1 memory-shaped node: no `__vanta_valid_at_ms`, created_at fallback.
         let mut v1 = UnifiedNode::new(7);
         v1.set_field(
-            crate::sdk::serialization::FIELD_NAMESPACE,
+            crate::node::memory_schema::FIELD_NAMESPACE,
             FieldValue::String("Ns".to_string()),
         );
         v1.set_field(
-            crate::sdk::serialization::FIELD_CREATED_AT_MS,
+            crate::node::memory_schema::FIELD_CREATED_AT_MS,
             FieldValue::Int(500),
         );
         storage.insert(&v1).expect("insert v1 node");
@@ -1337,6 +1607,211 @@ mod tests {
         );
         assert_eq!(read_ids(&ex, "SELECT * FROM Ns AS OF 500"), vec![7]);
         assert_eq!(read_ids(&ex, "SELECT * FROM Ns"), vec![7]);
+    }
+
+    // ── FIND-1133: memory-record view filters ───────────────────────────
+
+    /// Node shaped like a memory record (`record_from_node` requires the
+    /// namespace/key/payload/created/updated/version fields). `v2` writes
+    /// `FIELD_VALID_AT_MS`; a v1 record omits it (on read, confidence
+    /// normalizes to `D_a` and valid_at falls back to created_at).
+    #[allow(clippy::too_many_arguments)] // one flat fixture, documented per field
+    fn insert_memory_node(
+        storage: &StorageEngine,
+        id: u128,
+        node_type: &str,
+        v2: bool,
+        valid_at_ms: u64,
+        invalid_at_ms: Option<u64>,
+        confidence: f32,
+        quarantined: bool,
+        superseded_by: Option<&str>,
+    ) {
+        use crate::node::memory_schema as ser;
+        let mut node = UnifiedNode::new(id);
+        node.set_field("type", FieldValue::String(node_type.to_string()));
+        node.set_field(ser::FIELD_NAMESPACE, FieldValue::String("Ns".into()));
+        node.set_field(ser::FIELD_KEY, FieldValue::String(format!("k{id}")));
+        node.set_field(ser::FIELD_PAYLOAD, FieldValue::String("payload".into()));
+        node.set_field(ser::FIELD_CREATED_AT_MS, FieldValue::Int(1000));
+        node.set_field(ser::FIELD_UPDATED_AT_MS, FieldValue::Int(1000));
+        node.set_field(ser::FIELD_VERSION, FieldValue::Int(1));
+        if v2 {
+            node.set_field(ser::FIELD_VALID_AT_MS, FieldValue::Int(valid_at_ms as i64));
+        }
+        if let Some(invalid) = invalid_at_ms {
+            node.set_field(ser::FIELD_INVALID_AT_MS, FieldValue::Int(invalid as i64));
+        }
+        if quarantined {
+            node.set_field(ser::FIELD_QUARANTINED_AT_MS, FieldValue::Int(1));
+        }
+        if let Some(by) = superseded_by {
+            node.set_field(ser::FIELD_SUPERSEDED_BY, FieldValue::String(by.to_string()));
+        }
+        node.confidence_score = confidence;
+        storage.insert(&node).expect("insert memory node");
+    }
+
+    /// `MIN CONFIDENCE` is a per-request floor: it never replaces the fixed
+    /// `0.4` `SemanticSummary` interception, which runs first and warns.
+    #[test]
+    fn memory_filters_min_confidence_does_not_replace_the_summary_interception() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(
+            &storage,
+            1,
+            "SemanticSummary",
+            true,
+            1000,
+            None,
+            0.1,
+            false,
+            None,
+        );
+        insert_memory_node(&storage, 2, "Doc", true, 1000, None, 0.1, false, None);
+        let ex = Executor::new(&storage);
+
+        // 0.1 >= 0.05, so the floor alone would keep both …
+        assert_eq!(
+            read_ids(&ex, "FROM SemanticSummary MIN CONFIDENCE 0.05"),
+            Vec::<u128>::new(),
+            "the summary interception keeps its own policy"
+        );
+        assert_eq!(read_ids(&ex, "FROM Doc MIN CONFIDENCE 0.05"), vec![2]);
+        // … and the floor does narrow real records.
+        assert_eq!(
+            read_ids(&ex, "FROM Doc MIN CONFIDENCE 0.5"),
+            Vec::<u128>::new()
+        );
+    }
+
+    /// The filter reads the SDK's own normalization: a v1 record has no
+    /// `FIELD_VALID_AT_MS`, so its confidence is `D_a` = 1.0 (the legacy
+    /// header value is ignored). A field-level re-implementation would read
+    /// `confidence_score` and wrongly drop it.
+    #[test]
+    fn memory_filters_read_v1_confidence_like_the_sdk() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", false, 1000, None, 0.1, false, None);
+        let ex = Executor::new(&storage);
+        assert_eq!(read_ids(&ex, "FROM Ns MIN CONFIDENCE 0.9"), vec![1]);
+    }
+
+    /// `VALID FROM a TO b` is the half-open **overlap** (never containment),
+    /// and a v1 record falls back to `created_at` as its validity start.
+    #[test]
+    fn memory_filters_valid_window_is_overlap_and_uses_created_at_for_v1() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", true, 1000, Some(2000), 1.0, false, None);
+        insert_memory_node(&storage, 2, "Ns", false, 1000, None, 1.0, false, None);
+        let ex = Executor::new(&storage);
+
+        // A window inside the record matches (overlap, not containment).
+        assert_eq!(read_ids(&ex, "FROM Ns VALID FROM 1500 TO 1600"), vec![1, 2]);
+        // A window that only touches the end still overlaps (half-open).
+        assert_eq!(read_ids(&ex, "FROM Ns VALID FROM 1999 TO 2000"), vec![1, 2]);
+        // Past the end: node 1 is out, node 2 (open-ended) stays.
+        assert_eq!(read_ids(&ex, "FROM Ns VALID FROM 2001 TO 3000"), vec![2]);
+        // v1 valid_at is created_at (1000), not epoch.
+        assert_eq!(
+            read_ids(&ex, "FROM Ns VALID FROM 500 TO 900"),
+            Vec::<u128>::new()
+        );
+    }
+
+    /// The two boolean views: `HIDE`/`KEEP` map to the SDK values, including
+    /// the `invalid_at <= now` arm of `exclude_superseded` (pinned separately
+    /// from the supersession link) .
+    #[test]
+    fn memory_filters_quarantine_and_supersession_views() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", true, 1000, None, 1.0, false, None);
+        insert_memory_node(&storage, 2, "Ns", true, 1000, None, 1.0, true, None);
+        insert_memory_node(
+            &storage,
+            3,
+            "Ns",
+            true,
+            1000,
+            Some(1500),
+            1.0,
+            false,
+            Some("k1"),
+        );
+        // Ended window WITHOUT a supersession link (soft forget) …
+        insert_memory_node(&storage, 4, "Ns", true, 1000, Some(1500), 1.0, false, None);
+        // … and an open-ended future window (must not be dropped).
+        insert_memory_node(
+            &storage,
+            5,
+            "Ns",
+            true,
+            1000,
+            Some(4_000_000_000_000),
+            1.0,
+            false,
+            None,
+        );
+        let ex = Executor::new(&storage);
+
+        // Default: no filter (the IQL default is unchanged).
+        assert_eq!(read_ids(&ex, "FROM Ns"), vec![1, 2, 3, 4, 5]);
+        // HIDE QUARANTINED = the SDK default (`include_quarantined: false`).
+        assert_eq!(read_ids(&ex, "FROM Ns HIDE QUARANTINED"), vec![1, 3, 4, 5]);
+        // HIDE SUPERSEDED: 3 is superseded AND ended, 4 is only ended, 5 is
+        // neither (its window end is in the future).
+        assert_eq!(read_ids(&ex, "FROM Ns HIDE SUPERSEDED"), vec![1, 2, 5]);
+        // KEEP SUPERSEDED = the SDK default (`exclude_superseded: false`).
+        assert_eq!(
+            read_ids(&ex, "FROM Ns KEEP SUPERSEDED"),
+            vec![1, 2, 3, 4, 5]
+        );
+    }
+
+    /// A node that is not a memory record carries no memory lifecycle state:
+    /// every filter passes it (the same rule `AS OF` documents).
+    #[test]
+    fn memory_filters_pass_plain_graph_nodes() {
+        let (storage, _dir) = setup_storage();
+        let mut plain = UnifiedNode::new(9);
+        plain.set_field("type", FieldValue::String("Ns".into()));
+        storage.insert(&plain).expect("insert plain node");
+        let ex = Executor::new(&storage);
+        assert_eq!(
+            read_ids(
+                &ex,
+                "FROM Ns VALID FROM 1 TO 2 MIN CONFIDENCE 1 HIDE QUARANTINED HIDE SUPERSEDED"
+            ),
+            vec![9]
+        );
+    }
+
+    /// The projection must not silently disable the filters (FIND-552 class):
+    /// the fields they read survive `PhysicalProject`.
+    #[test]
+    fn memory_filters_still_apply_when_the_query_projects_fields() {
+        let (storage, _dir) = setup_storage();
+        insert_memory_node(&storage, 1, "Ns", true, 1000, None, 0.9, false, None);
+        insert_memory_node(&storage, 2, "Ns", true, 1000, None, 0.9, true, None);
+        insert_memory_node(&storage, 3, "Ns", true, 1000, None, 0.1, false, None);
+        insert_memory_node(&storage, 4, "Ns", true, 5000, None, 0.9, false, None);
+        let ex = Executor::new(&storage);
+
+        assert_eq!(
+            read_ids(&ex, "FROM Ns FETCH text HIDE QUARANTINED"),
+            vec![1, 3, 4],
+            "the record marker + quarantine stamp must survive the projection"
+        );
+        assert_eq!(
+            read_ids(&ex, "FROM Ns FETCH text MIN CONFIDENCE 0.5"),
+            vec![1, 2, 4],
+            "the confidence normalization must survive the projection"
+        );
+        assert_eq!(
+            read_ids(&ex, "FROM Ns FETCH text VALID FROM 999 TO 1001"),
+            vec![1, 2, 3],
+            "the validity window must survive the projection"
+        );
     }
 
     // ── execute_hybrid: FIND-552 — la proyeccion no puede anular los
@@ -1395,6 +1870,117 @@ mod tests {
         );
         // Y el nodo sano no se ve afectado por la proyeccion.
         assert_eq!(read_ids(&ex, "FROM Doc FETCH name"), vec![2]);
+    }
+
+    // ── FIND-1134: SELECT y QUERY comparten UN pipeline post-plan ────────
+
+    /// FIND-1134: `SELECT` y `QUERY` comparten un pipeline post-plan. Antes,
+    /// `SELECT` se saltaba la intercepción arqueológica que `FROM`/`MATCH` sí
+    /// aplicaban: el mismo summary almacenado se ocultaba o se devolvía según
+    /// el spelling de la query.
+    #[test]
+    fn select_and_query_apply_the_same_low_confidence_summary_filter() {
+        let (storage, _dir) = setup_storage();
+        for (id, confidence) in [(1u128, 0.1f32), (2, 0.9)] {
+            let mut summary = UnifiedNode::new(id);
+            summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+            summary.confidence_score = confidence;
+            storage.insert(&summary).expect("insert summary");
+        }
+        let ex = Executor::new(&storage);
+
+        assert_eq!(
+            read_ids(&ex, "FROM SemanticSummary"),
+            vec![2],
+            "control: QUERY ya intercepta el summary de baja confianza"
+        );
+        assert_eq!(
+            read_ids(&ex, "SELECT * FROM SemanticSummary"),
+            vec![2],
+            "SELECT aplica el mismo pipeline que QUERY"
+        );
+        // La proyección conserva la metadata de sistema que el filtro lee
+        // (FIND-552), así que el path nuevo también filtra con proyección.
+        assert_eq!(
+            read_ids(&ex, "SELECT name FROM SemanticSummary"),
+            vec![2],
+            "the projection must not hide `type` from the shared filter"
+        );
+    }
+
+    /// FIND-1134: la intercepción por confianza corre ANTES del filtro de
+    /// valid-time (el orden que `QUERY` siempre tuvo). Único observable del
+    /// orden: el warning de intercepción. Un summary que además está fuera de
+    /// su ventana `AS OF` se reporta, no se descarta en silencio.
+    #[test]
+    fn confidence_interception_runs_before_the_valid_time_filter() {
+        let (storage, _dir) = setup_storage();
+        let mut summary = UnifiedNode::new(1);
+        summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+        summary.set_field(
+            crate::node::memory_schema::FIELD_VALID_AT_MS,
+            FieldValue::Int(1000),
+        );
+        summary.set_field(
+            crate::node::memory_schema::FIELD_INVALID_AT_MS,
+            FieldValue::Int(2000),
+        );
+        summary.confidence_score = 0.1;
+        storage.insert(&summary).expect("insert summary");
+
+        let ex = Executor::new(&storage);
+        let warnings = capture_warnings(|| {
+            // Fuera de ventana Y de baja confianza: ambos filtros lo
+            // descartan, pero solo el de confianza explica por qué.
+            assert_eq!(
+                read_ids(&ex, "SELECT * FROM SemanticSummary AS OF 500"),
+                Vec::<u128>::new()
+            );
+        });
+        assert!(
+            warnings.contains("Low-confidence summary"),
+            "confidence must run first, or AS OF drops the row silently: {warnings}"
+        );
+    }
+
+    /// FIND-1134: los agregados se calculan sobre lo escaneado y su fila
+    /// sintética NUNCA la intercepta el filtro de confianza: es output de
+    /// query, no un summary almacenado (un `GROUP BY type` puede producir
+    /// `type = "SemanticSummary"`).
+    #[test]
+    fn aggregate_output_is_not_intercepted_by_the_confidence_filter() {
+        let (storage, _dir) = setup_storage();
+        for (id, confidence) in [(1u128, 0.1f32), (2, 0.9)] {
+            let mut summary = UnifiedNode::new(id);
+            summary.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+            summary.confidence_score = confidence;
+            storage.insert(&summary).expect("insert summary");
+        }
+        let ex = Executor::new(&storage);
+
+        // COUNT(*) cuenta lo escaneado, no lo que la intercepción esconde.
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM SemanticSummary");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(2)));
+
+        // La fila del grupo "SemanticSummary" es output, no un summary.
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM SemanticSummary GROUP BY type");
+        assert_eq!(rows.len(), 1, "aggregate group row must survive");
+        assert_eq!(
+            rows[0].relational.get("type"),
+            Some(&FieldValue::String("SemanticSummary".into()))
+        );
+        assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(2)));
+
+        // Guard directo: ni con confianza bajo el umbral se intercepta.
+        let mut synthetic = UnifiedNode::new(crate::physical_plan::SYNTHETIC_ROW_ID);
+        synthetic.set_field("type", FieldValue::String("SemanticSummary".to_string()));
+        synthetic.confidence_score = 0.1;
+        assert_eq!(
+            Executor::filter_low_confidence_summaries(vec![synthetic]).len(),
+            1,
+            "a synthetic aggregate row is never a stored summary"
+        );
     }
 
     /// FIND-552 / FIND-559: la poda por `ROLE` lee `_owner_role`, que la
@@ -1787,11 +2373,11 @@ mod tests {
             n2.set_field("type", FieldValue::String("Doc".to_string()));
             n2.set_field("n", FieldValue::Int(2));
             n2.set_field(
-                crate::sdk::serialization::FIELD_VALID_AT_MS,
+                crate::node::memory_schema::FIELD_VALID_AT_MS,
                 FieldValue::Int(1000),
             );
             n2.set_field(
-                crate::sdk::serialization::FIELD_INVALID_AT_MS,
+                crate::node::memory_schema::FIELD_INVALID_AT_MS,
                 FieldValue::Int(1200),
             );
             storage.insert(&n2).expect("re-insert node 2 with window");
@@ -1846,6 +2432,113 @@ mod tests {
             node.get_field("name"),
             Some(&FieldValue::String("alice".into()))
         );
+    }
+
+    // FIND-1132 (Prove-It): IQL wrote the vector straight to storage. The SDK
+    // rejects a vector of another dimension at every entry point (FIND-411),
+    // but `INSERT ... VECTOR` and `UPDATE ... SET VECTOR` bypassed the rule and
+    // the index kept vectors of mixed dimensions (`note_vector_dimension`
+    // keeps the first one).
+
+    fn insert_vector_stmt(node_id: u128, vector: Vec<f32>) -> Statement {
+        Statement::Insert(InsertStatement {
+            node_id,
+            node_type: "Doc".into(),
+            fields: BTreeMap::new(),
+            vector: Some(vector),
+        })
+    }
+
+    #[test]
+    fn iql_insert_vector_establishes_the_dimension_and_rejects_another() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        ex.execute_statement(insert_vector_stmt(1, vec![1.0, 0.0]))
+            .expect("the first vector establishes the index dimension");
+
+        let err = ex
+            .execute_statement(insert_vector_stmt(2, vec![1.0, 0.0, 0.0]))
+            .expect_err("a 3d vector must be rejected by a 2d index");
+        match err {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
+        assert!(
+            storage.get(2).unwrap().is_none(),
+            "a rejected INSERT must not persist the node"
+        );
+    }
+
+    #[test]
+    fn iql_insert_vector_rejects_non_finite_components() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        for bad in [f32::NAN, f32::INFINITY] {
+            let err = ex
+                .execute_statement(insert_vector_stmt(3, vec![bad, 0.0]))
+                .expect_err("a non-finite vector must be rejected");
+            match err {
+                Error::InvalidInput(msg) => {
+                    assert!(msg.contains("non-finite"), "{bad}: {msg}");
+                    assert!(msg.contains("INSERT"), "the message names the path: {msg}");
+                }
+                other => panic!("expected InvalidInput, got {other:?}"),
+            }
+        }
+        assert!(storage.get(3).unwrap().is_none());
+    }
+
+    #[test]
+    fn iql_update_vector_rejects_dimension_mismatch() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        ex.execute_statement(insert_vector_stmt(1, vec![1.0, 0.0]))
+            .expect("seed the 2d dimension");
+
+        let err = ex
+            .execute_statement(Statement::Update(UpdateStatement {
+                node_id: 1,
+                fields: BTreeMap::new(),
+                vector: Some(vec![1.0, 0.0, 0.0]),
+            }))
+            .expect_err("a 3d vector must be rejected by a 2d index");
+        assert!(matches!(
+            err,
+            Error::DimensionMismatch {
+                expected: 2,
+                got: 3
+            }
+        ));
+        assert_eq!(
+            storage.get(1).unwrap().unwrap().vector.dimensions(),
+            2,
+            "the stored vector must be untouched"
+        );
+    }
+
+    #[test]
+    fn iql_update_vector_rejects_non_finite_components() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+        ex.execute_statement(insert_vector_stmt(1, vec![1.0, 0.0]))
+            .expect("seed the node");
+
+        let err = ex
+            .execute_statement(Statement::Update(UpdateStatement {
+                node_id: 1,
+                fields: BTreeMap::new(),
+                vector: Some(vec![0.0, f32::NEG_INFINITY]),
+            }))
+            .expect_err("a non-finite vector must be rejected");
+        match err {
+            Error::InvalidInput(msg) => {
+                assert!(msg.contains("non-finite"), "{msg}");
+                assert!(msg.contains("UPDATE"), "the message names the path: {msg}");
+            }
+            other => panic!("expected InvalidInput, got {other:?}"),
+        }
+        assert_eq!(storage.get(1).unwrap().unwrap().vector.dimensions(), 2);
     }
 
     #[test]
@@ -1948,7 +2641,7 @@ mod tests {
         );
         assert!(node.vector.is_none(), "a failed provider invents no vector");
         assert_eq!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("failed".into())),
             "the degraded write must be marked, not just logged"
         );
@@ -1975,7 +2668,7 @@ mod tests {
         let node = storage.get(486).unwrap().expect("node persisted");
         assert!(!node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
         assert_eq!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("unavailable".into())),
             "a build without a provider must still say so on the record"
         );
@@ -2019,7 +2712,7 @@ mod tests {
         let node = storage.get(msg_id).unwrap().expect("message persisted");
         assert!(!node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
         assert_eq!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("failed".into())),
             "the message must say it was stored without a vector"
         );
@@ -2102,7 +2795,7 @@ mod tests {
                 "{label}: no vector may be stored for a synthetic embed"
             );
             assert_eq!(
-                node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+                node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
                 Some(&FieldValue::String("synthetic".into())),
                 "{label}: the record must say why it has no vector"
             );
@@ -2145,7 +2838,7 @@ mod tests {
                 .get(711)
                 .unwrap()
                 .expect("node persisted")
-                .get_field(crate::sdk::serialization::FIELD_EMBED_STATUS),
+                .get_field(crate::node::memory_schema::FIELD_EMBED_STATUS),
             Some(&FieldValue::String("failed".into())),
             "precondition: the degraded write is marked"
         );
@@ -2163,7 +2856,7 @@ mod tests {
         assert!(node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR));
         assert_eq!(node.vector.dimensions(), 3);
         assert!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS)
                 .is_none(),
             "a valid vector invalidates a stale degradation mark"
         );
@@ -2231,7 +2924,7 @@ mod tests {
 
         let mut fields = BTreeMap::new();
         fields.insert(
-            crate::sdk::serialization::FIELD_EMBED_STATUS.into(),
+            crate::node::memory_schema::FIELD_EMBED_STATUS.into(),
             FieldValue::String("failed".into()),
         );
         let result = ex
@@ -2249,7 +2942,7 @@ mod tests {
 
         let node = storage.get(714).unwrap().expect("node persisted");
         assert!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS)
                 .is_none(),
             "the reserved mark must never come from caller fields"
         );
@@ -2519,7 +3212,7 @@ mod tests {
         // FIND-485 (review #5): an explicit VECTOR must never carry the
         // degraded-write mark — absence is the documented "auto-embed skipped".
         assert!(
-            node.get_field(crate::sdk::serialization::FIELD_EMBED_STATUS)
+            node.get_field(crate::node::memory_schema::FIELD_EMBED_STATUS)
                 .is_none(),
             "explicit-VECTOR inserts must not be marked"
         );
@@ -2647,6 +3340,9 @@ mod tests {
             offset: None,
             aggregates: vec![],
             group_by: None,
+            group_by_fields: vec![],
+            having: vec![],
+            memory_filters: crate::query::MemoryFilters::default(),
         });
         let result = ex.execute_statement(select).unwrap();
         match result {
@@ -2683,6 +3379,7 @@ mod tests {
             as_of_ms: None,
             limit: None,
             offset: None,
+            memory_filters: crate::query::MemoryFilters::default(),
         });
         let result = ex.execute_statement(query).unwrap();
         match result {
@@ -2729,6 +3426,69 @@ mod tests {
             node.edges[0].label_id,
             storage.intern_label("belongs_to_thread")
         );
+    }
+
+    #[test]
+    fn test_execute_insert_message_validates_provider_vector() {
+        let (storage, _dir) = setup_storage();
+        let ex = Executor::new(&storage);
+
+        // Non-finite components (NaN / Inf) must be rejected before insert.
+        for bad in [f32::NAN, f32::INFINITY] {
+            let err = ex
+                .execute_insert_message_with_vec(
+                    InsertMessageStatement {
+                        thread_id: 401,
+                        msg_role: "user".into(),
+                        content: "bad vec".into(),
+                    },
+                    Some(vec![bad, 0.0]),
+                )
+                .expect_err("non-finite provider vector must be rejected");
+            match err {
+                Error::InvalidInput(msg) => {
+                    assert!(msg.contains("non-finite"), "{bad}: {msg}");
+                    assert!(msg.contains("INSERT MESSAGE"), "{msg}");
+                }
+                other => panic!("expected InvalidInput, got {other:?}"),
+            }
+        }
+
+        // Valid 2D vector establishes the index dimension and persists.
+        let ok = ex
+            .execute_insert_message_with_vec(
+                InsertMessageStatement {
+                    thread_id: 401,
+                    msg_role: "user".into(),
+                    content: "valid 2d".into(),
+                },
+                Some(vec![1.0, 0.0]),
+            )
+            .expect("valid 2d provider vector must succeed");
+        let msg_id = match ok {
+            ExecutionResult::Write { node_id, .. } => node_id.expect("node_id"),
+            other => panic!("expected Write, got {other:?}"),
+        };
+        assert_eq!(
+            storage.get(msg_id).unwrap().unwrap().vector.as_f32_slice(),
+            Some(&[1.0_f32, 0.0][..])
+        );
+
+        // Mismatched 3D vector must be rejected against the 2D index.
+        let err = ex
+            .execute_insert_message_with_vec(
+                InsertMessageStatement {
+                    thread_id: 401,
+                    msg_role: "user".into(),
+                    content: "wrong dim".into(),
+                },
+                Some(vec![1.0, 0.0, 0.0]),
+            )
+            .expect_err("mismatched provider vector must be rejected");
+        match err {
+            Error::DimensionMismatch { expected, got } => assert_eq!((expected, got), (2, 3)),
+            other => panic!("expected DimensionMismatch, got {other:?}"),
+        }
     }
 
     // ── Admission guard (OLD-21): cost-aware budget must be returned on error ──
@@ -2922,6 +3682,151 @@ mod tests {
     }
 
     #[test]
+    fn execute_hybrid_select_avg_min_max_grouped() {
+        // FIND-316: AVG/MIN/MAX compute per group; AVG is Float, MIN/MAX
+        // keep the extreme comparable value.
+        let (storage, _dir) = setup_storage();
+        insert_invoice(&storage, 1, "a", 10);
+        insert_invoice(&storage, 2, "a", 20);
+        insert_invoice(&storage, 3, "b", 7);
+        let ex = Executor::new(&storage);
+
+        let rows = read_rows(
+            &ex,
+            "SELECT AVG(amount), MIN(amount), MAX(amount) FROM Invoice GROUP BY category",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].relational.get("avg_amount"),
+            Some(&FieldValue::Float(15.0))
+        );
+        assert_eq!(
+            rows[0].relational.get("min_amount"),
+            Some(&FieldValue::Int(10))
+        );
+        assert_eq!(
+            rows[0].relational.get("max_amount"),
+            Some(&FieldValue::Int(20))
+        );
+        assert_eq!(
+            rows[1].relational.get("avg_amount"),
+            Some(&FieldValue::Float(7.0))
+        );
+    }
+
+    #[test]
+    fn execute_hybrid_having_filters_groups_and_excludes_null() {
+        // FIND-316: HAVING filters post-aggregation; a Null aggregate output
+        // (group "c" has no numeric amount) never matches, not even `!=`.
+        let (storage, _dir) = setup_storage();
+        insert_invoice(&storage, 1, "a", 10);
+        insert_invoice(&storage, 2, "a", 20);
+        insert_invoice(&storage, 3, "b", 5);
+        let mut bare = UnifiedNode::new(4);
+        bare.set_field("type", FieldValue::String("Invoice".to_string()));
+        bare.set_field("category", FieldValue::String("c".to_string()));
+        storage.insert(&bare).expect("insert bare");
+        let ex = Executor::new(&storage);
+
+        let rows = read_rows(
+            &ex,
+            "SELECT SUM(amount) FROM Invoice GROUP BY category HAVING sum_amount > 10",
+        );
+        assert_eq!(rows.len(), 1, "only group a (sum 30) passes");
+        assert_eq!(
+            rows[0].relational.get("category"),
+            Some(&FieldValue::String("a".into()))
+        );
+
+        let rows = read_rows(
+            &ex,
+            "SELECT SUM(amount) FROM Invoice GROUP BY category HAVING sum_amount != 30",
+        );
+        assert_eq!(
+            rows.len(),
+            1,
+            "only group b (sum 5); Null group c excluded (UNKNOWN)"
+        );
+        assert_eq!(
+            rows[0].relational.get("category"),
+            Some(&FieldValue::String("b".into()))
+        );
+    }
+
+    #[test]
+    fn execute_hybrid_multi_group_by_and_pagination_over_groups() {
+        // FIND-316: composite GROUP BY key + LIMIT/OFFSET over the output
+        // groups in first-seen order, applied after HAVING.
+        let (storage, _dir) = setup_storage();
+        for (id, cat, region) in [
+            (1u128, "a", "x"),
+            (2, "a", "y"),
+            (3, "a", "x"),
+            (4, "b", "x"),
+        ] {
+            let mut n = UnifiedNode::new(id);
+            n.set_field("type", FieldValue::String("Invoice".to_string()));
+            n.set_field("category", FieldValue::String(cat.to_string()));
+            n.set_field("region", FieldValue::String(region.to_string()));
+            n.set_field("amount", FieldValue::Int(10));
+            storage.insert(&n).expect("insert invoice");
+        }
+        let ex = Executor::new(&storage);
+
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*), SUM(amount) FROM Invoice GROUP BY category, region",
+        );
+        assert_eq!(rows.len(), 3, "a/x, a/y, b/x in first-seen order");
+        assert_eq!(
+            rows[0].relational.get("region"),
+            Some(&FieldValue::String("x".into()))
+        );
+        assert_eq!(rows[0].relational.get("count"), Some(&FieldValue::Int(2)));
+        assert_eq!(
+            rows[1].relational.get("region"),
+            Some(&FieldValue::String("y".into()))
+        );
+
+        // Pagination slices the group stream (post-HAVING): skip a/x, take a/y.
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*) FROM Invoice GROUP BY category, region HAVING count >= 1 LIMIT 1 OFFSET 1",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].relational.get("region"),
+            Some(&FieldValue::String("y".into())),
+            "first-seen pagination: offset skips the a/x group"
+        );
+
+        // Discriminating HAVING-on-group-field + post-HAVING pagination:
+        // HAVING keeps only a/y. If LIMIT ran BEFORE HAVING, LIMIT 1 would
+        // take a/x first and HAVING would then drop it -> 0 rows. Getting
+        // a/y proves pagination applies after the HAVING filter.
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*) FROM Invoice GROUP BY category, region HAVING region == \"y\"",
+        );
+        assert_eq!(rows.len(), 1, "HAVING over a group field filters groups");
+        let rows = read_rows(
+            &ex,
+            "SELECT COUNT(*) FROM Invoice GROUP BY category, region HAVING region == \"y\" LIMIT 1 OFFSET 0",
+        );
+        assert_eq!(rows.len(), 1, "HAVING over a group field filters groups");
+        assert_eq!(
+            rows[0].relational.get("region"),
+            Some(&FieldValue::String("y".into()))
+        );
+
+        // Global HAVING without GROUP BY: 0 or 1 rows (Spec FIND-316 #4).
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM Invoice HAVING count > 100");
+        assert!(rows.is_empty(), "global row filtered out by HAVING");
+        let rows = read_rows(&ex, "SELECT COUNT(*) FROM Invoice HAVING count >= 1");
+        assert_eq!(rows.len(), 1, "global row passes HAVING");
+    }
+
+    #[test]
     fn execute_hybrid_where_then_aggregate_filters_before_grouping() {
         let (storage, _dir) = setup_storage();
         insert_invoice(&storage, 1, "a", 10);
@@ -3020,18 +3925,20 @@ mod tests {
         let (storage, _dir) = setup_storage();
         let ex = Executor::new(&storage);
 
-        // LIMIT with aggregation: position points at the LIMIT clause.
+        // FIND-316: LIMIT/OFFSET with aggregation now paginate the output
+        // groups (covered by `execute_hybrid_aggregation_paginates_groups`);
+        // an unknown HAVING field still fails loud at the HAVING clause.
         let err = ex
-            .execute_hybrid("SELECT COUNT(*) FROM Invoice LIMIT 5")
+            .execute_hybrid("SELECT COUNT(*) FROM Invoice HAVING nope > 1")
             .unwrap_err();
         match err {
             Error::IqlParse { msg, line, col } => {
                 assert_eq!(
                     msg,
-                    "LIMIT/OFFSET are not supported with aggregation queries"
+                    "invalid HAVING clause: requires at least one aggregate function and a field that is an aggregate output name or a group field"
                 );
                 assert_eq!(line, 1);
-                assert_eq!(col, 30, "1-based: points at the LIMIT clause");
+                assert_eq!(col, 30, "1-based: points at the HAVING clause");
             }
             other => panic!("expected IqlParse, got {other:?}"),
         }
@@ -3072,7 +3979,7 @@ mod tests {
             Error::IqlParse { msg, line, col } => {
                 assert_eq!(
                     msg,
-                    "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM) and a group field that does not collide with an aggregate output name"
+                    "invalid GROUP BY clause: requires at least one aggregate function (COUNT/SUM/AVG/MIN/MAX), distinct fields, and no field colliding with an aggregate output name"
                 );
                 assert_eq!((line, col), (1, 23));
             }
@@ -3087,7 +3994,7 @@ mod tests {
             Error::IqlParse { msg, .. } => {
                 assert_eq!(
                     msg,
-                    "aggregation (COUNT/SUM/GROUP BY) is only supported in SELECT queries"
+                    "aggregation (COUNT/SUM/AVG/MIN/MAX/GROUP BY/HAVING) is only supported in SELECT queries"
                 );
             }
             other => panic!("expected IqlParse, got {other:?}"),
@@ -3166,7 +4073,7 @@ mod tests {
         .expect("open read-only");
         let ex = Executor::new(&ro_storage);
 
-        let before_labels = ro_storage.label_intern.lock().len();
+        let before_labels = ro_storage.indexes.label_intern.lock().len();
 
         let err_insert = ex
             .execute_statement(Statement::Insert(InsertStatement {
@@ -3195,7 +4102,7 @@ mod tests {
         );
 
         assert_eq!(
-            ro_storage.label_intern.lock().len(),
+            ro_storage.indexes.label_intern.lock().len(),
             before_labels,
             "read-only RELATE must not mutate label_intern in memory"
         );

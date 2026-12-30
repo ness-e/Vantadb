@@ -53,7 +53,7 @@ pub enum QueryResult {
 mod tests {
     use super::*;
 
-    // ΓöÇΓöÇ QueryResult ΓöÇΓöÇ
+    // ── QueryResult ──
 
     #[test]
     fn test_query_result_read() {
@@ -98,7 +98,7 @@ mod tests {
         }
     }
 
-    // ΓöÇΓöÇ QueryResult clone/debug ΓöÇΓöÇ
+    // ── QueryResult clone/debug ──
 
     #[test]
     fn test_query_result_clone_read() {

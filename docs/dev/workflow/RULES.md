@@ -11,7 +11,7 @@ tags: [vantadb, ci, workflows, rules, policy]
 > **Scope:** `.github/workflows/` (27 files, names as on disk 2026-09-22) + `docs/dev/workflow/*` + `docs/dev/operations/CI_POLICY.md`
 > **No tocar aquí:** engine code, bindings, release versioning (see release-ci rules); procedure lives in `RUNBOOK.md`, trigger matrix in `TRIGGERS.md`, publish chain in `PUBLISH.md`
 > **Status:** 🟢 Vigente
-> **Fuentes:** FIND-134/135/136/139/140/141/146 + renames FIND-142 (commit `97a3a03c`); matrix `TRIGGERS.md` (2026-10-02, post FIND-228); rule 1 completion: FIND-228 (2026-10-02); rule 8: HARD-03 (owner decision 2026-09-26 — push deferred to plan close, bundles as loss mitigation); rule 9: HARD-07 (review gate mechanized — `reviewer_context ≠ author_context`, 2026-09-27); rule 10: FIND-760 (pre-push judges the range, 2026-11-26); rule 10 advisory: FIND-754 (2026-11-26); rule 11: FIND-753 (private index + content verification, 2026-11-26); rule 12: FIND-764 + FIND-771 (concurrency per event, 2026-11-26)
+> **Fuentes:** FIND-134/135/136/139/140/141/146 + renames FIND-142 (commit `97a3a03c`); matrix `TRIGGERS.md` (2026-10-02, post FIND-228); rule 1 completion: FIND-228 (2026-10-02); rule 8: HARD-03 (owner decision 2026-09-26 — push deferred to plan close, bundles as loss mitigation); rule 9: HARD-07 (review gate mechanized — `reviewer_context ≠ author_context`, 2026-09-27); rule 10: FIND-760 (pre-push judges the range, 2026-11-26); rule 10 advisory: FIND-754 (2026-11-26); rule 11: FIND-753 (private index + content verification, 2026-11-26); rule 12: FIND-764 + FIND-771 (concurrency per event, 2026-11-26); rule 15: FIND-791 (required check de una lane que puede saltarse, 2026-12-20)
 
 One verifiable rule per high-severity audit finding. Each rule states **Must / Must not / Why**, a good/bad example, and a mechanical check. If the check fails, the PR fails.
 
@@ -128,7 +128,7 @@ on:
   push:
     tags: ["v*.*.*"]
   pull_request:
-    paths: ["vantadb-wasm/**", "vantadb-ts/**"]
+    paths: ["vantadb/wasm/**", "vantadb/ts/**"]
 ```
 
 - **Verify:** `TRIGGERS.md` release table matches each file's `on:` block; tag namespaces in `PUBLISH.md` (`v*.*.*` → wheels/npm, `node-v*.*.*` → npm-node, `adapters-v*.*.*` → adapters, `v*` → sbom, `release.published` → binaries).
@@ -153,7 +153,7 @@ on:
 
 ### 7 — Branch scoping: `pull_request` declares `branches` in a two-branch repo
 
-- **Must:** declare `branches: [main]` (or `[main, develop]` where dual validation is intentional: `ci-rustdoc.yml`, `gate-docs.yml`) on every `pull_request:` trigger; PR-only informational workflows (`arch-metrics-informational.yml`, `bench-canonical-p99-informational.yml`, `ocr-delegate.yml`) and path-scoped lanes (`fuzz.yml`, `heavy-bench-nightly.yml`) document why they omit it.
+- **Must:** declare `branches: [main]` (or `[main, develop]` where dual validation is intentional: `ci-rust.yml`) on every `pull_request:` trigger; PR-only informational jobs (`arch-metrics`, `bench-informational`, `ocr-delegate` in `nightly.yml`) and path-scoped lanes (`certification.yml`) document why they omit it.
 - **Must not:** leave `pull_request:` bare without a reason — in a `main`/`develop` repo an unscoped PR trigger fires on branches that never merge.
 - **Por qué:** explicit branches make the merge contract reviewable; bare triggers are implicit allow-lists.
 
@@ -174,9 +174,9 @@ on:
 
 ### 8 — Local continuity: verified `git bundle` backups; releases ride fixed trains
 
-- **Must:** keep an off-repo, verified backup current while work accumulates as local-only commits (push happens only on explicit owner instruction — `.opencode/AGENTS.md` Regla 7 §Política de git): run `pwsh scripts/git-backup.ps1` (default `$HOME\VantaDB-Backups`; `-Dest` for an external or synced private folder, `-Keep` for retention, default 7). The script is fail-closed — it only reports success after `git bundle verify` exits 0, and never overwrites an existing bundle.
+- **Must:** keep an off-repo, verified backup current while work accumulates as local-only commits (push happens only on explicit owner instruction — `.opencode/AGENTS.md` Regla 7 §Política de git): run `pwsh scripts/git-backup.ps1` (default `$HOME\VantaDB-Backups`, refused when it lands on the repo's own volume; `-Dest` for an external or synced private folder, `-Keep` for retention, default 7). The script is fail-closed — it only reports success after `git bundle verify` exits 0, and never overwrites an existing bundle.
 - **Must:** treat releases as pre-committed trains, not ad-hoc bumps: **0.8.0 after F3** (schema cut, via release-plz after SCH-08) and **1.0** only when the HARD-01 exit criteria are met (`docs/api/COMPATIBILITY.md`, `docs/api/VERSIONING.md`). Version, tag and changelog stay 100% release-plz-owned.
-- **Must not:** keep the only backup on the repo's own volume (single point of failure — the script warns), commit bundles to the repo, or restate the push/commit policy in this rule or `CONTRIBUTING.md` — the normative text lives in `.opencode/AGENTS.md` Regla 7; both cross-reference it.
+- **Must not:** keep the only backup on the repo's own volume (single point of failure — the script refuses the default destination there), commit bundles to the repo, or restate the push/commit policy in this rule or `CONTRIBUTING.md` — the normative text lives in `.opencode/AGENTS.md` Regla 7; both cross-reference it.
 - **Por qué:** with push deferred to the end of the plan, the working tree runs days ahead of any remote (31 local commits measured 2026-09-27) — R2 (GitLab 2017): backups that fail silently destroy weeks of work. A bundle is self-contained, offline-verifiable and restorable (`git clone <bundle>`); trains keep 0.8.0/1.0 from drifting into ad-hoc releases.
 
 ```powershell
@@ -339,6 +339,15 @@ concurrency:
 - **Cuándo se revisa esta decisión (disparador explícito):** el día que se publique un pre-release (tag, imagen, paquete) **desde `develop`** en vez de desde `main`. Ese día el riesgo cambia de naturaleza y la variante "PR a `develop`" vuelve a la mesa con el comando ya probado.
 - **Verify:** `gh api repos/<owner>/<repo>/rulesets/23692587 --jq '.bypass_actors'` → `"always"`; `…/rulesets/16844590 --jq '.rules[].type'` → incluye `"pull_request"`. Y en el pre-push: `pre-push: barrier passed`. Si un push a `develop` **falla** con `GH013`, el bypass volvió a acotarse y el flujo de PR es obligatorio otra vez.
 - **Rollback / artefactos:** `.opencode/ops/ruleset-23692587.before.json` (estado previo completo, 1598 B), `…revert.json` (el `PUT` de vuelta, 2097 B) y `…restored.json` (la respuesta). El `GET` **omite** `bypass_actors` si el token no puede escribir el ruleset: sin ese campo en el backup no hay rollback, y ése es el paso 0 de cualquier cambio.
+
+### 15 — Required checks always report on the event the ruleset gates
+
+- **Must:** before adding a context to a ruleset, prove that its workflow creates a check-run on every event that can deliver a commit into the protected branch (a PR merge or a direct push, per rule 14's split), and that the check is not a vacuous green: no `paths:` filter on that event (`branches` stays, rule 7), and the job carrying the name either runs or has a measured reason to be skipped (`FIND-787`).
+- **Must not:** require (a) a path-filtered workflow — no run means the context stays `Pending` forever (`FIND-765`); (b) a matrix-expanded name — on a PR a skipped matrix job publishes the **literal** `Adapter compat (${{ matrix.adapter }}/${{ matrix.framework_version }})` as `skipped` (`FIND-791`, measured on `43e41f055`), so the expanded contexts never exist there; (c) a job gated to schedule/dispatch **as if it were a gate** — on a PR it is skipped, and `skipped` satisfies a required check, so the ruleset would claim a gate that never ran (`FIND-787`). If the skip is a deliberate measured decision, the check must be a guard that fails when the suite was expected, not the matrix job itself.
+- **CERT (`Linux Snapshot Certification`) is NOT required today** — absent from both rulesets (measured 2026-12-20: `develop` `23692587` 15 contexts, `main` `16844590` 19; the sets do not contain each other). Making it required needs either `on.pull_request.paths` removed (19 entries at 2026-12-20, including the counter gate's own script) or a scope guard inside the workflow (`FIND-770` pattern). Measured cost of a PR run: 4 sampled jobs 533 s–1782 s (8m53s–29m42s), reference run `47817504292` = 22m21s, and it is paid again on every base update because both rulesets are `strict: true`. The ruleset is owner-only (`FIND-1012`).
+- **Por qué:** GitHub evaluates required checks against runs that already exist. The deadlock is silent for the admin (who bypasses) and permanent for everyone else: PRs `#242`/`#257` needed an admin bypass (`ci-fleet.yml`, cabecera de triggers), and `43e41f055` shows the other half — CERT ran, failed, and blocked nothing because it is not required (`FIND-787`).
+- **Verify:** `gh api repos/ness-e/Vantadb/rulesets/<id> --jq '[.rules[]|select(.type=="required_status_checks")|.parameters.required_status_checks[].context]'` and cross-check each context against its workflow's `on:` block and job `if:`; `gh api "repos/ness-e/Vantadb/commits/<sha>/check-runs?per_page=100&filter=latest" --jq '.check_runs[]|select(.name|startswith("<job>"))|{name,conclusion}'` (the 100 is not cosmetic: the default page is 30 and a busy SHA has 61).
+- **Rollout:** `FIND-791` (2026-12-20).
 
 ## See also
 

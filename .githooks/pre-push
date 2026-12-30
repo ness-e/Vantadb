@@ -1,10 +1,11 @@
 #!/bin/sh
 # VantaDB pre-push — barrera multi-area. Juzga EL RANGO QUE VIAJA, no el working tree.
-# - readiness.ps1 PRIMERO (2026-11-28): los seis gates no-Rust en ~14 s
-#   (gen-index --check, check-docs, check-harness-contract, check-links,
+# - readiness.ps1 PRIMERO (2026-11-28): los siete gates no-Rust en ~14 s
+#   (gen-index --check, version-sync --check (FIND-958), check-docs,
+#   check-harness-contract, check-links,
 #   check-closure -Diff sobre el rango, actionlint). Cubren los tres reds que
 #   costaron ciclos de 60 min; el resto de este hook mide Rust (~40 min) que ya
-#   estaba verde. Skip ids propios: gen-index check-docs harness-contract
+#   estaba verde. Skip ids propios: gen-index version-sync check-docs harness-contract
 #   check-links check-closure (actionlint ya existía).
 # - Rust (cualquier .rs o Cargo.* DENTRO DEL RANGO): fmt sobre los .rs del rango
 #   (rustfmt --check por fichero) + verify.ps1 (check/clippy/audit/deny/tests/
@@ -241,7 +242,7 @@ fi
 READY_SCRIPT="$REPO_ROOT/dev-tools/readiness.ps1"
 if [ -f "$READY_SCRIPT" ]; then
     READY_SKIP=""
-    for rid in gen-index check-docs harness-contract check-links check-closure actionlint; do
+    for rid in gen-index version-sync check-docs harness-contract check-links check-closure actionlint; do
         if is_skipped "$rid"; then
             skip_gate "$rid"
             if [ -z "$READY_SKIP" ]; then READY_SKIP="$rid"; else READY_SKIP="$READY_SKIP,$rid"; fi
@@ -266,7 +267,7 @@ if [ -f "$READY_SCRIPT" ]; then
         echo "pre-push: readiness FAILED (exit $READY_RC). Push BLOCKED." >&2
         echo "pre-push: this battery is ~14 s and covers the gates CI would otherwise discover." >&2
         echo "pre-push: if the red is FOREIGN work (a file NOT in this range), the granular escape is" >&2
-        echo "pre-push:   SKIP=<gate> git push   (gen-index|check-docs|harness-contract|check-links|check-closure|actionlint)" >&2
+        echo "pre-push:   SKIP=<gate> git push   (gen-index|version-sync|check-docs|harness-contract|check-links|check-closure|actionlint)" >&2
         exit "$READY_RC"
     fi
 else

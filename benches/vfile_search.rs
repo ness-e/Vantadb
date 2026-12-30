@@ -14,8 +14,6 @@
 //! compute_ns, candidates_seen — to quantify the I/O vs compute breakdown.
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::hint::black_box;
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -25,27 +23,13 @@ use vantadb::node::{DiskNodeHeader, DistanceMetric, FilterBitset};
 use vantadb::storage::archive::{compact_layout, reindex_nodes, traverse_graph};
 use vantadb::storage::vfile::File;
 
+mod common;
+
 const DIMS: usize = 128;
 const N_VECTORS: usize = 10_000;
 const N_QUERIES: usize = 200;
 const TOP_K: usize = 10;
 const SEED: u64 = 42;
-
-fn generate_vectors(count: usize, dims: usize, seed: u64) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut vectors = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut vec: Vec<f32> = (0..dims).map(|_| rng.random_range(-1.0..1.0)).collect();
-        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for v in &mut vec {
-                *v /= norm;
-            }
-        }
-        vectors.push(vec);
-    }
-    vectors
-}
 
 fn populate_vfile(vstore: &mut File, vectors: &[Vec<f32>]) {
     let hdr_size = std::mem::size_of::<DiskNodeHeader>() as u64;
@@ -134,8 +118,9 @@ fn build_compacted(vectors: &[Vec<f32>]) -> (CPIndex, File, tempfile::TempDir) {
 }
 
 fn bench_vfile_search(c: &mut Criterion) {
-    let vectors = generate_vectors(N_VECTORS, DIMS, SEED);
-    let queries = generate_vectors(N_QUERIES, DIMS, SEED + 1);
+    // Deterministic centered unit-norm vectors shared via `common::gen_unit_f32` (U-140).
+    let vectors = common::gen_unit_f32(N_VECTORS, DIMS, SEED);
+    let queries = common::gen_unit_f32(N_QUERIES, DIMS, SEED + 1);
 
     let index = build_index(&vectors);
     // File-backed (not in-memory): the with_vfile arm must do real I/O,
@@ -171,7 +156,9 @@ fn bench_vfile_search(c: &mut Criterion) {
 }
 
 fn bench_setup_overhead(c: &mut Criterion) {
-    let vectors = generate_vectors(N_VECTORS, DIMS, SEED);
+    let vectors = common::gen_unit_f32(N_VECTORS, DIMS, SEED);
+    let index = build_index(&vectors);
+    let ep = index.get_entry_point().expect("entry point");
     c.bench_function("populate_vfile", |b| {
         b.iter(|| {
             let mut vf = File::create_in_memory(16 * 1024 * 1024);
@@ -180,6 +167,12 @@ fn bench_setup_overhead(c: &mut Criterion) {
     });
     c.bench_function("build_index", |b| {
         b.iter(|| black_box(build_index(black_box(&vectors))));
+    });
+    // U-142 micro-bench: HNSW BFS traversal used during VantaFile compaction.
+    // (`GraphTraverser::{bfs_traverse, dfs_traverse}` in `src/graph.rs` are
+    // tracked as a separate `benches/graph_traversal.rs` follow-up.)
+    c.bench_function("traverse_graph_bfs_10k", |b| {
+        b.iter(|| black_box(traverse_graph(black_box(&index), black_box(ep))));
     });
 }
 

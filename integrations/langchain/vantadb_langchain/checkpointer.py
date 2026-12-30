@@ -25,7 +25,7 @@ import json
 from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any, Optional
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,

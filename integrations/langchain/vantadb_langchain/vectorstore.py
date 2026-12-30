@@ -5,7 +5,7 @@ import math
 import uuid
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore

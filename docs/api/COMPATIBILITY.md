@@ -26,10 +26,10 @@ deprecations are registered in [`DEPRECATIONS.md`](DEPRECATIONS.md).
 | Python boundary | `cargo test --test python_sdk_boundary` | Python SDK surface (#2) | `cargo nextest` (ci-rust) |
 
 > **Reading the semver gate on `develop`:** `check-release` compares the tree
-> against the latest crates.io release (0.8.0). While accepted breaks for the
+> against the latest crates.io release (0.9.0). While accepted breaks for the
 > next MINOR sit unreleased on `develop`, it exits `100` with the delta list
 > below — that is the decision signal at the develop→main PR. On the release
-> commit (version bumped, e.g. 0.9.0) the same command exits `0`, because 0.x
+> commit (version bumped, e.g. 0.10.0) the same command exits `0`, because 0.x
 > MINOR bumps may contain breaking changes ([`VERSIONING.md`
 > § Pre-1.0](VERSIONING.md#pre-10-stability-contract)).
 

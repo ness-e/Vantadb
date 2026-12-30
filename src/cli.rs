@@ -63,6 +63,14 @@ pub enum Commands {
         /// Optional metadata as a JSON object, e.g. '{"k":"v","n":1}'
         #[arg(long)]
         metadata: Option<String>,
+        /// Emit a write receipt (VER-10): content binding + WAL frame citation
+        /// (or honest `no-frame`) + VER-01 chain reference (JSON)
+        #[arg(long, default_value_t = false)]
+        attest: bool,
+        /// With --attest: write the receipt to this file (UTF-8, written by the
+        /// CLI itself — preferred over shell redirection on Windows)
+        #[arg(long, requires = "attest")]
+        out: Option<String>,
     },
 
     /// Retrieve a value from persistent memory
@@ -438,6 +446,27 @@ pub enum McpCommand {
         /// Print the resulting JSON configuration without writing to disk
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Remove the VantaDB MCP configuration injected by `mcp init` (FIND-629)
+    Remove {
+        /// Target client (required): claude-code, cursor, windsurf, or opencode
+        #[arg(long)]
+        client: Option<String>,
+        /// Custom config file path (overrides default OS path for the client)
+        #[arg(long)]
+        config_path: Option<PathBuf>,
+        /// Print the resulting JSON configuration without writing to disk
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List the VantaDB MCP configuration injected for the supported clients (FIND-629)
+    List {
+        /// Target client: claude-code, cursor, windsurf, or opencode (omit to list all)
+        #[arg(long)]
+        client: Option<String>,
+        /// Custom config file path (requires --client)
+        #[arg(long)]
+        config_path: Option<PathBuf>,
     },
 }
 

@@ -9,7 +9,7 @@ write-quality, abstention proxy, token-economy, isolation) for every system.
 Store contract (defined by `evals/memory_harness.py:174-357` — reused, never forked):
     name: str
     put(ns, key, text) -> None
-    get(ns, key) -> {"payload", "namespace", "confidence"} | None
+    get(ns, key) -> {"payload", "namespace", "confidence", "source"} | None
     search(ns, query, top_k) -> [{"key", "score", "confidence", "namespace", "payload"}]
     close() -> None
 
@@ -25,7 +25,14 @@ Systems and pinned versions (protocol §Systems — verified against official do
     needs Neo4j/FalkorDB + LLM keys).
   * Letta (`letta==0.33.8`) — an agent harness (agent-managed memory: MemFS +
     dreaming), not a put/search store; the contract does not map. Skipped with a
-    documented rationale (QA-level protocol deferred, FIND).
+    documented rationale: its only fair protocol is QA-level (LLM-in-the-loop
+    agent + judge) and no model is available offline here; the live run is the
+    lane owner's.
+  * BEAM (`mohammadtavakoli78/BEAM`, ICLR 2026, MIT) — external dataset, not an
+    installed system: ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` per
+    conversation (1M track), above this repo's largest artifact (≤2.4 MB), and
+    the upstream evaluator is pickle/torch. Local download only, never CI
+    (`evals/data/README.md:33-41`). Full runner tracked in FIND-677.
 
 Skip policy (plan stop condition): a runner that cannot be pinned/installed or
 whose LLM cost exceeds budget is reported as a DOCUMENTED SKIP with its reason —
@@ -92,7 +99,7 @@ MEM0_EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # 384d, local ONNX (fastembed)
 MEM0_EMBED_DIMS = 384
 ZEP_MAX_MSG_CHARS = 4000  # API hard limit is 4,096 chars/message — leave margin
 ZEP_MAX_MSGS_PER_CALL = 30  # API hard limit
-SYSTEMS = ("vantadb", "mem0", "zep", "letta")
+SYSTEMS = ("vantadb", "mem0", "zep", "letta", "beam")
 
 _import = importlib.import_module  # patch point for the offline self-test
 
@@ -277,6 +284,7 @@ class Mem0Store:
                     "payload": record.get("memory") or "",
                     "namespace": ns,
                     "confidence": 1.0,
+                    "source": "db",
                 }
         return None
 
@@ -313,8 +321,12 @@ class Mem0Store:
                 try:
                     target.close()
                 except Exception:
+                    # Best-effort idempotent teardown: vector_store clients (e.g.
+                    # qdrant-client) expose no shared close exception hierarchy.
                     pass
             except Exception:
+                # Best-effort idempotent teardown: memory.close() may raise on
+                # double-close or already-closed in-memory backends.
                 pass
 
     # -- internals ----------------------------------------------------------
@@ -360,6 +372,17 @@ class ZepStore:
     search → graph.search(user_id=ns, query, scope="episodes", limit=top_k).
     get    → not supported (extraction-based service, no exact-key retrieval):
              write-quality is N/A for this system (declared).
+
+    Status (2026-12-17): verified by CONTRACT with a fake SDK in the offline
+    self-test (`head_to_head.py --self-test`, 10 checks) — importable and
+    contract-mapped only. This is NOT a live run: the live run needs
+    ZEP_API_KEY + Zep Cloud credits and is pending on the owner.
+
+    Hard API assumptions (module constants, not negotiated at runtime — re-check
+    against the official Zep docs if the API drifts):
+      - ZEP_MAX_MSG_CHARS keeps margin under the 4,096-char message limit
+      - ZEP_MAX_MSGS_PER_CALL caps add_messages batches (≤30/call)
+      - search truncates the query to 400 chars (API query limit)
     """
 
     name = "zep"
@@ -448,8 +471,15 @@ class LettaStore:
     Letta 0.33.x (self-hosted `letta --backend local` or Letta Cloud) manages
     memory INSIDE the agent loop (memory blocks, git-versioned MemFS, dreaming)
     behind a model provider. There is no ingest-text → retrieve-by-similarity
-    primitive to map onto the harness contract, and no provider is available in
-    this environment. A QA-level (LLM-in-the-loop) protocol is deferred (FIND).
+    primitive to map onto the harness contract.
+
+    Limit (measured 2026-12-17): QA-level is LLM-in-the-loop by definition (the
+    agent answers; an LLM judge grades) → NOT executable offline here: `letta`
+    is not installed and no model provider is configured. The only offline
+    coverage is this documented skip (asserted by `head_to_head.py --self-test`).
+    A fake agent + fake judge would exercise plumbing only and certify no metrics
+    (vacuous pass) — deliberately not added. The live QA-level run is the lane
+    owner's; no Letta metric is claimed.
     """
 
     name = "letta"
@@ -459,8 +489,35 @@ class LettaStore:
         raise RunnerSkipped(
             "letta",
             "agent harness (agent-managed memory: MemFS/dreaming), not a put/search "
-            "store — contract does not map; needs a model provider (none here). "
-            "QA-level protocol deferred (FIND)",
+            "store — contract does not map; QA-level protocol is LLM-in-the-loop "
+            "(agent + judge), not runnable offline (no provider here); live run is "
+            "the lane owner's",
+        )
+
+
+# ---------------------------------------------------------------------------
+# BEAM
+# ---------------------------------------------------------------------------
+class BeamStore:
+    """BEAM is an external dataset, not an installed memory system — documented skip.
+
+    `mohammadtavakoli78/BEAM` (ICLR 2026, arXiv 2510.27246) is MIT-licensed, but
+    the 1M track ships ~4.6 MB `chat.json` + ~4.3 MB `chat.pickle` per
+    conversation (above this repo's largest artifact, ≤2.4 MB) and the upstream
+    evaluator is pickle/torch. Disposition (`evals/data/README.md:33-41`):
+    local download by the user, never committed, never CI. A full runner is
+    tracked separately in FIND-677.
+    """
+
+    name = "beam"
+    supports_write_quality = False
+
+    def __init__(self) -> None:
+        raise RunnerSkipped(
+            "beam",
+            "external dataset (MIT; ~4.6 MB chat.json + ~4.3 MB chat.pickle per "
+            "conversation) — local download only, never CI "
+            "(evals/data/README.md); full runner tracked in FIND-677",
         )
 
 
@@ -500,7 +557,9 @@ def check_availability(mem0_mode: str = "raw") -> list[dict]:
             else:
                 out.append({"system": name, "status": "ok", "reason": "", "version": _pkg_version("zep-cloud")})
         elif name == "letta":
-            out.append({"system": name, "status": "skip", "reason": "agent harness — store contract does not map; needs provider (see README)", "version": _pkg_version("letta")})
+            out.append({"system": name, "status": "skip", "reason": "agent harness — store contract does not map; QA-level (LLM-in-the-loop) not runnable offline without a model provider (see README)", "version": _pkg_version("letta")})
+        elif name == "beam":
+            out.append({"system": name, "status": "skip", "reason": "external dataset (MIT; ~4.6 MB chat.json + ~4.3 MB chat.pickle per conversation) — local download only, never CI (evals/data/README.md); full runner: FIND-677", "version": ""})
     return out
 
 
@@ -514,6 +573,8 @@ def build_store(system: str, mem0_mode: str = "raw", data_dir: str | None = None
         return ZepStore()
     if system == "letta":
         return LettaStore()
+    if system == "beam":
+        return BeamStore()
     raise ValueError(f"unknown system {system!r} (known: {', '.join(SYSTEMS)})")
 
 

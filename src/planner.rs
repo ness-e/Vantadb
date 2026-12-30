@@ -378,9 +378,13 @@ fn optimize_and_compile_with<'a>(
     let mut subquery_filters: Vec<(String, RelOp, crate::query::LogicalPlan)> = Vec::new();
     // C2S6: extension operators (e.g. `Dedup`) never get a named arm here —
     // they collect below and compile through `OperatorRegistry` by name.
-    let mut pending_extensions: Vec<crate::query::LogicalOperator> = Vec::new();
+    // FIND-316: each extension keeps its plan position so a `Limit` that
+    // follows an `Aggregate` in the plan wraps AFTER it (pagination over
+    // groups) instead of capping the aggregate's input rows.
+    let mut pending_extensions: Vec<(usize, crate::query::LogicalOperator)> = Vec::new();
+    let mut limit_pos: Option<usize> = None;
 
-    for op in &plan.operators {
+    for (op_idx, op) in plan.operators.iter().enumerate() {
         match op {
             crate::query::LogicalOperator::Scan { entity: ent } => {
                 entity = ent.clone();
@@ -425,6 +429,7 @@ fn optimize_and_compile_with<'a>(
             }
             crate::query::LogicalOperator::Limit { top_k } => {
                 limit = Some(*top_k);
+                limit_pos = Some(op_idx);
             }
             crate::query::LogicalOperator::Project { fields } => {
                 project = Some(fields.clone());
@@ -440,7 +445,7 @@ fn optimize_and_compile_with<'a>(
             // C2S6: anything else (today: `Dedup`; tomorrow: new operators)
             // compiles via the registry — this match never names extensions.
             _ => {
-                pending_extensions.push(op.clone());
+                pending_extensions.push((op_idx, op.clone()));
             }
         }
     }
@@ -454,8 +459,28 @@ fn optimize_and_compile_with<'a>(
     // IQL vía `candidate_window` (antes se parseaba y se ignoraba aquí).
     if let Some(profile) = plan.search_profile {
         match profile.mode {
-            SearchProfileMode::Keyword => vector_searches.clear(),
-            SearchProfileMode::Vector => text_matches.clear(),
+            SearchProfileMode::Keyword => {
+                if !vector_searches.is_empty() {
+                    tracing::warn!(
+                        op = "iql_profile",
+                        mode = "keyword",
+                        dropped_vector_clauses = vector_searches.len(),
+                        "PROFILE keyword discarded vector (~, min = ...) WHERE clause(s)"
+                    );
+                    vector_searches.clear();
+                }
+            }
+            SearchProfileMode::Vector => {
+                if !text_matches.is_empty() {
+                    tracing::warn!(
+                        op = "iql_profile",
+                        mode = "vector",
+                        dropped_text_clauses = text_matches.len(),
+                        "PROFILE vector discarded lexical (~) WHERE clause(s)"
+                    );
+                    text_matches.clear();
+                }
+            }
             SearchProfileMode::Hybrid => {}
         }
     }
@@ -591,12 +616,17 @@ fn optimize_and_compile_with<'a>(
             }
             // FIND-563: EVERY `~` predicate refines the filtered stream —
             // the AND must apply all of them, not just the last one.
+            //
+            // FIND-1132: this path has NO `PhysicalVectorSearch` in the plan,
+            // so the refine operator is the only entry point left to enforce
+            // the canonical index dimension (FIND-411) on the embedded query.
             for (_field, query_text, min_score) in &vector_searches {
                 let mut refine_op = crate::physical_plan::PhysicalVectorRefine::new(
                     chain,
                     query_text.clone(),
                     *min_score,
-                );
+                )
+                .with_index_dimension(storage.vec_index().vector_dimension());
                 if let Some(e) = &embedder {
                     refine_op = refine_op.with_embedder(e.clone());
                 }
@@ -673,21 +703,51 @@ fn optimize_and_compile_with<'a>(
         ));
     }
 
-    if let Some(lim) = limit {
-        current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
-            current_operator,
-            lim,
-        ));
-    }
-
-    // C2S6: wrap extension operators last (dispatch by name — adding an
-    // operator means a new variant + `register`, never an arm above).
-    // Extensions apply post-chain in plan order; like `sort/project/limit`
-    // they wrap whatever the base chain produced.
-    if !pending_extensions.is_empty() {
+    // FIND-316: when the plan carries an `Aggregate` extension, `Limit`
+    // must wrap at its plan position relative to the extensions (after
+    // `Aggregate`, before `Offset`) — applying it in the fixed slot below
+    // would cap the aggregate's INPUT rows and silently change every
+    // aggregate value. Without an aggregate the historical fixed order
+    // (sort → project → limit → extensions) is preserved untouched.
+    let has_aggregate = pending_extensions
+        .iter()
+        .any(|(_, op)| matches!(op, crate::query::LogicalOperator::Aggregate { .. }));
+    if has_aggregate {
         let registry = crate::operator_registry::OperatorRegistry::new();
-        for ext in &pending_extensions {
+        let mut limit_applied = limit.is_none();
+        for (ext_pos, ext) in &pending_extensions {
+            if !limit_applied && limit_pos.is_some_and(|lp| *ext_pos > lp) {
+                current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
+                    current_operator,
+                    limit.unwrap_or(0),
+                ));
+                limit_applied = true;
+            }
             current_operator = registry.compile(ext, current_operator)?;
+        }
+        if !limit_applied {
+            current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
+                current_operator,
+                limit.unwrap_or(0),
+            ));
+        }
+    } else {
+        if let Some(lim) = limit {
+            current_operator = Box::new(crate::physical_plan::PhysicalLimit::new(
+                current_operator,
+                lim,
+            ));
+        }
+
+        // C2S6: wrap extension operators last (dispatch by name — adding an
+        // operator means a new variant + `register`, never an arm above).
+        // Extensions apply post-chain in plan order; like `sort/project/limit`
+        // they wrap whatever the base chain produced.
+        if !pending_extensions.is_empty() {
+            let registry = crate::operator_registry::OperatorRegistry::new();
+            for (_, ext) in &pending_extensions {
+                current_operator = registry.compile(ext, current_operator)?;
+            }
         }
     }
 
@@ -1168,7 +1228,7 @@ mod tests {
             // The vector index is a DIFFERENT population than the store: it
             // holds no node while the store holds ten (an index that was
             // never recovered, for instance).
-            storage.hnsw.store(Arc::new(empty_index()));
+            storage.indexes.hnsw.store(Arc::new(empty_index()));
 
             let ids = run(
                 &storage,
@@ -1515,6 +1575,70 @@ mod tests {
             );
         }
 
+        /// FIND-1132 (review P2-01 round 1): the filtered vector path is
+        /// `Scan → Filter → Refine` (no ANN operator), so the dimension guard
+        /// has to live in the refine. A mismatched query vector used to be
+        /// dropped node by node by `cosine_similarity` → 0 rows silently.
+        #[test]
+        fn vector_filtered_path_rejects_mismatched_query_dimension() {
+            let (storage, _dir) = in_memory_storage();
+            for i in 0..30u128 {
+                let mut node = node_with_vec(100 + i, vec![0.0, 1.0]);
+                node.relational
+                    .insert("type".into(), FieldValue::String("note".into()));
+                storage.insert(&node).unwrap();
+            }
+            let mut doc = node_with_vec(1, vec![0.8, 0.8]);
+            doc.relational
+                .insert("type".into(), FieldValue::String("doc".into()));
+            storage.insert(&doc).unwrap();
+            assert_eq!(
+                storage.vec_index().vector_dimension(),
+                Some(2),
+                "precondition: the index holds 2d vectors"
+            );
+
+            let operators = || {
+                vec![
+                    LogicalOperator::Scan { entity: "*".into() },
+                    LogicalOperator::FilterRelational {
+                        field: "type".into(),
+                        op: RelOp::Eq,
+                        value: FieldValue::String("doc".into()),
+                    },
+                    vector_sim("x", 0.0),
+                ]
+            };
+
+            // Control: the matching 2d embedder runs the same plan and finds the doc.
+            assert_eq!(
+                run_with(&storage, operators(), text_map_embedder()),
+                vec![1],
+                "control: the filtered path returns the matching doc"
+            );
+
+            // The mismatch must be an error, not an empty page.
+            let three_d: crate::physical_plan::QueryEmbedder =
+                Arc::new(|_text: &str| Ok(Some(vec![1.0, 0.0, 0.0])));
+            let plan = LogicalPlan {
+                operators: operators(),
+                temperature: 0.0,
+                enforce_role: None,
+                search_profile: None,
+            };
+            let mut op =
+                optimize_and_compile_with(&plan, &storage, Some(three_d)).expect("compile");
+            match op
+                .open()
+                .expect_err("a 3d query against a 2d index must be an error")
+            {
+                crate::error::Error::DimensionMismatch { expected, got } => {
+                    assert_eq!((expected, got), (2, 3))
+                }
+                other => panic!("expected DimensionMismatch, got {other:?}"),
+            }
+        }
+
         /// FIND-521: the SAME predicate over the SAME rows must return the SAME
         /// rows, whatever the CBO's selectivity estimate decides about HOW to
         /// fetch them (index vs scan). The estimate is derived from the
@@ -1839,6 +1963,7 @@ mod wire08_rrf_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn rrf_cbo_fuses_arms_when_profile_is_present() {
         use crate::config::Config;
         use crate::node::{FieldValue, UnifiedNode};
@@ -1931,6 +2056,7 @@ mod wire08_rrf_tests {
     /// per failed arm plus the `rrf_arm_failure_stats` counter (a silent
     /// degrade would be the "0 hits" lie FIND-413 removed).
     #[test]
+    #[serial_test::serial]
     fn f490_vector_arm_failure_degrades_to_the_lexical_arm() {
         use crate::config::Config;
         use crate::node::{FieldValue, UnifiedNode};
@@ -1999,6 +2125,7 @@ mod wire08_rrf_tests {
     /// FIND-490: with NO surviving arm the query must fail loudly. Degrading
     /// to an empty fusion would be the silent "0 hits" lie the finding bans.
     #[test]
+    #[serial_test::serial]
     fn f490_all_arms_failing_stays_an_error() {
         reset_rrf_arm_failure_stats();
         let a: Box<dyn crate::query::PhysicalOperator> = Box::new(FailingRrfArm);
@@ -2187,6 +2314,222 @@ mod wire08_rrf_tests {
         assert!(
             matches!(err, crate::error::Error::Iql(_)),
             "expected Error::Iql, got {err:?}"
+        );
+    }
+
+    fn capture_planner_warnings<F: FnOnce()>(f: F) -> String {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("capture buffer")
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let sink = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(sink.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = sink.0.lock().expect("capture buffer").clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn profile_keyword_warns_when_discarding_vector_clauses() {
+        use crate::config::Config;
+        use crate::node::{FieldValue, UnifiedNode};
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let mut alpha = UnifiedNode::new(1);
+        alpha
+            .relational
+            .insert("content".into(), FieldValue::String("alpha beta".into()));
+        storage.insert(&alpha).unwrap();
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::VectorSearch {
+                    field: "content".into(),
+                    query_vec: "alpha".into(),
+                    min_score: 0.5,
+                },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "alpha".into(),
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Keyword,
+                rrf_k: None,
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        let mut rows = Vec::new();
+        let warnings = capture_planner_warnings(|| {
+            let mut op = optimize_and_compile(&plan, &storage).unwrap();
+            op.open().unwrap();
+            rows = drain(op.as_mut());
+            op.close().unwrap();
+        });
+
+        assert_eq!(rows, vec![1], "keyword mode keeps the lexical arm");
+        assert!(
+            warnings.contains("PROFILE keyword discarded vector"),
+            "expected warn log for dropped vector clause, got: {warnings:?}"
+        );
+        assert!(
+            warnings.contains("dropped_vector_clauses=1"),
+            "expected dropped clause count in warn log, got: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn profile_vector_warns_when_discarding_text_clauses() {
+        use crate::config::Config;
+        use crate::node::{FieldValue, UnifiedNode};
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let mut node = UnifiedNode::new(1);
+        node.relational.insert(
+            "content".into(),
+            FieldValue::String("unrelated text".into()),
+        );
+        storage.insert(&node).unwrap();
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::VectorSearch {
+                    field: "content".into(),
+                    query_vec: "alpha".into(),
+                    min_score: 0.0,
+                },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "must-not-match".into(),
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Vector,
+                rrf_k: None,
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        // FIND-1156: el embedder del entorno por defecto es Ollama
+        // (localhost:11434); el seam de test evita depender de un servicio vivo.
+        let embedder: crate::physical_plan::QueryEmbedder =
+            std::sync::Arc::new(|_text: &str| -> crate::error::Result<Option<Vec<f32>>> {
+                Ok(Some(vec![1.0, 0.0]))
+            });
+        let warnings = capture_planner_warnings(|| {
+            let mut op = optimize_and_compile_with(&plan, &storage, Some(embedder)).unwrap();
+            op.open().unwrap();
+            let _ = drain(op.as_mut());
+            op.close().unwrap();
+        });
+
+        assert!(
+            warnings.contains("PROFILE vector discarded lexical"),
+            "expected warn log for dropped text clause, got: {warnings:?}"
+        );
+        assert!(
+            warnings.contains("dropped_text_clauses=1"),
+            "expected dropped clause count in warn log, got: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn profile_keyword_does_not_warn_without_vector_clauses() {
+        use crate::config::Config;
+        use crate::search_profile::{SearchProfileConfig, SearchProfileMode};
+        use crate::storage::{BackendKind, StorageEngine};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let config = Config {
+            backend_kind: BackendKind::InMemory,
+            ..Default::default()
+        };
+        let storage = StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(config))
+            .expect("Failed to open StorageEngine");
+
+        let plan = LogicalPlan {
+            operators: vec![
+                LogicalOperator::Scan { entity: "*".into() },
+                LogicalOperator::TextFilter {
+                    field: "content".into(),
+                    query: "alpha".into(),
+                },
+            ],
+            temperature: 0.0,
+            enforce_role: None,
+            search_profile: Some(SearchProfileConfig {
+                mode: SearchProfileMode::Keyword,
+                rrf_k: None,
+                candidate_k: None,
+                ..Default::default()
+            }),
+        };
+
+        let warnings = capture_planner_warnings(|| {
+            let mut op = optimize_and_compile(&plan, &storage).unwrap();
+            op.open().unwrap();
+            let _ = drain(op.as_mut());
+            op.close().unwrap();
+        });
+
+        assert!(
+            !warnings.contains("PROFILE keyword discarded"),
+            "must not warn when no vector clauses are dropped, got: {warnings:?}"
         );
     }
 }

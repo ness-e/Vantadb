@@ -36,6 +36,7 @@ on:
       - "rust-toolchain.toml"
       - "build.rs"
       - "dev-tools/check-cert-lane-paths.mjs"
+      - "dev-tools/check-cert-counter.mjs"
       - "src/**"
       - "tests/**"
       - "vanta-memory/Cargo.toml"
@@ -57,6 +58,7 @@ on:
       - "rust-toolchain.toml"
       - "build.rs"
       - "dev-tools/check-cert-lane-paths.mjs"
+      - "dev-tools/check-cert-counter.mjs"
       - "src/**"
       - "tests/**"
       - "vanta-memory/Cargo.toml"
@@ -103,6 +105,18 @@ jobs:
       # which is exactly the mutation that opens the gap.
       - name: Verify the paths filter covers every crate the phases run
         run: node dev-tools/check-cert-lane-paths.mjs
+
+      # FIND-791 - the counter (`listed == executed`, FIND-768) has no unit of
+      # its own inside the phase step: that `run:` block cannot grow a statement
+      # without actionlint hanging (FIND-785, the ceiling recorded below), and a
+      # guard without a test is how the 0-of-42 counter stayed green. This gate
+      # extracts the real `case`, the counting block, step 08's counter and the
+      # `listed` derivation from this file and executes them with fixtures:
+      # listed=42/executed=0 must be red, and mutations (with a no-op control)
+      # must be detected, so it cannot pass by being vacuous. It needs only the
+      # checkout, so it stays before rust-setup.
+      - name: Verify the population counter is red when a phase lists but executes nothing
+        run: node dev-tools/check-cert-counter.mjs
 
       - uses: ./.github/actions/rust-setup
         with:

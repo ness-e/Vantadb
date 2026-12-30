@@ -2,10 +2,7 @@
 //! Resource Governor & OOM Protection Modernized Test Suite
 //! Part of the Vanta Certification ecosystem.
 
-#[path = "../common/mod.rs"]
-mod common;
-
-use common::{TerminalReporter, VantaHarness};
+use crate::common::{TerminalReporter, VantaHarness};
 use std::sync::atomic::Ordering;
 use vantadb::governor::{ResourceGovernor, ALLOCATED_BYTES};
 

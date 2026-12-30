@@ -1,7 +1,7 @@
 ---
 title: "Atomicidad batch-wide de put_batch entre chunks: transacción WAL implícita (Begin/Prepare/Commit)"
 kind: task
-status: in_progress
+status: in-progress
 description: IMPLEMENTABLE en appetite 2 semanas. SIN cambio de formato on-disk. Compatible con ADR-0060
 id: FIND-640
 type: feat
@@ -17,7 +17,7 @@ plan: docs/dev/plans/archive/2026-11-07-consolidacion-tecnica-pre-v0100.md (Task
 - **Prioridad:** 🟠
 - **Cynefin:** 🟥 complejo → tras el análisis, 🟨 complicado: la infraestructura 2PC YA EXISTE; el trabajo es plomería, no protocolo nuevo
 - **Creado:** 2026-11-24 (fase de diseño, vanta-arch)
-- **Estado:** 📐 DISEÑO LISTO PARA IMPLEMENTACIÓN
+- **Estado:** ✅ COMPLETED (diseño listo; commit `28b67b418`)
 - **ADRs:** ADR-0060 (compat on-disk, citado); se propone ADR-0061 para esta decisión
 
 ## Veredicto ejecutivo

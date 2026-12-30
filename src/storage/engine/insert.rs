@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::node::{Edge, FieldValue, FilterBitset, RelFields, UnifiedNode, VectorRepresentations};
 use crate::storage::engine::StorageEngine;
 use crate::storage::engine::{BufferedWrite, EvictionReason, PendingHnswOp};
-use crate::storage::ops::NodeMetadata;
+use crate::storage::ops::{NodeMetadata, NodeMetadataBorrowed};
 use crate::wal::WalRecord;
 
 use super::{BatchInsertOptions, InsertMode};
@@ -21,6 +21,31 @@ pub(crate) type CardStats =
 pub(crate) struct ExistingMeta {
     relational: RelFields,
     edges: Vec<Edge>,
+}
+
+/// Borrowed view of `crate::storage::ops::NodeMetadata` for serialization.
+///
+/// FIND-1060: field order MUST mirror `NodeMetadata` exactly — postcard
+/// encodes structs positionally, so identical fields/order produce
+/// byte-identical KV blobs without cloning `relational`/`edges` just to
+/// serialize and drop them. Guarded by
+/// `serialize_node_metadata_borrowed_matches_owned_bytes`.
+///
+/// SCH-09: the wire is `NodeMetadataBorrowed` (`storage::ops`) — legacy body +
+/// optional versioned edge-extension trailer; this function delegates to it.
+pub(crate) fn serialize_node_metadata(
+    relational: &RelFields,
+    edges: &[Edge],
+    created_by_txn: u64,
+    deleted_by_txn: Option<u64>,
+) -> Result<Vec<u8>> {
+    postcard::to_allocvec(&NodeMetadataBorrowed::new(
+        relational,
+        edges,
+        created_by_txn,
+        deleted_by_txn,
+    ))
+    .map_err(crate::error::Error::serialization)
 }
 
 // ─── D1a Slice 4: batch-phase free helpers (SLAP for `batch_insert_with_opts`) ───
@@ -144,13 +169,25 @@ impl StorageEngine {
     /// WAL is appended first, then File, then KV backend. If KV write fails after
     /// File succeeds, the entry is tombstoned (P4). WAL replay post-crash covers all
     /// other mid-operation failure gaps. In-process errors (non-crash) between WAL commit
-    /// and store I/O may leave partial state ΓÇö caller should retry at the operation level.
+    /// and store I/O may leave partial state — caller should retry at the operation level.
     /// Full saga/2PC is deferred to ACID Phase 0.
     #[tracing::instrument(skip(self, node), level = "debug", err)]
     pub fn insert(&self, node: &UnifiedNode) -> Result<()> {
+        self.insert_with_frame(node).map(|_| ())
+    }
+
+    /// [`StorageEngine::insert`], returning the `record_hash` of the WAL frame
+    /// that committed this write (VER-10 write receipts, FIND-307).
+    ///
+    /// `None` when this call appended no frame of its own: the node was
+    /// buffered into an active transaction, or the engine has no WAL.
+    pub(crate) fn insert_with_frame(
+        &self,
+        node: &UnifiedNode,
+    ) -> Result<Option<[u8; crate::wal::CHAIN_HASH_SIZE]>> {
         self.check_pressure()?;
 
-        // Inside transaction ΓåÆ buffer in the txn's write set; stats, indexes
+        // Inside transaction → buffer in the txn's write set; stats, indexes
         // and store writes are applied only at commit (ERR-013). Applying
         // cardinality/index updates eagerly here would leave them inflated
         // when the transaction aborts.
@@ -164,7 +201,7 @@ impl StorageEngine {
                     let mut buffered = node.clone();
                     buffered.last_accessed = now_ms;
                     self.txn.push(txn_id, BufferedWrite::Insert(buffered));
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(crate::error::Error::InvalidInput(
                     "Multiple active transactions; use insert_in_txn() instead".into(),
@@ -198,14 +235,22 @@ impl StorageEngine {
         // drained into the serialized snapshot — no invisible records and no
         // duplicates on replay. `apply_insert` queues to the pending batch
         // (try_push_pending_hnsw never blocks on the guard we hold here).
-        {
+        let frame = {
             let _guard = self.acquire_insert_lock("acquire insert_lock in insert (WAL + queue)")?;
-            if let Some(ref sharded) = self.wal {
+            let frame = if let Some(ref sharded) = self.persistence.wal {
+                // FIND-1060 (contract clone, kept): `WalRecord::Insert` is
+                // owned and must carry the sealed `last_accessed` that WAL
+                // replay restores (`init.rs`); `append` serializes in place
+                // and retains nothing, so this is the single unavoidable
+                // full clone on the non-txn path. Removing it would change
+                // the WAL record type (format-compat risk) for ~1 clone.
                 let mut wal_node = node.clone();
                 wal_node.last_accessed = now_ms;
                 // moved (not cloned again) — eliminates the 2nd clone
-                sharded.append(&crate::wal::WalRecord::Insert(wal_node))?;
-            }
+                sharded.append_with_frame(&crate::wal::WalRecord::Insert(wal_node))?
+            } else {
+                None
+            };
             // Pass &node directly — no active_node intermediate needed
             self.apply_insert(node)?;
             // We hold the guard, so try_push_pending_hnsw (called inside
@@ -214,13 +259,14 @@ impl StorageEngine {
             // immediate reads (get()/search), exactly like the pre-ERR-010
             // eager path did.
             self.drain_hnsw_batch_locked()?;
-        }
+            frame
+        };
 
         // FIND-363 / FIND-345: Apply cardinality stats and secondary index
         // updates AFTER WAL + store commit and outside `insert_lock` so
         // read-only/WAL failures never leave phantom secondary index entries.
         self.apply_insert_stats(node, pre_existing.as_ref());
-        Ok(())
+        Ok(frame)
     }
 
     /// Apply cardinality stats + edge/scalar index updates for an insert.
@@ -248,13 +294,13 @@ impl StorageEngine {
         }
 
         // PERF-07: add new edges to global index
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             for edge in &node.edges {
                 ei.insert(node.id, edge.target);
             }
         }
         // PERF-08: add new scalar entries
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             for (field, value) in &node.relational {
                 si.insert(field, value, node.id);
             }
@@ -286,12 +332,12 @@ impl StorageEngine {
 
     /// Remove an overwritten node's old edge/scalar index entries.
     pub(crate) fn remove_existing_indexes(&self, existing: &ExistingMeta, id: u128) {
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             for edge in &existing.edges {
                 ei.remove_edge(id, edge.target);
             }
         }
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             for (field, value) in &existing.relational {
                 si.remove(field, value, id);
             }
@@ -318,12 +364,12 @@ impl StorageEngine {
                 bump_val_map(val_map, val_key);
             }
         }
-        if let Some(ref ei) = self.edge_index {
+        if let Some(ref ei) = self.indexes.edge_index {
             for edge in &node.edges {
                 ei.insert(node.id, edge.target);
             }
         }
-        if let Some(ref si) = self.scalar_index {
+        if let Some(ref si) = self.indexes.scalar_index {
             for (field, value) in &node.relational {
                 si.insert(field, value, node.id);
             }
@@ -351,10 +397,14 @@ impl StorageEngine {
         if opts.skip_wal {
             return Ok(());
         }
-        if let Some(ref sharded) = self.wal {
+        if let Some(ref sharded) = self.persistence.wal {
             let records: Vec<WalRecord> = nodes
                 .iter()
                 .map(|n| {
+                    // FIND-1060 (contract clone, kept): same owned-record
+                    // contract as `insert()` above — sealed `last_accessed`
+                    // travels inside `WalRecord::Insert`; `batch_append`
+                    // serializes immediately and retains nothing.
                     let mut wal_node = n.clone();
                     wal_node.last_accessed = now_ms;
                     WalRecord::Insert(wal_node)
@@ -411,7 +461,7 @@ impl StorageEngine {
     /// PERF-30: auto-flush past threshold (only when insert_lock is free).
     pub(crate) fn maybe_auto_flush(&self) {
         if let Some(threshold) = self.config.flush_threshold {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             if hnsw.node_count() >= threshold && self.insert_lock.try_lock().is_some() {
                 drop(hnsw);
                 if let Err(e) = self.flush() {
@@ -454,14 +504,7 @@ impl StorageEngine {
         node: &UnifiedNode,
         stamp_txn: u64,
     ) -> Result<BackendWriteOp> {
-        let metadata = NodeMetadata {
-            relational: node.relational.clone(),
-            edges: node.edges.clone(),
-            created_by_txn: stamp_txn,
-            deleted_by_txn: None,
-        };
-        let metadata_val =
-            postcard::to_allocvec(&metadata).map_err(crate::error::Error::serialization)?;
+        let metadata_val = serialize_node_metadata(&node.relational, &node.edges, stamp_txn, None)?;
         Ok(BackendWriteOp::Put {
             partition: BackendPartition::Default,
             key: node.id.to_le_bytes().to_vec(),
@@ -481,6 +524,11 @@ impl StorageEngine {
         now_ms: u64,
         stamp_txn: u64,
     ) -> Result<(u64, BackendWriteOp)> {
+        // FIND-1060 (contract clone, kept): `write_node_to_vstore` takes a
+        // `&UnifiedNode` and stamps happen through the node's own
+        // `last_accessed` field; sealing `now_ms` requires an owned copy
+        // unless the vstore writer grows a stamp parameter (ops.rs, out of
+        // this task's exclusive zone).
         let mut active_node = node.clone();
         active_node.last_accessed = now_ms;
         let local_off = crate::storage::ops::write_node_to_vstore(vstore, &active_node)?;
@@ -515,23 +563,27 @@ impl StorageEngine {
     }
 
     /// Bulk HNSW insert, highest level first (deterministic seed 42).
+    ///
+    /// FIND-1060: consumes the staged entries by value — they are already
+    /// owned copies (`BatchStageBufs::push_entry`), so moving them into
+    /// `add_node_with_level` avoids two extra bitset+vector clones per node.
     pub(crate) fn insert_hnsw_leveled(
         &self,
-        entries: &[(u128, FilterBitset, VectorRepresentations, u64)],
+        entries: Vec<(u128, FilterBitset, VectorRepresentations, u64)>,
     ) -> Result<()> {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         // Single RNG stream (seed 42) shared by all entries — same draws as the
         // pre-split loop; the sort below is only meaningful with real spread.
         let levels = hnsw.bulk_levels_seeded(42, entries.len());
         let mut leveled: Vec<(usize, u128, FilterBitset, VectorRepresentations, u64)> =
             Vec::with_capacity(entries.len());
-        for ((id, bitset, vector, offset), level) in entries.iter().zip(levels) {
-            leveled.push((level, *id, bitset.clone(), vector.clone(), *offset));
+        for ((id, bitset, vector, offset), level) in entries.into_iter().zip(levels) {
+            leveled.push((level, id, bitset, vector, offset));
         }
         // Higher level first — better entry point placement
         leveled.sort_by_key(|k| std::cmp::Reverse(k.0));
-        for (level, id, bitset, vector, offset) in &leveled {
-            hnsw.add_node_with_level(*id, bitset.clone(), vector.clone(), *offset, *level)?;
+        for (level, id, bitset, vector, offset) in leveled {
+            hnsw.add_node_with_level(id, bitset, vector, offset, level)?;
         }
         Ok(())
     }
@@ -607,37 +659,32 @@ impl StorageEngine {
 
     /// Apply an insert to the stores (vstore, KV backend, HNSW, cache).
     ///
-    /// Does NOT write to WAL ΓÇö the caller is responsible for WAL logging.
-    /// Does NOT check active_txns ΓÇö only called outside the buffering path.
+    /// Does NOT write to WAL — the caller is responsible for WAL logging.
+    /// Does NOT check active_txns — only called outside the buffering path.
     #[tracing::instrument(skip(self, node), level = "debug", err)]
     pub(crate) fn apply_insert(&self, node: &UnifiedNode) -> Result<()> {
         // Serialize the KV payload first (pure input-derived work) so the
-        // vector_store write lock is held only for the actual mmap append ΓÇö
+        // vector_store write lock is held only for the actual mmap append —
         // ERR-035: the writes were serializing backend.put (WAL/I-O) under the
         // write lock, blocking every read-side search for its full duration.
         let key = node.id.to_le_bytes();
         // non-txn insert; use next_txn_id as pseudo-txn
         let created_by = self.txn.snapshot_id();
-        let metadata_val = postcard::to_allocvec(&NodeMetadata {
-            relational: node.relational.clone(),
-            edges: node.edges.clone(),
-            created_by_txn: created_by,
-            deleted_by_txn: None,
-        })
-        .map_err(crate::error::Error::serialization)?;
+        let metadata_val =
+            serialize_node_metadata(&node.relational, &node.edges, created_by, None)?;
 
         let (local_off, storage_offset) = {
             let mut vstore = self.vstore0()?;
             let local_off = crate::storage::ops::write_node_to_vstore(&mut vstore, node)?;
             (local_off, crate::lsm::pack_offset(0, local_off))
-        }; // vstore guard dropped here ΓÇö readers can proceed
+        }; // vstore guard dropped here — readers can proceed
 
         // ERR-014: register the HNSW mutation BEFORE publishing the KV metadata.
-        // try_push_pending_hnsw queues the op ΓÇö insert() holds insert_lock, so
-        // the opportunistic drain is skipped ΓÇö and the drain below applies it to
+        // try_push_pending_hnsw queues the op — insert() holds insert_lock, so
+        // the opportunistic drain is skipped — and the drain below applies it to
         // the index synchronously. A concurrent get() therefore can never observe
         // metadata (backend.put) whose HNSW entry does not yet exist, which was
-        // the insertΓåÆget staleness window: the KV record became visible (and the
+        // the insert→get staleness window: the KV record became visible (and the
         // WAL record was appended earlier in insert()) before the index drain.
         self.try_push_pending_hnsw(PendingHnswOp {
             id: node.id,
@@ -656,7 +703,7 @@ impl StorageEngine {
             .backend
             .put(BackendPartition::Default, &key, &metadata_val)
         {
-            self.hnsw.load().remove_node(node.id);
+            self.indexes.hnsw.load().remove_node(node.id);
             let mut vstore = self.vstore0()?;
             if let Err(te) = vstore.set_tombstone(local_off, true) {
                 tracing::error!(
@@ -719,11 +766,11 @@ impl StorageEngine {
 
         // PERF-30: auto-flush when total node count exceeds flush_threshold.
         // insert() may hold insert_lock here (ERR-010, non-reentrant), so
-        // only auto-flush when the lock is free ΓÇö otherwise the checkpoint
+        // only auto-flush when the lock is free — otherwise the checkpoint
         // would block on the very guard we hold. Skipped flushes happen at the
         // next uncontended call or user-initiated flush().
         if let Some(threshold) = self.config.flush_threshold {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             if hnsw.node_count() >= threshold && self.insert_lock.try_lock().is_some() {
                 drop(hnsw);
                 if let Err(e) = self.flush() {
@@ -739,7 +786,7 @@ impl StorageEngine {
     ///
     /// ERR-037: the previous per-node `self.get()` did a full read-path per node
     /// (active-txn lock, cache write lock, KV metadata read, HNSW lookup, vstore
-    /// mmap vector read + clone) ΓÇö the vector payload was cloned and discarded.
+    /// mmap vector read + clone) — the vector payload was cloned and discarded.
     /// This probe returns only `relational` + `edges` (all bookkeeping needs),
     /// from a shared read-only cache peek or the KV metadata blob, skipping the
     /// HNSW/vstore vector I/O entirely.
@@ -795,10 +842,10 @@ impl StorageEngine {
     ///
     /// ERR-037 follow-up: the per-node probe acquired `active_txns` + `cache`
     /// locks per node. On cache-hit-heavy batches (overwrite re-inserts) 12
-    /// rayon threads ├ù N tiny critical sections became an SRWLOCK acquisition
+    /// rayon threads × N tiny critical sections became an SRWLOCK acquisition
     /// storm that cost more than the avoided vector clone (overwrite_10000:
-    /// +146% ΓåÆ +86%). One read-lock pass per chunk keeps the same check order
-    /// (txn buffer ΓåÆ cache ΓåÆ backend), so semantics are unchanged.
+    /// +146% → +86%). One read-lock pass per chunk keeps the same check order
+    /// (txn buffer → cache → backend), so semantics are unchanged.
     #[cfg(feature = "rayon")]
     fn existing_for_batch_many(&self, ids: &[u128]) -> Vec<Option<ExistingMeta>> {
         let mut result: Vec<Option<ExistingMeta>> = vec![None; ids.len()];
@@ -849,13 +896,13 @@ impl StorageEngine {
                     }
                     false // resolved (present or tombstone-None)
                 } else {
-                    true // still missing ΓåÆ backend
+                    true // still missing → backend
                 }
             });
         }
 
         // Backend metadata reads for the remaining misses. Serial per chunk:
-        // the chunk is Γëñ256 ids, so a nested par_iter would cost more in
+        // the chunk is ≤256 ids, so a nested par_iter would cost more in
         // rayon spawn/steal overhead than it saves (measured: nested 10000-id
         // backend misses were ~2.5x slower than the same work flat-parallel).
         for &i in &missing {
@@ -884,7 +931,7 @@ impl StorageEngine {
     /// and acquiring the HNSW insert lock once for all nodes.
     ///
     /// HNSW behaviour follows `BatchInsertOptions::default()`, which uses
-    /// `InsertMode::Auto` ΓÇö small batches insert incrementally, large batches
+    /// `InsertMode::Auto` — small batches insert incrementally, large batches
     /// require a separate `rebuild_vector_index()` call.
     pub fn batch_insert(&self, nodes: &[UnifiedNode]) -> Result<()> {
         self.batch_insert_with_opts(nodes, BatchInsertOptions::default())
@@ -892,8 +939,8 @@ impl StorageEngine {
 
     /// Insert multiple nodes with caller-supplied options.
     ///
-    /// **P1** ΓÇö `skip_existing_check` avoids per-node existence check.
-    /// **P3** ΓÇö `skip_wal` skips WAL record generation + `batch_append`.
+    /// **P1** — `skip_existing_check` avoids per-node existence check.
+    /// **P3** — `skip_wal` skips WAL record generation + `batch_append`.
     ///
     /// **Batch-wide atomicity (FIND-640):** with WAL durability enabled
     /// (`!opts.skip_wal && wal.is_some()`) the whole batch is framed in an
@@ -909,11 +956,11 @@ impl StorageEngine {
     /// chunk stays independently durable; opt-in for regenerable bulk loads).
     ///
     /// HNSW behavior is controlled by `InsertMode`:
-    /// - `InsertMode::Incremental` ΓÇö inserts each node into the HNSW index
+    /// - `InsertMode::Incremental` — inserts each node into the HNSW index
     ///   as it is written. Good for small batches.
-    /// - `InsertMode::Rebuild` ΓÇö skips HNSW insertion; caller must call
+    /// - `InsertMode::Rebuild` — skips HNSW insertion; caller must call
     ///   `rebuild_vector_index()` afterward. Good for large batches.
-    /// - `InsertMode::Auto` (default) ΓÇö chooses between the two above
+    /// - `InsertMode::Auto` (default) — chooses between the two above
     ///   based on batch size vs `incremental_threshold` (default: 1000).
     ///
     /// MUST NOT be called while holding `insert_lock` (non-reentrant): the
@@ -965,7 +1012,7 @@ impl StorageEngine {
         //
         // `opts.skip_wal` opts out of the frame entirely (no WAL → nothing to
         // discard; documented opt-in for regenerable bulk loads).
-        let wal_framed = !opts.skip_wal && self.wal.is_some();
+        let wal_framed = !opts.skip_wal && self.persistence.wal.is_some();
         let batch_txn = self.txn.alloc_implicit_id();
 
         let execution_result: Result<()> = (|| {
@@ -1066,7 +1113,7 @@ impl StorageEngine {
                 self.write_batch_kv_or_tombstone(kv_ops, &bufs.vstore_offsets)?;
 
                 if should_insert_hnsw {
-                    self.insert_hnsw_leveled(&bufs.hnsw_entries)?;
+                    self.insert_hnsw_leveled(std::mem::take(&mut bufs.hnsw_entries))?;
                 }
 
                 for (i, node) in chunk.iter().enumerate() {
@@ -1112,7 +1159,7 @@ impl StorageEngine {
             );
             #[cfg(target_arch = "wasm32")]
             let _rollback_guard = rollback_guard;
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             let mut vstore_opt = self.vstore0().ok();
 
             for applied in applied_records.into_iter().rev() {
@@ -1259,5 +1306,143 @@ mod t32_tests {
         prealloc_vstore_batch(&mut vstore, 10)
             .expect("needed (160 KiB + 12.8 KiB) <= 256 KiB must succeed");
         assert!(vstore.size <= cap);
+    }
+
+    /// FIND-307: the insert hands back the hash of the WAL frame that
+    /// committed it, so a write receipt can cite the exact frame.
+    #[test]
+    fn insert_with_frame_returns_the_committed_wal_frame_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_string_lossy().to_string();
+        let engine = StorageEngine::open_with_config(
+            &path,
+            Some(Config {
+                storage_path: path.clone(),
+                ..Config::default()
+            }),
+        )
+        .expect("open engine");
+
+        let first = engine
+            .insert_with_frame(&UnifiedNode::new(1))
+            .expect("insert")
+            .expect("a disk-backed engine has a chained WAL");
+        assert_ne!(first, [0u8; 32], "genesis is not a written frame");
+
+        let second = engine
+            .insert_with_frame(&UnifiedNode::new(2))
+            .expect("insert")
+            .expect("chained");
+        assert_ne!(second, first, "each write cites its own frame");
+
+        // `insert` keeps its contract.
+        engine.insert(&UnifiedNode::new(3)).expect("plain insert");
+    }
+
+    /// FIND-1060: the borrowed metadata serialization must be byte-identical
+    /// to the owned `NodeMetadata` (same fields, same order) so the two write
+    /// paths never diverge. The v2 trailer is included; legacy KV compat is
+    /// covered by `legacy_node_metadata_payload_decodes_with_edge_defaults`.
+    #[test]
+    fn serialize_node_metadata_borrowed_matches_owned_bytes() {
+        let mut node = UnifiedNode::new(7);
+        node.set_field("country", FieldValue::String("US".into()));
+        node.set_field("active", FieldValue::Bool(true));
+        node.add_edge(8, 0);
+        node.add_edge(9, 0);
+
+        let borrowed = serialize_node_metadata(&node.relational, &node.edges, 42, None)
+            .expect("borrowed serialize");
+        let owned = postcard::to_allocvec(&crate::storage::ops::NodeMetadata {
+            relational: node.relational.clone(),
+            edges: node.edges.clone(),
+            created_by_txn: 42,
+            deleted_by_txn: None,
+        })
+        .expect("owned serialize");
+        assert_eq!(
+            borrowed, owned,
+            "postcard bytes must not change (KV compat)"
+        );
+
+        // Empty case: zero-length relational/edges must frame identically.
+        let empty = UnifiedNode::new(8);
+        let borrowed =
+            serialize_node_metadata(&empty.relational, &empty.edges, 0, Some(7)).expect("empty");
+        let owned = postcard::to_allocvec(&crate::storage::ops::NodeMetadata {
+            relational: empty.relational.clone(),
+            edges: empty.edges.clone(),
+            created_by_txn: 0,
+            deleted_by_txn: Some(7),
+        })
+        .expect("owned empty");
+        assert_eq!(borrowed, owned, "empty payload bytes must not change");
+    }
+
+    /// SCH-09 (P2-01 review, Critical 1): a KV payload written by 0.10.x has
+    /// the legacy 4-field body with 5-field edges and NO extension trailer.
+    /// The version-2 reader must decode it and fill the edge defaults instead
+    /// of over-reading into `created_by_txn`/`deleted_by_txn`.
+    #[test]
+    fn legacy_node_metadata_payload_decodes_with_edge_defaults() {
+        #[derive(serde::Serialize)]
+        struct LegacyEdge {
+            target: u128,
+            label_id: u32,
+            weight: f32,
+            reverse: bool,
+            created_at_ms: u64,
+        }
+        #[derive(serde::Serialize)]
+        struct LegacyNodeMetadata {
+            relational: RelFields,
+            edges: Vec<LegacyEdge>,
+            created_by_txn: u64,
+            deleted_by_txn: Option<u64>,
+        }
+
+        let legacy = LegacyNodeMetadata {
+            relational: RelFields::new(),
+            edges: vec![LegacyEdge {
+                target: 5,
+                label_id: 1,
+                weight: 1.0,
+                reverse: false,
+                created_at_ms: 100,
+            }],
+            created_by_txn: 7,
+            deleted_by_txn: None,
+        };
+        let bytes = postcard::to_allocvec(&legacy).expect("legacy bytes");
+        let decoded: NodeMetadata = crate::storage::ops::deserialize_node_payload(&bytes, "node")
+            .expect("legacy payload must keep decoding");
+        assert_eq!(decoded.created_by_txn, 7, "trailing fields must not shift");
+        assert_eq!(decoded.deleted_by_txn, None);
+        assert_eq!(decoded.edges.len(), 1);
+        assert_eq!(decoded.edges[0].target, 5);
+        assert_eq!(decoded.edges[0].created_at_ms, 100);
+        assert!(decoded.edges[0].properties.is_empty());
+        assert_eq!(decoded.edges[0].valid_at_ms, 100, "valid_at := created_at");
+        assert_eq!(decoded.edges[0].invalid_at_ms, None);
+    }
+
+    /// SCH-09: the version-2 container roundtrips the edge extension exactly.
+    #[test]
+    fn node_metadata_roundtrip_preserves_edge_ext() {
+        let mut edge = Edge::with_timestamp(5, 1, 100);
+        edge.properties
+            .insert("k".into(), FieldValue::String("v".into()));
+        edge.valid_at_ms = 90;
+        edge.invalid_at_ms = Some(200);
+        let meta = NodeMetadata {
+            relational: RelFields::new(),
+            edges: vec![edge],
+            created_by_txn: 7,
+            deleted_by_txn: None,
+        };
+        let bytes = postcard::to_allocvec(&meta).expect("serialize");
+        let back: NodeMetadata = postcard::from_bytes(&bytes).expect("deserialize");
+        assert_eq!(back.edges, meta.edges, "properties + window exact");
+        assert_eq!(back.created_by_txn, 7);
     }
 }

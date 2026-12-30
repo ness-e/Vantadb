@@ -111,6 +111,34 @@ artefact has cost without benefit.
 > **Exception signed:** vanta-worker F3G, acting on human decision Q2 (Fase 3
 > plan Gate P), 2026-09-13. A1 architecture review sign-off: pending (F3G/G3).
 
+**Diagnostic addendum BND-03X2 (FIND-1153, 2026-12-26 — analyzer limitation, NOT a blanket exception):**
+`cargo modules dependencies -p vantadb --lib --acyclic` (`cargo-modules 0.27.0`)
+evaluates the **unfiltered item-level graph** (ignoring `--no-fns`, `--no-types`,
+and `--no-owns` during its cycle check) and aborts on the *first* item-granularity
+`Type <-> Type::method` self-edge encountered in non-deterministic iteration order.
+Four distinct item-level self-edges have been observed on the same class of
+false positive:
+1. `vantadb::accumulator::GraphAccumulator <-> GraphAccumulator::new` (C2M1 / F3G, signed above).
+2. `alloc::vec::Vec <-> vantadb::vec::Vec::zeroize` (Batch 4 Paso 0, 2026-12-21; `src/crypto.rs:176`, `impl Zeroize for Vec<u8>`).
+3. `vantadb::crypto::Zeroizing <-> vantadb::crypto::Zeroizing::new` (FIND-1153, 2026-12-26, default flags, `EXIT_CODE=1`; `src/crypto.rs:186-193`).
+4. `vantadb::crypto::registry::KeyRegistry <-> vantadb::crypto::registry::KeyRegistry::fmt` (FIND-1153, 2026-12-26, `--no-externs --no-sysroot --no-traits` and `--no-owns`, `EXIT_CODE=1`).
+
+Production crypto implementations (`impl Zeroize for Vec<u8>`, `Zeroizing::new`) are
+**deliberately preserved unchanged** rather than distorted to silence an
+item-granularity analyzer artefact. **No exception is signed for genuine
+inter-module cycles:** the bidirectional dependency between `sdk` and `executor`
+flagged during FIND-1153 (`src/sdk/api/graph.rs:16` → `crate::executor::Executor`;
+`src/executor.rs:17,19,580,…` → `crate::sdk::serialization::*`) is **now resolved**
+by moving the pure node-schema constants and helpers into the dependency leaf
+`src/node/memory_schema.rs` (plus `src/node/tsfmt.rs` for the pure RFC 3339
+timestamp formatter previously shared with `src/node/field.rs`), re-exported
+verbatim from `crate::sdk::serialization` to keep all existing paths and the public
+API untouched. Verified static edges: 0 hits for `rg -n "crate::sdk" src/executor.rs`
+and 0 code references to `crate::sdk` / `crate::executor` in `src/node/` (only doc
+comments remain in `src/node/memory_schema.rs`). `index -> storage` touches
+only `vfile`/`vfile_mmap` leaves (allowed layering); `storage/engine/init.rs` reaches
+`index::port_impl` and `index::serialize::crypto` as composition root.
+
 **Rule BND-04 (`pub use` re-export convention):** when a symbol moves
 between modules, keep the old path alive with a `pub use` re-export for
 one minor version (precedent: `storage/engine/mod.rs:34`

@@ -17,7 +17,7 @@ Audiencia: cualquiera que necesite el mapa mental del sistema antes de leer cód
 
 ## División del workspace
 
-`[HECHO]` El workspace declara ocho miembros ([`Cargo.toml`](../../../Cargo.toml), sección `members`): el crate raíz `vantadb`, `vantadb-python`, `vantadb-server`, `vantadb-mcp`, `vantadb-wasm`, `vantadb-ffi-core`, `vanta-memory` y `vanta-proxy`. `fuzz/` queda excluido explícitamente y `providers/*` no son miembros (`Cargo.toml:793-796`). `vantadb-ts` (npm `vantadb`) es un wrapper TypeScript sobre `vantadb-wasm`/`vantadb-node`, no un crate (`vantadb-ts/package.json:63-66`).
+`[HECHO]` El workspace declara ocho miembros ([`Cargo.toml`](../../../Cargo.toml), sección `members`): el crate raíz `vantadb`, `vantadb-python`, `vantadb-server`, `vantadb-mcp`, `vantadb-wasm`, `vantadb-ffi-core`, `vanta-memory` y `vanta-proxy`. `fuzz/` queda excluido explícitamente y `providers/*` no son miembros (`Cargo.toml:793-796`). `vantadb-ts` (npm `vantadb`) es un wrapper TypeScript sobre `vantadb-wasm`/`vantadb-node`, no un crate (`vantadb/ts/package.json:63-66`).
 
 | Capa | Componentes | Responsabilidad |
 |---|---|---|

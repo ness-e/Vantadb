@@ -38,6 +38,7 @@ VantaDB is a **local-first** embedded database: by default it runs as a library 
 **Key differentiators (already implemented):**
 - **Fail-closed rate limiting**: if governor config fails to build, server refuses to start rather than serving unthrottled.
 - **Refuse-to-start guard** (`HTTP_API.md:591-618`): binding `0.0.0.0` without `VANTADB_API_KEY` is a hard error unless `--allow-insecure` is passed.
+- **Fail-closed auth middleware** (FIND-1044): with no `api_key`/`jwt_secret`, protected requests are rejected with `401` unless `--allow-insecure`; `x-vanta-service-id` without a configured registry never authenticates.
 - **Audit log rotation**: size-based rotation with capped file count, no unbounded growth.
 - **Request tracing**: `x-request-id` / `x-tracing-id` / `traceparent` captured in audit events and spans.
 - **Multi-key rotation**: `VANTADB_API_KEY` + `VANTADB_ALT_API_KEY` accepted simultaneously for zero-downtime rollover.
@@ -96,7 +97,7 @@ unset VANTADB_ALT_API_KEY
 Configure per-namespace read/write in `token_role_map` (via config file or env):
 
 ```toml
-# VantaConfig.rbac_config.token_role_map
+# Config.rbac_config.token_role_map
 [rbac_config.token_role_map]
 "sk-reader-team-a" = "team_a_reader"
 "sk-writer-team-a" = "team_a_writer"

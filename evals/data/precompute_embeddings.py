@@ -20,9 +20,11 @@ the harness and mirrors `VantaAblationStore.put()` literally:
     text = f"Session {sid}:\\n{session_text(session)}"
     texts = [text] if len(text.split()) <= 300 else chunk_session_text(text, target_words=250, overlap=1)
 
-plus `question["question"]` for the query side. Vectors are produced with `embed()` — the same
-method `embed_one()`/`embed_batch()` use — never `query_embed()`/`passage_embed()`, which would
-produce different vectors than the harness expects.
+Only *passage* texts are precomputed. Queries are deliberately EXCLUDED: the harness embeds them
+with `query_embed()` (asymmetric BGE retrieval instruction, eval_longmemeval.py `embed_query_one`)
+and never reads this cache for them. The internal dedupe is keyed by `(mode, sha256(text))` so a
+query and a passage with identical text can never collide, and the .npz keeps plain sha256 keys
+(the `load_embed_cache` contract).
 
 Usage (local, CPU — slow, only useful as a smoke/tests)
 ------------------------------------------------------
@@ -53,7 +55,7 @@ import json
 import pathlib
 import sys
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 HERE = pathlib.Path(__file__).resolve().parent          # evals/data
 EVALS_DIR = HERE.parent                                  # evals/
@@ -68,14 +70,17 @@ META_FILE = HERE / "longmemeval_s_subset.json.meta.json"
 
 
 def collect_texts(questions: List[Dict[str, Any]]) -> List[str]:
-    """Every distinct text the harness will ask the embedder for, in first-seen order.
+    """Every distinct *passage* text the harness will ask the embedder for, in first-seen order.
 
-    Mirrors `VantaAblationStore.put()` and `.search()` exactly; that identity is the whole contract.
+    Mirrors `VantaAblationStore.put()` exactly; that identity is the whole contract.
+    The dedupe key is (mode, sha256): queries are collected under mode "query" and
+    then dropped, because the harness embeds them with `query_embed()` and never
+    reads this cache for them (a shared sha-only key would silently mix modes).
     """
-    texts: Dict[str, str] = {}  # sha256 -> text (dedupe, keeps first-seen order)
+    texts: Dict[Tuple[str, str], str] = {}  # (mode, sha256) -> text (dedupe, first-seen order)
 
-    def add(text: str) -> None:
-        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    def add(mode: str, text: str) -> None:
+        key = (mode, hashlib.sha256(text.encode("utf-8")).hexdigest())
         if key not in texts:
             texts[key] = text
 
@@ -89,22 +94,22 @@ def collect_texts(questions: List[Dict[str, Any]]) -> List[str]:
             text = f"Session {sid}:\n{harness.session_text(sess)}"
             n_sessions += 1
             if len(text.split()) <= 300:
-                add(text)
+                add("passage", text)
                 n_chunks += 1
             else:
                 chunks = harness.chunk_session_text(text, target_words=250, overlap=1)
                 for chunk in chunks:
-                    add(chunk)
+                    add("passage", chunk)
                 n_chunks += len(chunks)
 
-    for q in questions:  # query side of every dense ablation
-        add(q["question"])
-
+    n_queries = len({q["question"] for q in questions})
+    passages = [text for (mode, _), text in texts.items() if mode == "passage"]
     print(
         f"[precompute] {len(questions)} preguntas · {n_sessions} ocurrencias de sesión · "
-        f"{n_chunks} chunks emitidos · {len(texts)} textos únicos a embedder"
+        f"{n_chunks} chunks emitidos · {len(passages)} textos únicos a embedder · "
+        f"{n_queries} queries excluidas (query_embed, sin caché)"
     )
-    return list(texts.values())
+    return passages
 
 
 def verify_dataset_sha256(path: pathlib.Path) -> None:
@@ -226,7 +231,8 @@ def main() -> int:
     )
     print(
         "[precompute] verificá con: python evals/eval_longmemeval.py --questions "
-        f"{len(questions)} --strict-embeddings --embed-cache {out_path} ... → misses debe ser 0"
+        f"{len(questions)} --strict-embeddings --embed-cache {out_path} ... → "
+        "misses = nº de queries (las queries usan query_embed y no se cachean)"
     )
     return 0
 

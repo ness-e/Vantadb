@@ -474,6 +474,7 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - **Objetivo:** Cerrar la puerta de release (merge develop→main + tag + publish) tras GO owner.
 - **Resultado:** ✅ Merge #222 (`58a41ad8`; 11/11 checks requeridos verde; ASan/TSan = ruido informativo) → release-plz publicó por el bump previo en develop: crates.io `0.7.0` + tag `v0.7.0` + GitHub Release `vantadb-v0.7.0`. Cascada: los tags de release-plz usan `GITHUB_TOKEN` → no disparan workflows; se completó con `workflow_dispatch --ref v0.7.0` (wheels `publish-pypi` evalúa `github.ref` tag) + aprobación deployments `pypi`/`npm`: npm `vantadb`/`vantadb-wasm` 0.7.0, PyPI `vantadb-py` 0.7.0, 4 wheels adjuntos al Release, SBOM ok. Release PR #223 (CHANGELOG) mergeado con bypass admin (0 checks por diseño, igual que #221).
 - **Pendiente:** `vantadb-node` (nunca publicado; EST-11), binaries (nunca construidos; parity 0.6.1 = solo wheels), release PR #225 (v0.7.1 acumulando — no mergear sin decisión).
+- **Actualización 2026-12-17 (FIND-981):** el pendiente de `vantadb-node` quedó resuelto después de esta entrada: está en npm como `0.9.0` (`latest`) desde `2026-10-20T07:20:44Z`; `0.10.0` todavía no (E404) y el placeholder `0.0.0-stage` sigue listado (FIND-454). Evidencia in-repo: `docs/dev/workflow/PUBLISH.md:544` · `docs/dev/tasks/complete/FIND-474.md:18`.
 - **Commit:** `58a41ad8` + `2d4d24bf` (main)
 
 ### Fix mojibake CHANGELOG 0.7.0 (PR #226)
@@ -1414,7 +1415,7 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 
 ### El candado de `develop` se cerraba con tres suites que nunca vieron un runner (`FIND-787`)
 - **Fecha:** 2026-11-27
-- **Objetivo:** `43e41f055` cerró el candado de `develop` con `Tests (Linux/Windows/macOS)` **sin ejecutar un solo test**: los tres quedaron `skipped` y GitHub cuenta `skipped` como required check **satisfecho** ("A job that is skipped will report its status as 'Success'. It will not prevent a pull request from merging, even if it is a required check", `docs.github.com/en/pull-requests/reference/status-checks`). `FIND-765`/`FIND-770` arreglaron el `Expected` eterno y al hacerlo dejaron a la vista el agujero de al lado. Detalle completo, con las mediciones y las seis caras de la prueba: [`docs/dev/tasks/FIND-787.md`](../../tasks/FIND-787.md).
+- **Objetivo:** `43e41f055` cerró el candado de `develop` con `Tests (Linux/Windows/macOS)` **sin ejecutar un solo test**: los tres quedaron `skipped` y GitHub cuenta `skipped` como required check **satisfecho** ("A job that is skipped will report its status as 'Success'. It will not prevent a pull request from merging, even if it is a required check", `docs.github.com/en/pull-requests/reference/status-checks`). `FIND-765`/`FIND-770` arreglaron el `Expected` eterno y al hacerlo dejaron a la vista el agujero de al lado. Detalle completo, con las mediciones y las seis caras de la prueba: [`docs/dev/tasks/FIND-787.md`](../../tasks/complete/FIND-787.md).
 - **Re-medido acá, no heredado de la fila:** `gh api .../commits/43e41f055/check-runs?filter=latest` da **61** check-runs, **10** `skipped`. Los cuatro `Tests (*)` traen, por la API de jobs del propio run (`45896745384`), **`steps=0`**, **`runner=null`** y `started_at 21:29:32Z` **posterior** a `completed_at 21:29:31Z`: ninguna de las tres cosas puede pasar si el job vio un runner. **Dos** `failure` reales en ese SHA, no uno: `Secret Scan (gitleaks + secretlint)` y `Linux Snapshot Certification` (runner real, 3m42s, job `140172408684`); sólo el primero está en los `needs` de los tests, así que el diagnóstico causal no cambia. Y ese job **no está** entre los 14 contexts required del ruleset `23692587` (leído con `gh api`, no modificado), así que su rojo no bloqueaba nada por sí mismo: su único efecto fue **apagar tres required**.
 - **El contrato, y por qué (A) y no (B):** la fila ofrecía (A) un check que falla nombrando el motivo, o (B) un check que sólo se publica cuando la suite ejecutó. **(B) es el deadlock que `FIND-765` midió:** un context required que no se publica queda `Pending` para siempre -`FIND-791` lo confirma por el otro lado, la lane que no corre en PR por eso no es required-. Un required **tiene** que reportar en cada run; lo único elegible es que el reporte de "no se ejecutó" sea **rojo**. Eso es (A), y su forma mínima es **un** job, no un check por job.
 - **Lo que se escribió:** un job `tests-guard` (`name: Tests Executed (guard)`) en `ci-rust.yml`, **aditivo**, después de `test-macos`. `needs: [rust-scope, test, test-windows, test-macos]` + `if: always()` ⇒ corre **siempre**, incluso cuando los tres se saltaron, lee `needs.<job>.result` y hace `::error::` + `exit 1` nombrando el job. **Cero cambios en los tres jobs existentes y cero cambios en nombres de contexts.**
@@ -1473,7 +1474,7 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 
 ### El candado no tenía veredicto donde el workflow no nacía: `paths` fuera de `push` en `ci-rust` (`FIND-807`)
 - **Fecha:** 2026-11-27
-- **Objetivo:** `FIND-787` dejó un guard (`Tests Executed (guard)`) que "reporta siempre", y el owner lo agregó al ruleset. La frase era cierta sólo para `pull_request`: el guard hereda el `on.push.paths` de `ci-rust.yml`, así que en un push docs-only **no nace** — ni él, ni los otros 10 required del fichero. Un context required que no se publica queda `Pending` para siempre (`FIND-765`). Detalle completo, con las 15 caras del harness: [`docs/dev/tasks/FIND-807.md`](../../tasks/FIND-807.md).
+- **Objetivo:** `FIND-787` dejó un guard (`Tests Executed (guard)`) que "reporta siempre", y el owner lo agregó al ruleset. La frase era cierta sólo para `pull_request`: el guard hereda el `on.push.paths` de `ci-rust.yml`, así que en un push docs-only **no nace** — ni él, ni los otros 10 required del fichero. Un context required que no se publica queda `Pending` para siempre (`FIND-765`). Detalle completo, con las 15 caras del harness: [`docs/dev/tasks/FIND-807.md`](../../tasks/complete/FIND-807.md).
 - **Re-medido por API, no heredado de la fila:** ruleset `23692587` → **15** contexts, con `Tests Executed (guard)` **ya dentro** (el owner lo agregó). Y **los 11 ausentes salen todos de `ci-rust.yml`** — `Dependency Policy Check` también vive ahí (`:1153`), no en `ci-gate.yml`: todo el agujero cabe en un fichero. 5 de 5 pushes docs-only medidos (`4b93657eb`, `3fd8f253c`, `653af5daf`, `6a1dde001`, `5d2e598ed`) dieron `required_present=4/15`; los 4 que sí reportan son de `docs-gates.yml`, **cuyo filtro de push incluye `docs/**`** (`docs-gates.yml:21-26`) — reportan porque su filtro los deja pasar, no porque no filtren.
 - **El control que cierra el diagnóstico:** `0ef9160de` es un commit de docs y reporta **15/15**. Su **rango** de push incluía `3c97b7608` (un commit de CI), así que el filtro no lo alcanzó. Lo que decide no es el asunto del head: es si algún fichero del rango casa con los patrones. Y los 11 runs de `push` de `ci-rust` revisados tienen `Clippy Lints: success` — el workflow **nunca** corrió con un rango docs-only: no es que se salte, es que no nace.
 - **Por qué (c) y no (a) ni (b):** la fila ofrecía mover el guard a un workflow sin `paths:` juzgando por API, o sacar esos contexts del ruleset. **(a) es insuficiente por construcción:** arregla 1 de los 11, deja 10 ausentes ⇒ un no-admin sigue sin poder pushear docs; y como el guard arranca a la vez que `ci-rust`, para distinguir `skipped` de `ausente` tiene que esperar a que las 3 suites terminen — un job de 5 s pasaría a hasta 90 min de polling, con `checks: read` y una superficie nueva de falso rojo. **(b)** no tiene scope por evento: quitar los 10 contexts los quita también de los PRs, que es donde hoy sí miden. Queda **(c)**, que la fila no listaba: `paths` fuera de `push` y el filtro **dentro**, donde ya vivía el de PR.
@@ -1696,3 +1697,348 @@ tags: [vantadb, avance, ci, cd, release, github-actions]
 - `FIND-1006`
 - `FIND-1010`
 - `FIND-1017`
+
+### FIND-329: job ASan sin doctests (verificado, invariante documentado)
+- **Fecha:** 2026-12-12
+- **Objetivo:** confirmar que sanitizer-asan no ejecuta doctests (--lib --tests --bins) y dejar la invariante comentada en el step.
+- **Resultado:** ✅
+- **Commit:** `d588b8e32` + cierre de review
+
+### FIND-478: sync de release sin git add -A (27 adds explicitos)
+- **Fecha:** 2026-12-12
+- **Objetivo:** el step de sync stagea exactamente los 21 targets del script + los 6 de gen-index; fail-closed ante pathspec inexistente.
+- **Resultado:** ✅
+- **Commit:** `3cec313b6` + fix `0bcafeaf5` (review fresco APPROVE en confirmacion)
+
+### FIND-475: premisa refutada - la via manual de re-publicacion es --ref <tag> (workflow solo documenta)
+- **Fecha:** 2026-12-12
+- **Objetivo:** publish-pypi ya aceptaba el dispatch con ref de tag; la rama dispatch-desde-rama moria en el step de GitHub Release. Revertido y documentado en el workflow.
+- **Resultado:** ✅ (premisa refutada, sin cambio conductual neto)
+- **Commit:** `ed8d7c22e` + fix `2c23f1adc` (review P2-01: changes-required x2, workflow siempre verde)
+
+### FIND-241: gate de clippy wasm32 (binding + core)
+- **Fecha:** 2026-12-12
+- **Objetivo:** wasm32 no estaba en ningun gate; lint medido verde (14 s warm) en ambos comandos.
+- **Resultado:** ✅
+- **Commit:** e954b829c + fa43f0cd3 (timeout 30m)
+
+### FIND-958: gate version-sync en readiness (pre-push caza el desfase local)
+- **Fecha:** 2026-12-13
+- **Objetivo:** sync-workspace-version --check tambien local (0.1 s), no solo en CI.
+- **Resultado:** ✅
+- **Commit:** d76e988f8
+
+### FIND-946: check-cli-commands --against-tag avisa contra el release publicado
+- **Fecha:** 2026-12-13
+- **Objetivo:** modo opt-in que re-evalua los comandos documentados contra el cli.rs del tag y avisa sin fallar.
+- **Resultado:** ✅
+- **Commit:** 3776da0e7 + opcionales del review
+
+### FIND-947: una sola formula Homebrew tracked (Formula/ canonica)
+- **Fecha:** 2026-12-13
+- **Objetivo:** eliminar el duplicado packaging/homebrew/vantadb.rb; procedencia fusionada en Formula/vantadb.rb.
+- **Resultado:** ✅
+- **Commit:** c15d9fda8 + c5ae89b86
+
+### FIND-942: fmt del pre-commit solo sobre ficheros stageados
+- **Fecha:** 2026-12-13
+- **Objetivo:** rustfmt por fichero stageado (skip_children) en yaml y fallback; el WIP ajeno ya no bloquea commits.
+- **Resultado:** ✅ (review degradado con waiver)
+- **Commit:** 18a593d46 + cadf3685e
+
+### FIND-959: sync-workspace-version cubre los Cargo.lock standalone
+- **Fecha:** 2026-12-13
+- **Objetivo:** --check/--write sincronizan todas las entradas internas de los 5 locks standalone; release.yml los stagea.
+- **Resultado:** ✅ (review degradado con waiver)
+- **Commit:** 3f4175797 + e493b1410
+
+### FIND-790: los jobs de certificacion dejan rastro ante fallo (if: always + pipefail)
+- **Fecha:** 2026-12-13
+- **Objetivo:** uploads de resultados siempre y pipefail en los 14 benches con tee; ningun fallo posterior al arranque pierde la evidencia.
+- **Resultado:** ✅ (cierre degradado con waiver)
+- **Commit:** 967a27579
+
+### FIND-1041: pins de SDK unificados y cota inferior en el gate de version
+- **Fecha:** 2026-12-13
+- **Objetivo:** pin vantadb-py >=workspace,<next-minor en los 9 adapters; el sync exige ambas cotas y test_pins deriva de la version workspace.
+- **Resultado:** ✅
+- **Commit:** 3e923b449 + b7e8fd3eb
+
+### FIND-940: el guard de tests ejecutados distingue el cancelled de infra del provocado
+- **Fecha:** 2026-12-13
+- **Objetivo:** un job cancelado sin steps por pool caido no enciende el required; una cancelacion provocada o del run entero sigue en rojo.
+- **Resultado:** ✅
+- **Commit:** 03178474f + 1b63fc5e3 + 186f0563f
+
+### FIND-212: SBOM npm/TS en el step de release (sbom-npm.json)
+- **Fecha:** 2026-12-13
+- **Objetivo:** el inventario CycloneDX de la release cubre tambien el paquete npm publicado `vantadb`.
+- **Resultado:** ✅
+- **Commit:** 024e36bb4 + fff0e04bd
+
+### FIND-980: los 3 gates de release miran lo que anuncian
+- **Fecha:** 2026-12-14
+- **Objetivo:** manifest vs crates publish=false, contenido de los .sha256 y entradas link del lock, cada uno con negativo sembrado.
+- **Resultado:** ✅
+- **Commit:** 29516d242
+
+### FIND-1037: el guard de tests exige conteo por suite desde junit
+- **Fecha:** 2026-12-14
+- **Objetivo:** que una suite vaciada (0 tests) no pase el required: junit siempre subido + minimo por plataforma fail-closed.
+- **Resultado:** ✅
+- **Commit:** 18a12ed0a
+
+### FIND-173: el spawn error del task-system ya no se enmascara como -1
+- **Fecha:** 2026-12-15
+- **Objetivo:** propagar signal/mensaje y marcar spawnError a cualquier latencia en campaign_verify_cmd.
+- **Resultado:** ✅
+- **Commit:** f7343d7 (.opencode)
+
+### FIND-167: trace auditable del gate HARD-07
+- **Fecha:** 2026-12-15
+- **Objetivo:** review con modo/contextos/veredicto en el trace, waiverRecorded propagado y fromState correcto.
+- **Resultado:** ✅
+- **Commit:** c12ee90 (.opencode) + 71283b546
+
+### FIND-952: consolidación de binarios de test (80 [[test]] → 46)
+- **Fecha:** 2026-12-16
+- **Objetivo:** consolidar 11 binarios de test en 4 agregados por directorio y fate de nextest, sin unión de features, y borrar 27 declaraciones raíz redundantes.
+- **Resultado:** ✅ 117 → 110 test targets; 52/52 verdes en los 4 agregados; review P2-01 APPROVE.
+- **Commit:** a73891dbe + e1c6f3fb2
+
+### FIND-979: lock de examples auditado con claves filtradas
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 7ad3c0d39
+
+### FIND-470: required checks sin guard de actor
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 55e8f4c62
+
+### FIND-1062: coverage gate sobre la root crate
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** fb1e608b1
+
+### FIND-1036: cobertura required declarada de los binarios de durabilidad
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 4c3fd1a80
+
+### FIND-665: el baseline de benchmarks era un seed nunca medido y el gate se comparaba contra él
+- **Fecha:** 2026-12-16
+- **Objetivo:** `benchmarks/criterion_baseline.json` se declaraba PLACEHOLDER (`:7`) con commit `TBH-02-initial-seed` (`:4`): 9 labels nominales derivados de leer los benches, nunca medidos. Como los labels coinciden con IDs reales, `compare` comparaba números reales contra inventados; los benches sin label caían en `new_benchmarks` y no podían regresar. `compare` es `continue-on-error` (`certification.yml:1068`, `nightly.yml:668`) y un `has_regression` fabricado abre issue y bloquea la promoción del baseline (`certification.yml:1161`) → auto-candado.
+- **Resultado:** ✅ `scripts/bench_regression.py` gana `placeholder_reason` (description con "placeholder" o commit del seed) y `host_mismatch` (`metadata.host` ≠ host actual): un baseline no comparable se trata como vacío (todos los labels a `new_benchmarks`), con `::notice::` y `baseline_ignored` en el JSON; `--fail-on-placeholder` lo convierte en exit 2. `extract`/`update-baseline` registran `metadata.host` (OS+arch) porque el spread del instrumento es 7-9 % en la misma rama y 16-42 % en las familias vector/híbridas (BENCHMARKS.md §11/§20): un baseline de otra máquina es ruido, no referencia. El baseline versionado se re-capturó con la maquinaria existente (`CRITERION_HOME` fresco → `cargo bench` de `hnsw_pure`/`hybrid_queries`/`stress_test` → `extract` → `update-baseline`): 7 labels medidos, host `Windows-AMD64`, cero PLACEHOLDER.
+- **Verificación:** (a) compare contra sí mismo → `stable_count: 7`, 0 regresiones, `has_regression: false`; (b) +50 % sintético → 1 regresión `critical`, `has_regression: true`, exit 1 con `--fail-on-regression`; (c) seed PLACEHOLDER → 0 regresiones, todos nuevos, notice; (d) ídem + `--fail-on-placeholder` → exit 2; (e) baseline de otro host → 0 regresiones, todos nuevos. RED con datos reales: el script viejo contra el seed fabricaba 5 regresiones `critical` (hasta +37.092 % en `hnsw_pure/search_10k`). `py_compile` OK; `ruff check` deja 4 hallazgos preexistentes (F401 `re`, 2×UP032, UP017), ninguno del cambio.
+- **No capturado (declarado):** `high_density` — fuera de CI siembra 1M nodos y con `CI=true` su grupo spam pide `sample_size(3)` contra el mínimo 10 de criterion (`benchmark_group.rs:97`). Sus labels quedan `new_benchmarks` hasta la promoción programada de `analyze`.
+- **Commit:** este commit (FIND-665)
+
+### FIND-510: sin gate de tamaño del `.crate` (413 de crates.io)
+- **Fecha:** 2026-12-16
+- **Objetivo:** `verify-release.ps1` no medía el `.crate`: un `include/exclude` mal recortado vuelve a pasar de 10 MiB y crates.io responde HTTP 413 en el publish (el 413 real de 2026-09-20, 38 MiB comprimidos, está documentado en `Cargo.toml:13-14`).
+- **Resultado:** ✅ sección nueva `2b. Package size` en `scripts/verify-release.ps1`: mide el `.crate` comprimido (`target/package/vantadb-<ver>.crate`, o `-CratePath`) contra un umbral de 8 MiB (20 % de margen bajo el límite duro de 10 MiB); al superarlo imprime tamaño real, umbral, límite y remedio, y suma un FAIL (exit 1). Sin `.crate` local imprime SKIP (un checkout de CI no tiene artefactos de build); un `-CratePath` explícito inexistente o directorio es exit 2. Exit codes 0/1/2 y el modo fixture existente intactos.
+- **Verificación:** matriz contra el script real: real 1.76 MiB → exit 0 · fixture 11 MiB → exit 1 · 8 MiB exacto → 0 · 8 MiB+1 → 1 · sin crate → 0 (SKIP) · path inexistente → 2 · regresión `-FixtureAssets "x"` con manifest fixture → 3 FAIL + 2 SKIP (idéntico al previo + 1 SKIP; 14 FAIL esperados con el manifest real). `[Parser]::ParseFile` 0 errores; `cargo fmt --check` exit 0; invocación real `-Tag v0.9.0` → ALL GREEN exit 0.
+- **Commit:** este commit (FIND-510)
+
+### FIND-263: fences TS de docs/ sin gate
+- **Fecha:** 2026-12-16
+- **Objetivo:** `check-doc-examples.mjs` solo extraía fences python/rust: 63 fences TS en 12 ficheros (43 en `TS_SDK.md`) no se validaban, y `typedoc` no existe en el repo (compilar firmas es rojo el día 1; `dist/` no se commitea, R-2).
+- **Resultado:** ✅ el gate clasifica `ts|tsx|typescript` con el extractor existente (`extractBlocks`, `SKIP_MARKER`, placeholder) y resuelve las cadenas `db.x.y`/`Client.x` de cada bloque contra el snapshot versionado de superficies JS (`docs/api/bindings-parity.json`, mantenido por `check-bindings-parity.mjs`) más los miembros de `vantadb/ts/src/*.ts`: sin compilar, sin typedoc, sin ejecutar nada. Presupuesto TS = 0 (no hay deuda basal); el budget Python (1) sigue separado e intacto. `SKIP_MARKER` ahora reconoce `//` y `/*` además de `#` y `<!--` (sintaxis del lenguaje del bloque).
+- **Verificación:** `node scripts/docs/check-doc-examples.mjs --self-test` → exit 0 (26 aserciones, 8 nuevas de TS: firma→fragment, skip, ellipsis, métodos reales, cadena chequeada, método inventado→missing, cola primitiva sin falso positivo) · `--json` → exit 0, `byLang.ts=63`, `ts={runnable:17, fragment:46, chainsChecked:45, chainsUnresolved:0}`, missing TS 0 (Python sigue 1/1) · sonda end-to-end con un fence que nombra `db.search_memory` → exit 1 con `file:line` y cadena (fichero temporal eliminado) · `check-links.mjs` y `check-docs.mjs` → exit 0.
+- **No capturado (declarado):** tipos, argumentos y precisión por sub-cliente (unión plana de superficies: un método en el sub-cliente equivocado pasa); solo se chequean 2 segmentos (3 bajo `memory`/`graph`/`wiki`/`system`/`wasm`/`native`) para no juzgar miembros de primitivos (`db.backend.toUpperCase`); fences-firma y bloques con `...` quedan fragment (no fallan). Documentado en `docs/dev/workflow/gate-doc-examples.md`.
+- **Commit:** este commit (FIND-263)
+
+### FIND-193: planFile explicito respetado en budget/verify del task-system
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** f683567
+
+### FIND-394: compile-gate declarado suficiente para canonical_p99 en PR (con evidencia)
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 1219fad34
+
+### FIND-405: ADR gate por superficie real de API (13/13 casos)
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 8ea349769
+
+### FIND-512: dependabot.yml con directorios reales
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** efb74e506
+
+### FIND-907: el cuelgue de actionlint al editar CERT tiene causa upstream medida y la mitigacion queda como respuesta
+
+- **Fecha:** 2026-12-17
+- **Objetivo:** dar evidencia reproducible y decision al cuelgue de `actionlint` al tocar el bloque certificado de `snapshot-certification.yml` (fase 02), con la mitigacion ya presente en los hooks.
+- **Resultado:** ✅ reproducido fuera del repo: copia de HEAD -> exit 0 (337 ms); +1 espacio al final de la linea -> exit 1 (SC1101); +7 chars -> HANG; +10 -> HANG (determinista, 2/2); `-shellcheck=` -> 0. Frontera medida: 4079 B linta / 4080 B cuelga = 4096 B de pipe de Windows mas el prefijo inyectado. Identico con el pin de CI (1.7.7) y con local (1.7.12) -> el pin no es la variable. Atribuido al deadlock upstream de escritura pre-`Start` en `StdinPipe` (`rhysd/actionlint#702`, `#712`, `#763`, abiertos; `#650` cerrado por el PR `#651`). En HEAD, `ci-rust.yml:1293` (9378 B) cuelga en Windows: `timeout 60 actionlint .github/workflows/*.yml` -> 124; `-shellcheck=` -> 0 en 0,9-1,1 s (858 ms aca, 1070 ms re-medido por el revisor). Decision: no se toca pin ni hooks; la mitigacion (`timeout 60`, `SKIP` anunciado, readiness TIMEOUT-continua) queda como respuesta definitiva y el comentario upstream queda preparado en el task file.
+- **Commit:** este commit
+- **Task file:** [FIND-907](../../tasks/complete/FIND-907.md)
+
+### FIND-951: build-jobs derivado de $Jobs con techo de RAM (ya implementado) documentado
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 973e14784
+
+### FIND-174: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 73bb7e602
+
+### FIND-449: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 58ea3ab39
+
+### FIND-953: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-954: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-955: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-956: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-960: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-961: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-962: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-963: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-964: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-965: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-966: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-967: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-968: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-969: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-970: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-971: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-166: prosa del harness sincronizada con HARD-07 y el schema real
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 3fcf292
+
+
+### FIND-1063: chaos sin retries (una carrera no se esconde en un reintento); audit conserva retries trazables por junit
+- **Fecha:** 2026-12-20
+- **Objetivo:** quitar `retries = 1` de `[profile.chaos]` (sin bloque junit no queda evidencia del intento fallido) y documentar por que `[profile.audit]` lo conserva (su `[profile.audit.junit]` registra el intento que fallo).
+- **Resultado:** ✅
+- **Commit:** este commit (config + docs)
+
+### FIND-1064: coste real del job MSRV medido una vez
+- **Fecha:** 2026-12-20
+- **Objetivo:** `cargo +1.95.0 check --locked` EXIT=0 en 89 s (0 propios / 0 externos); el job ya era required y `minimal-versions` queda advisory.
+- **Resultado:** ✅
+- **Commit:** 07d0839f0
+
+### H3-02: SSOT del gate de spec (ref + delta, auto-skip)
+- **Fecha:** 2026-12-22
+- **Objetivo:** una sola definicion del gate de spec en `question-gates.md`; el `## Spec` del task file REFERENCIA la mini-spec (`ref` + delta) en vez de copiarla; auto-skip con 0 decisiones abiertas; `spec-template.md`/`pipeline-full.md`/`commands/spec.md` como punteros.
+- **Resultado:** ✅ contrato sin rojos nuevos; review P2-01 `vanta-review` ✅ approve; commit `.opencode` `a66eb80` (4 archivos, +65/−24).
+- **Commit:** a66eb80 (repo `.opencode`)
+
+### H3-05: Workflows JSON legacy: deprecacion aditiva documentada
+- **Fecha:** 2026-12-22
+- **Objetivo:** documentar en los prompts que citan workflows JSON la deprecacion aditiva del flag `unified` (`workflows/*.json` legacy, canonico `C0-unified.mjs` `TYPE_PROFILES`; sin flag la respuesta legacy es identica), corregir el conteo stale de skills al medido (8) y NO borrar workflows.
+- **Resultado:** ✅ contrato harness sin rojos nuevos (3 ajenas); tests MCP 119/121 igual que baseline; review P2-01 `vanta-review` ✅ approve; commit `.opencode` `cdc3c40` (5 archivos).
+- **Commit:** cdc3c40 (repo `.opencode`)
+### H3-08: comando unico de cierre (verify -> review -> commit -> learnings -> state -> progreso)
+- **Fecha:** 2026-12-22
+- **Objetivo:** el cierre de una tarea vivia como secuencia en prosa (`pipeline-full.md` §Cierre) y sus pasos se saltaban sin veredicto. `check-closure.ps1 -Close` los juzga EN ORDEN por su artefacto durable (verify, review, commit, learnings, state, progreso, retrospectiva), con `-Skip`/`-ReviewJson`, fixtures e2e por paso (cada uno debe poder fallar) y un solo parser de filas del Backlog; `readiness.ps1` lo usa en pre-push cuando hay rango (standalone conserva `-Diff`) y `state-tools.mjs` gana el CLI `--validate-review` que reusa el guard HARD-07 (`validateReviewAccept` sigue en `:124`).
+- **Resultado:** ✅ `-SelfTest` 16/16 + 22/22 · `-Diff` CLOSURE OK · harness contract 0 nuevas (1 ajena FASE-A) · parity OK · review P2-01 `vanta-review` ✅ approve (3 rondas; ronda 1: 3 high / 7 medium, todas aplicadas y medidas) · commit `.opencode` `cbf039f` · commit padre `4552e5cfe`.
+- **Commit:** cbf039f (repo `.opencode`) · 4552e5cfe (padre)
+
+### FIND-1137: targets npm y interlock exacto (ADR-0068)
+- **Fecha:** 2026-12-25
+- **Objetivo:** alinear metadatos/README e interlock de `release-npm.yml` con los 7 `napi.targets` reales preservando el modelo fat tarball de ADR-0068 (sin `optionalDependencies`).
+- **Resultado:** ✅ `vantadb/native/package.json` (`repository.directory`), `README.md` (links + `VantaDb` + tabla 7 targets + nota D7 `win32-arm64` → WASM) e interlock exact-set en `release-npm.yml` (`actionlint` exit 0, `npm pack --dry-run --json` OK). P2-01 `REQUEST_CHANGES` (M-1/L-1/L-2) corregido.
+- **Commit:** 281527f5d (local, sin push)
+
+### FIND-1147: gate bloqueante de regresión perf en `nightly.yml`
+- **Fecha:** 2026-12-25
+- **Objetivo:** eliminar `continue-on-error: true` de `Compare against baseline` para que `--fail-on-regression` falle realmente en schedule/dispatch sin mover el bench de 240 min a PR (`FIND-317`).
+- **Resultado:** ✅ `--baseline metricas/benchmarks/baseline/criterion_baseline.json` + cold-start `::notice::` + exit 3 en reporte faltante (`scripts/bench_regression.py`); 7/7 pruebas sintéticas y `actionlint nightly.yml` exit 0. P2-01 `APPROVE`.
+- **Commit:** ecd4a4d32 (local, sin push)
+
+### FIND-1148: skips por actor-guard y conclusiones desconocidas en required checks
+- **Fecha:** 2026-12-26
+- **Objetivo:** impedir que actor-guards o conclusiones desconocidas satisfagan un required check preservando EST-03 para `success|skipped|neutral` y `<missing>`.
+- **Resultado:** ✅ quitado `github.actor != 'dependabot[bot]' &&` de `ci-fleet.yml` (`parity`); `ci-gate.yml` separa `<missing>`, falla `startup_failure|stale` y hace `*)` fail-closed; `check-harness-contract.mjs` extiende `required-actor-guard` y añade `ci-gate-verdict` (`140/140` self-test, matriz bash `13/13`, `actionlint -shellcheck=""` exit 0). P2-01 `APPROVE`.
+- **Commit:** a7e87f0ad (local, sin push)
+
+### FIND-1162: MSRV alineado a `1.95.0` en 5 manifests standalone y sync offline de `vantadb/native/Cargo.lock`
+- **Fecha:** 2026-12-26
+- **Objetivo:** alinear `rust-version` de los 5 `Cargo.toml` standalone a `1.95.0` (paridad con `Cargo.toml:755` y `rust-toolchain.toml:2`), actualizar citas normativas stale de CI y reparar el drift preexistente de `vantadb/native/Cargo.lock` que bloqueaba `--locked`.
+- **Resultado:** ✅ los 5 manifests standalone (`vantadb/native`, `providers/{openai,ollama,litellm}`, `vantadb/wasm/threads-kernel`) en `"1.95.0"`, `CI_POLICY.md:71`, `ci-gate.md:31`, `ci-rust.md:31,57` actualizados (`CI_POLICY.md:576` preservado como snapshot histórico), y `vantadb/native/Cargo.lock` sincronizado en modo `--offline` (`017d60165` `FIND-1108`: 43 nombres nuevos + 4 versiones + `log 0.4.33 → 0.4.35`; 0 cambios en otros lockfiles). `cargo +1.95.0 check --locked --manifest-path vantadb/native/Cargo.toml` exit **0** (`0.33s`), `threads-kernel` wasm32 `--locked` exit **0**, `rg -n 'rust-version' --glob Cargo.toml .` 6/6 `"1.95.0"`, `check-links`/`check-docs` exit 0. Handoff job `msrv` para `FIND-1169`. Review P2-01 (`fresh`): **`APPROVE`**.
+- **Commit:** `026547061` (local, sin push)
+
+### FIND-1169: proceso CI/release, pins `nightly-2026-10-01` y 6 handoffs de workflows de Batch 5
+- **Fecha:** 2026-12-26
+- **Objetivo:** pinear 5 `toolchain: nightly` flotantes en `ci-rust.yml`, actualizar `.github/SECURITY.md`, endurecer sync de `release.yml`, verificar `release-plz.toml`/`release-verify.yml`/`a840490` y cablear los 6 handoffs de Batch 5 (`FIND-1157/62/63/67/70/71`), excluyendo `docs/dev/Backlog-negocio.md:121`.
+- **Resultado:** ✅ `ci-rust.yml` 5 `nightly` pineados a `nightly-2026-10-01` + eliminados 6 `cargo +nightly` ejecutables (`tsan` `nightly-2026-10-02` intacto), `.github/SECURITY.md:7-8` `0.10.x` / `< 0.10`, `release.yml:184-224` falla si `prs_created == "true"` sin PR y omite limpio si no hubo PR, `release-plz.toml:32-34` vigente (`FIND-477`), `release-verify.yml` documenta espera por `v0.10.0` (`FIND-1117`), `a840490` confirmado en `.opencode`. Handoffs: `wasm-test` Node+OPFS bloqueantes (`FIND-1163`), `check-storage-versions.mjs` en `docs-gates.yml` (`FIND-1157`), `msrv` `vantadb/native` `--locked` (`FIND-1162`), `bench-smoke` en `nightly.yml` (`FIND-1167`), `ci-fleet.yml`/`demo-acceptance.yml` verificados (`FIND-1170`), OSV `providers/{openai,ollama,litellm}/Cargo.lock` (`FIND-1171`). `actionlint.exe -shellcheck=""` exit **0**, `continue-on-error` sin `CATEGORY` **0**, `check-storage-versions` **10/10** + **8/8**. Review P2-01 (`fresh`): **`APPROVE`** (4 notas Low no bloqueantes).
+- **Commit:** `6b86e61eb` (local, sin push)
+
+### DIST-18: cierre de contradicción `PROXY-01` y preparación de publicación `v0.10.0`
+- **Fecha:** 2026-12-27
+- **Task file:** [DIST-18](../../tasks/complete/DIST-18.md)
+- **Objetivo:** cerrar `PROXY-01` por decisión owner A4 (`vanta-proxy` se publica en `v0.10.0`), romper el ciclo dev-dep `vantadb` ↔ `vantadb-code`, completar metadatos crates.io de `vanta-proxy`/`vantadb-code`, alinear holds `release = false` (`release-plz.toml`, `release-manifest.json`, `PUBLISH.md`, `SURFACE_MANIFEST.md`) y reactivar el fan-out de `release.yml`.
+- **Resultado:** ✅ `gen-surface-manifest --check` OK (`25 surfaces`), `sync-workspace-version --check` OK (`27` manifests), `validate-frontier.ps1` OK, `actionlint -shellcheck=""` exit 0, `cargo package --no-verify` OK en 4/4 crates (`vantadb`, `vantadb-code`, `vanta-memory`, `vanta-proxy`), `cargo check -p vantadb-code --benches` exit 0, `check-links`/`check-docs` 0. `PROXY-01` y `DIST-18` retiradas de `Backlog.md` (`23 → 21`), `PROXY-01` en `wontfix-archive.md`. Review P2-01 Adversarial R2: **`APPROVE`**.

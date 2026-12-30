@@ -27,14 +27,14 @@ lives on local branch `ts10/npm-install-card` of `ness-e/Vantadb-web`
 | Channel | Artifact | Install | Source of truth |
 | :--- | :--- | :--- | :--- |
 | **PyPI** | `vantadb-py` (`import vantadb`) | `pip install vantadb-py` | [README → Installation](../../../README.md#installation) · [PYTHON_RELEASE_POLICY](../../user/operations/PYTHON_RELEASE_POLICY.md) · TestPyPI first (`TEST_PYPI_API_TOKEN`), then PyPI — pending `PROV-12` |
-| **npm (browser/Node)** | `vantadb` 0.9.0 (WASM, ESM-only, `engines: node>=22.19`) | `npm install vantadb` · browser via `esm.sh` (verified 2026-08-26); jsDelivr `+esm` does **not** work (Rollup limitation) | [`vantadb-ts/README.md`](../../../vantadb-ts/README.md) · [`vantadb-ts/package.json`](../../../vantadb-ts/package.json) |
-| **npm (native Node)** | `vantadb-node` (napi-rs, async, real fjall/WAL persistence) | `npm install vantadb-node` — **published since v0.9.0** (verified in `release-manifest.json` §`registries`; rides the core release fan-out) | [`vantadb-ts/README.md` §"vantadb vs vantadb-node"](../../../vantadb-ts/README.md#vantadb-vs-vantadb-node-npm) |
+| **npm (browser/Node)** | `vantadb` 0.9.0 (WASM, ESM-only, `engines: node>=22.19`) | `npm install vantadb` · browser via `esm.sh` (verified 2026-08-26); jsDelivr `+esm` does **not** work (Rollup limitation) | [`vantadb/ts/README.md`](../../../vantadb/ts/README.md) · [`vantadb/ts/package.json`](../../../vantadb/ts/package.json) |
+| **npm (native Node)** | `vantadb-node` (napi-rs, async, real fjall/WAL persistence) | `npm install vantadb-node` — **published since v0.9.0** (verified in `release-manifest.json` §`registries`; rides the core release fan-out) | [`vantadb/ts/README.md` §"vantadb vs vantadb-node"](../../../vantadb/ts/README.md#vantadb-vs-vantadb-node-npm) |
 | **GitHub Releases** | `vanta-cli` / `vantadb-server` binaries + wheels | One-liner without clone: `install.sh` / `install.ps1` (sha256-verified, chains to setup wizard) | [QUICKSTART §0](../../user/QUICKSTART.md#0-install-without-cloning-no-cloner-no-rust-toolchain) · [README → Embedded CLI](../../../README.md#embedded-cli) |
 | **From source** | Rust workspace + maturin develop | Contributors only | [QUICKSTART §1-§4](../../user/QUICKSTART.md#1-prerequisites) |
 
 Docs-site and playground are adoption surfaces, not install channels: the
 playground carries 6 clickable recipes (SHOW-02) and the RAG-over-PDFs demo
-runs 100% local with verifiable citations (SHOW-03). `vantadb-ts/examples/`
+runs 100% local with verifiable citations (SHOW-03). `vantadb/ts/examples/`
 (LangChain, LlamaIndex, Vercel AI SDK) stays referenced from README/QUICKSTART
 (SHOW-05 decision) — not moved, not duplicated.
 
@@ -82,11 +82,11 @@ Apache-2.0, 0 dependencies — re-checked 2026-10-04; weekly downloads
 | Library | Version | Gzipped | Source |
 | :--- | :--- | :--- | :--- |
 | `@orama/orama` | 3.1.18 | **23.8 KB** (75.2 KB min) | <https://bundlephobia.com/package/@orama/orama> API re-checked 2026-10-04 (`GET https://bundlephobia.com/api/size?package=@orama/orama@3.1.18` → 24,416 B gzip) |
-| VantaDB WASM | **0.8.x** | **~739 KB gzip transfer** (1.77 MB raw; 745,152 B gzip wasm + 11.0 KB glue) | `vantadb-wasm/pkg/` via .NET GzipStream, measured 2026-10-04 from a fresh `wasm-pack build --release` (`vantadb-wasm/README.md` §1, WSM-14) |
+| VantaDB WASM | **0.8.x** | **~739 KB gzip transfer** (1.77 MB raw; 745,152 B gzip wasm + 11.0 KB glue) | `vantadb/wasm/pkg/` via .NET GzipStream, measured 2026-10-04 from a fresh `wasm-pack build --release` (`vantadb/wasm/README.md` §1, WSM-14) |
 
 Full table (MiniSearch 5.9 KB, Lunr 8.1 KB) and the 7-item feature-gap list live
-in [`vantadb-wasm/README.md` §4](../../../vantadb-wasm/README.md#4-honest-comparison-vs-javascript-only-search-engines)
-— read there, not repeated here. (Older 599 KB (2026-08-30, `vantadb-ts/README.md`)
+in [`vantadb/wasm/README.md` §4](../../../vantadb/wasm/README.md#4-honest-comparison-vs-javascript-only-search-engines)
+— read there, not repeated here. (Older 599 KB (2026-08-30, `vantadb/ts/README.md`)
 and 671 KB (2026-09-15) transfer figures are superseded by the 2026-10-04
 measurement; rebuild `pkg/` before quoting for release.)
 
@@ -137,7 +137,7 @@ than anyone (§2.2 admits ~25-28× Orama) · production-hardened at scale
 (pre-1.0, smaller ecosystem — say it). (`vantadb-node` **is** published on npm
 since v0.9.0 — installable today.)
 
-npm keywords (already in `vantadb-ts/package.json`):
+npm keywords (already in `vantadb/ts/package.json`):
 `vector-database, memory, rag, embeddings, graph, wasm, ai, semantic-search`.
 
 ---
@@ -324,7 +324,7 @@ the real WASM engine. A visitor could execute the engine but not install it.
 | 1 | JS/npm install card | docs-site (`/docs`) | ✅ executed — branch `ts10/npm-install-card` (`de5e25c`) |
 | 2 | Playground CTA → install + docs (i18n keys) | playground | next slice |
 | 3 | Orama comparison in "Why VantaDB" (content §2, cells re-verified 2026-10-04) | web | ✅ executed — branch `ts13/orama-column` (`fad5bf3`), local only; merge/cherry-pick = owner decision |
-| 4 | Re-measure bundle (`pkg/` 0.8.0) before quoting §2.2 | web/benchmarks | ✅ measured 2026-10-04 (WSM-14, `vantadb-wasm/README.md` §1) — §2.2 updated; linking it from a web surface still optional before announcement |
+| 4 | Re-measure bundle (`pkg/` 0.8.0) before quoting §2.2 | web/benchmarks | ✅ measured 2026-10-04 (WSM-14, `vantadb/wasm/README.md` §1) — §2.2 updated; linking it from a web surface still optional before announcement |
 | 5 | npm README niche line + demo link | npm package | ✅ executed (WSM-14, commit `0c3e465e`) |
 
 **Metric (declared before promising — Regla 11):** primary = npm weekly

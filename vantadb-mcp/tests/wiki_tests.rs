@@ -515,3 +515,45 @@ fn test_wiki_ingest_without_create_still_reports_missing_wiki() {
         "a refused ingest must not create the wiki"
     );
 }
+
+/// FIND-1099 contract: `wiki_ingest` shares the core path validator
+/// (`validate_index_root`, FIND-1082) — traversal, empty and non-directory
+/// roots are refused with the same actionable messages as code_index.
+#[test]
+fn test_wiki_ingest_rejects_unsafe_roots_via_shared_validator() {
+    let (_dir, storage) = setup_storage();
+    let cfg = full_config();
+
+    let cases = [("../escape", "parent directory traversal"), ("", "'path'")];
+    for (root, needle) in cases {
+        let text = msg(call(
+            "wiki_ingest",
+            json!({
+                "namespace": "repo",
+                "slug": "smoke",
+                "root": root,
+            }),
+            &storage,
+            &cfg,
+        ));
+        assert!(text.contains(needle), "unsafe root must be refused: {text}");
+    }
+
+    let file_root = std::env::temp_dir().join("vanta-wiki-not-a-dir.bin");
+    std::fs::write(&file_root, b"x").unwrap();
+    let text = msg(call(
+        "wiki_ingest",
+        json!({
+            "namespace": "repo",
+            "slug": "smoke",
+            "root": file_root.to_str().unwrap(),
+        }),
+        &storage,
+        &cfg,
+    ));
+    let _ = std::fs::remove_file(&file_root);
+    assert!(
+        text.contains("is not a directory"),
+        "a file root must be refused: {text}"
+    );
+}

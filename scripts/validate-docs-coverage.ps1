@@ -2,7 +2,7 @@
 .SYNOPSIS
   Valida que los métodos públicos del código fuente estén documentados.
 .DESCRIPTION
-  Compara funciones públicas de src/sdk.rs, campos de src/config.rs,
+  Compara funciones públicas de src/sdk/**/*.rs, campos de src/config.rs,
   variantes de src/error.rs y comandos CLI contra sus respectivos docs.
   Emite errores si encuentra métodos sin documentar.
 .EXAMPLE
@@ -61,16 +61,78 @@ function Check-Methods {
 # ═══════════════════════════════════════
 #  1. SDK
 # ═══════════════════════════════════════
-$sdkAll = Select-String -Path "$root\src\sdk\builder.rs","$root\src\sdk\api.rs","$root\src\sdk\graph.rs","$root\src\sdk\search\mod.rs" -Pattern '^\s{4}pub (unsafe )?(async )?fn (\w+)' |
+# AUD-07 (FIND-449): el SDK es el módulo entero (54 .rs hoy), no 4 ficheros sueltos.
+# ponytail: se conserva el patrón de indentación fija (^\s{4}pub) del gate original;
+# con ^\s*pub serían 213 nombres únicos (98 undocumented) y eso pide su propio baseline.
+$sdkFiles = @(Get-ChildItem "$root\src\sdk" -Recurse -Filter *.rs -ErrorAction SilentlyContinue)
+if ($sdkFiles.Count -eq 0) {
+  # Fail-closed: sin ficheros el gate imprimiría "0 items ok" y saldría verde.
+  Write-Host "⚠️  src/sdk sin ficheros .rs — el gate no puede evaluar" -ForegroundColor Red
+  if (-not $ReportOnly) { $script:exitCode = 1 }
+}
+$sdkAll = $sdkFiles |
+  Select-String -Pattern '^\s{4}pub (unsafe )?(async )?fn (\w+)' |
   ForEach-Object { $_.Matches[0].Groups[3].Value } | Sort-Object -Unique
 
 $sdkNormal = $sdkAll | Where-Object { $_ -notlike 'debug_*' }
 $sdkDebug  = $sdkAll | Where-Object { $_ -like 'debug_*' }
 
-Check-Methods -Label "src/sdk.rs (públicos)" -Methods $sdkNormal -DocRelPath "docs\api\EMBEDDED_SDK.md" -DocLabel "EMBEDDED_SDK.md" -Exclude @(
-  'test_empty'
+# Baseline medida el 2026-12-17 (mismo regex + Test-InDoc contra EMBEDDED_SDK.md):
+# 47 de 156 nombres normales sin documentar. Esta lista SOLO se acorta: un
+# `pub fn` nuevo se documenta, no se agrega acá. Ceiling declarado: el match es
+# por nombre, así que un homónimo en otro módulo hereda la exclusión.
+$sdkKnownUndocumented = @(
+  'add_team_member',
+  'as_wire_str',
+  'check_access',
+  'cluster_of',
+  'content_kind',
+  'delete_certified',
+  'delete_certified_batch',
+  'deserialize',
+  'deserialize_opt',
+  'ensure_indexes_current',
+  'estimated_bytes',
+  'forget',
+  'get_shared',
+  'grant_access',
+  'graph_degree_centrality',
+  'graph_page_rank',
+  'import_records',
+  'in_memory',
+  'is_ai_generated',
+  'is_empty',
+  'is_valid_at',
+  'iter',
+  'prompt_hash',
+  'put_batch_certified',
+  'put_certified',
+  'put_shared',
+  'quarantine_apply',
+  'revoke_access',
+  'revoke_team_member',
+  'search_all',
+  'serialize',
+  'serialize_opt',
+  'share_asset',
+  'synthesizer_model',
+  'team_role',
+  'test_empty',
+  'to_index_values',
+  'validate',
+  'validity_overlaps',
+  'verify_purge_certificate',
+  'verify_write_receipt',
+  'with_art50_provenance',
+  'with_dedup_policy',
+  'with_merge_policy',
+  'with_mmr_lambda',
+  'with_vector',
+  'with_weight'
 )
-Check-Methods -Label "src/sdk.rs (debug_*)" -Methods $sdkDebug -DocRelPath "docs\api\EMBEDDED_SDK.md" -DocLabel "EMBEDDED_SDK.md" -Exclude @(
+
+Check-Methods -Label "src/sdk/** (públicos)" -Methods $sdkNormal -DocRelPath "docs\api\EMBEDDED_SDK.md" -DocLabel "EMBEDDED_SDK.md" -Exclude $sdkKnownUndocumented
+Check-Methods -Label "src/sdk/** (debug_*)" -Methods $sdkDebug -DocRelPath "docs\api\EMBEDDED_SDK.md" -DocLabel "EMBEDDED_SDK.md" -Exclude @(
   'debug_clear_derived_indexes_for_tests',
   'debug_clear_text_index_for_tests',
   'debug_corrupt_derived_index_state_for_tests',
@@ -178,7 +240,32 @@ if (Test-Path $pyLib) {
     if ($toolsBlock) {
       $mcpTools = [regex]::Matches($toolsBlock, '"name":\s*"(\w+)"') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
-      Check-Methods -Label "vantadb-mcp (tools)" -Methods $mcpTools -DocRelPath "docs\api\MCP.md" -DocLabel "MCP.md"
+      # AUD-07 (FIND-449): el bloque estático no es el catálogo. 9 tools.extend()
+      # (tools.rs:1311-1319) suman las familias de skills/code/code_index/wiki/
+      # context/dreams/scenes/threads. Se derivan del propio tools.rs para que un
+      # módulo nuevo no quede fuera del gate en silencio.
+      $extendMatches = [regex]::Matches($mcpText, 'tools\.extend\(crate::(\w+)::\w+_tool_definitions\(\)\)')
+      $extendCalls = [regex]::Matches($mcpText, 'tools\.extend\(').Count
+      if ($extendMatches.Count -ne $extendCalls) {
+        # Un tools.extend() con otra forma escaparía del gate en silencio.
+        Write-Host "⚠️  vantadb-mcp (tools) — $($extendCalls - $extendMatches.Count) tools.extend() no reconocido(s) en tools.rs" -ForegroundColor Red
+        if (-not $ReportOnly) { $script:exitCode = 1 }
+      }
+      $extendMods = $extendMatches |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+      $extTools = @()
+      foreach ($extendMod in $extendMods) {
+        $modFile = Join-Path $root "vantadb-mcp\src\$extendMod.rs"
+        if (-not (Test-Path $modFile)) {
+          Write-Host "⚠️  vantadb-mcp (tools) — tools.extend() sin fuente: $modFile" -ForegroundColor Red
+          if (-not $ReportOnly) { $script:exitCode = 1 }
+          continue
+        }
+        $extTools += [regex]::Matches((Get-Content $modFile -Raw), '"name":\s*"(\w+)"') |
+          ForEach-Object { $_.Groups[1].Value }
+      }
+      $mcpTools = ($mcpTools + $extTools) | Sort-Object -Unique
+      Check-Methods -Label "vantadb-mcp (tools: static + extended)" -Methods $mcpTools -DocRelPath "docs\api\MCP.md" -DocLabel "MCP.md"
     } else {
       Write-Host "⚠️  vantadb-mcp (tools) — no se encontró el bloque handle_tools_list en $mcpToolsFile" -ForegroundColor Red
       if (-not $ReportOnly) { $script:exitCode = 1 }

@@ -81,8 +81,8 @@ const localVersion = (dir) =>
 
 // npm: package.json manifests (vantadb-wasm's npm manifest lives in a
 // gitignored build dir, so its crate version is the source of truth).
-const NPM_DIRS = ["vantadb-ts", "vantadb-node"];
-const WASM_DIR = "vantadb-wasm";
+const NPM_DIRS = ["vantadb/ts", "vantadb/native"];
+const WASM_DIR = "vantadb/wasm";
 
 // PyPI: every pyproject under integrations/ and providers/ + the core SDK.
 const pypiDirs = ["vantadb-python"];
@@ -857,9 +857,14 @@ console.log(
 
 if (OPEN) {
   const { spawn } = await import("node:child_process");
-  const cmd = process.platform === "win32" ? "cmd" : "open";
-  const args = process.platform === "win32" ? ["/c", "start", "", htmlPath] : [htmlPath];
-  spawn(cmd, args, { detached: true, stdio: "ignore" }).unref();
+  // Direct opener, no `cmd /c start`: avoids shell interpretation of the path.
+  const cmd =
+    process.platform === "win32"
+      ? "explorer.exe"
+      : process.platform === "darwin"
+        ? "open"
+        : "xdg-open";
+  spawn(cmd, [htmlPath], { detached: true, stdio: "ignore" }).unref();
 }
 
 process.exit(collected.length ? 0 : 1);

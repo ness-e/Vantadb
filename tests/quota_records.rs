@@ -175,3 +175,64 @@ fn quota_rejection_is_audited_with_quota_reason() {
         "audit reason must name the quota rejection, got: {reason}"
     );
 }
+
+// ── FIND-304: the bulk-import path respects the quota ─────────────────────
+
+use std::io::Cursor;
+
+/// Encode the bulk-import wire format (magic + version + count + JSON body)
+/// exactly as `Embedded::bulk_import_stream` consumes it.
+fn bulk_stream(records: &[MemoryInput]) -> Cursor<Vec<u8>> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"VDBJSON\n");
+    buf.push(0x01);
+    buf.extend_from_slice(&(records.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&serde_json::to_vec(records).expect("serialize bulk payload"));
+    Cursor::new(buf)
+}
+
+#[test]
+fn quota_bulk_import_over_limit_rejected_without_partial_writes() {
+    let db = db_with_quota(Some(2), None);
+    let mut stream = bulk_stream(&[
+        MemoryInput::new("docs", "k1", "a"),
+        MemoryInput::new("docs", "k2", "b"),
+        MemoryInput::new("docs", "k3", "c"),
+    ]);
+
+    let err = db
+        .bulk_import_stream(&mut stream)
+        .expect_err("bulk import over the quota must be rejected");
+    assert!(
+        matches!(err, vantadb::Error::ResourceLimit(_)),
+        "expected ResourceLimit, got: {err:?}"
+    );
+
+    for key in ["k1", "k2", "k3"] {
+        assert!(
+            db.get("docs", key).expect("get").is_none(),
+            "no partial writes: {key} must be absent"
+        );
+    }
+}
+
+#[test]
+fn quota_counts_bulk_imported_records_for_later_puts() {
+    let db = db_with_quota(Some(2), None);
+    let mut stream = bulk_stream(&[
+        MemoryInput::new("docs", "k1", "a"),
+        MemoryInput::new("docs", "k2", "b"),
+    ]);
+    let report = db
+        .bulk_import_stream(&mut stream)
+        .expect("bulk import within the quota");
+    assert_eq!(report.total_records, 2);
+
+    let err = db
+        .put(MemoryInput::new("docs", "k3", "c"))
+        .expect_err("bulk-imported records must count against the quota");
+    assert!(
+        matches!(err, vantadb::Error::ResourceLimit(_)),
+        "expected ResourceLimit, got: {err:?}"
+    );
+}

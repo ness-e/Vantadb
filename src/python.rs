@@ -3,6 +3,11 @@
 //!
 //! Exposes [`ClientEngine`] as a `pyclass` so Python code can open a
 //! storage engine, insert nodes, and run similarity searches.
+//!
+//! **Deprecated since v0.11.0 (FIND-687):** this in-crate bridge has zero
+//! consumers; the shipped Python bindings live in `vantadb-python`
+//! (`vantadb_py`, PyPI `vantadb-py`). Removal target: v0.12.0. See
+//! `docs/api/DEPRECATIONS.md`.
 
 use crate::node::{UnifiedNode, VectorRepresentations};
 use crate::storage::StorageEngine;

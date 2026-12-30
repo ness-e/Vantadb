@@ -167,7 +167,7 @@ Beyond the governor's auto-tiering, vectors can be stored pre-quantized:
 | RaBitQ | 1-bit (POPCNT) | 0.015 | Ultra-fast pruning / pre-filter |
 
 Quantization is selected automatically at the node level. The
-`VectorRepresentations` enum (`src/node.rs:209`) supports all four schemes.
+`VectorRepresentations` enum (`src/node/vector_data.rs:81`) supports all four schemes.
 
 ### Eviction Scoring
 
@@ -287,8 +287,8 @@ recommended path for future high-throughput optimisations.
 
 ### Bitset Filters
 
-Each `UnifiedNode` stores a `u128` bitset field
-(`src/node.rs: bitset: u128`). During search, a `query_mask` is AND-ed
+Each `UnifiedNode` stores a `FilterBitset` field
+(`src/node/unified.rs:24`; fixed `u128` in `DiskNodeHeader` at `src/node/disk.rs:15`). During search, a `query_mask` is AND-ed
 against this bitset — only nodes where
 `(node.bitset & query_mask) == query_mask` are returned.
 

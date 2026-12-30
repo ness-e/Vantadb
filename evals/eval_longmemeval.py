@@ -18,7 +18,15 @@ Features:
         associative entity-overlap expansion layered on top of `hybrid_rrf` (not the
         engine's native `graphrag_search`; retained for ablation comparison — see
         `BENCHMARKS.md` §23.3).
-      * `all`: Runs all 4 ablations in comparative sequence; evaluates the release
+      * `native_graphrag` (additive native arm): the engine's own
+        `db.graphrag_search` pipeline with `group_by={"field": "session_id"}` on the
+        seeds and the same candidate window as the other arms (`seed_k` /
+        `retrieval_top_k` = `candidate_k`); nodes are mapped back to sessions by
+        exact chunk text. It runs on its own (NOT inside `all`) and writes its own
+        JSON, so the certified `hybrid_rrf`/§23.3 artifacts are untouched. On the
+        LongMemEval corpus no graph edges are ingested, so this arm exercises the
+        native seed + ranking path, not graph expansion.
+      * `all`: Runs the 4 original ablations in comparative sequence; evaluates the release
         gate against `hybrid_rrf`.
   - Gate verification:
       Prints `GATE PASS [mode=...]: recall_all@5 = ... >= 0.85` or `GATE FAIL`.
@@ -29,6 +37,10 @@ Commands (Regla 11):
   python evals/eval_longmemeval.py --self-test
   python evals/eval_longmemeval.py --questions 500 --top-k 5 --strict-embeddings --ablation hybrid_rrf
   python evals/eval_longmemeval.py --ablation all --questions 500 --strict-embeddings --output evals/results/longmemeval_ablation.json
+  # Native GraphRAG arm (own JSON): the 500q run needs the precomputed embed cache
+  # for document vectors; query embeddings still come from fastembed (or seeds
+  # degrade to text-only).
+  python evals/eval_longmemeval.py --ablation native_graphrag --questions 500 --top-k 5 --embed-cache evals/results/lme_bge_cache.npz --output evals/results/longmemeval_native_graphrag.json
 """
 from __future__ import annotations
 
@@ -370,6 +382,48 @@ def chunk_session_text(text: str, target_words: int = 250, overlap: int = 1) -> 
     return chunks if chunks else [text]
 
 
+#
+# Sentinel for a chunk text that belongs to two sessions of the same
+# namespace: the node cannot be attributed, so it is dropped and counted as
+# ambiguous instead of being credited to whichever session was ingested last.
+_AMBIGUOUS_CHUNK = ""
+
+
+def map_graphrag_nodes(
+    nodes: List[Dict[str, Any]],
+    chunk_to_session: Dict[Tuple[str, str], str],
+    ns: str,
+    stats: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
+    """Map native GraphRAG nodes back to session hits by exact chunk text.
+
+    The native pipeline returns each node's ``content`` as the record payload
+    (``src/graphrag/retrieve.rs::extract_content``), so the text ingested by
+    ``VantaAblationStore.put`` is the join key: ``(namespace, content)`` ->
+    session id. Nodes that are not a chunk of ``ns`` are dropped instead of
+    inventing a session; ``stats`` (optional) accumulates ``unmapped`` (content
+    never ingested here) and ``ambiguous`` (content shared by two sessions).
+    """
+    hits: List[Dict[str, Any]] = []
+    for node in nodes:
+        content = str(node.get("content", ""))
+        sid = chunk_to_session.get((ns, content))
+        if not sid:
+            if stats is not None:
+                kind = "ambiguous" if sid == _AMBIGUOUS_CHUNK else "unmapped"
+                stats[kind] = stats.get(kind, 0) + 1
+            continue
+        hits.append({
+            "key": sid,
+            "score": float(node.get("score", 0.0)),
+            "confidence": 1.0,
+            "namespace": ns,
+            "payload": content,
+            "metadata": {"session_id": sid},
+        })
+    return hits
+
+
 # ------------------------------------------------------------------ Stores
 class VantaAblationStore:
     """VantaDB store supporting systematic ablations and associative Graph-RAG expansion."""
@@ -379,14 +433,37 @@ class VantaAblationStore:
     def __init__(self, backend: str = "memory", ablation: str = "hybrid_rrf") -> None:
         import vantadb
         self.backend = backend
-        self.ablation = ablation  # 'vector_only' | 'bm25_only' | 'hybrid_rrf' | 'hybrid_graphrag'
+        self.ablation = ablation  # 'vector_only' | 'bm25_only' | 'hybrid_rrf' | 'hybrid_graphrag' | 'native_graphrag'
         db_path = ":memory:" if backend == "memory" else backend
         self.db = vantadb.Client(db_path, backend=backend)
         self.version = getattr(vantadb, "__version__", "0.9.1")
         self._raw_sessions: Dict[Tuple[str, str], str] = {}
+        # Native GraphRAG arm: exact chunk text -> session id, keyed by
+        # (namespace, text) so equal boilerplate in another question's
+        # namespace cannot cross-map. Only populated for the native arm: the
+        # certified arms' ingest path stays untouched.
+        self._chunk_to_session: Dict[Tuple[str, str], str] = {}
+        # Mapping counters of the native arm (unmapped / ambiguous nodes),
+        # printed at close; never written into the report JSON.
+        self._native_stats: Dict[str, int] = {}
         # Entity graph for associative multi-session hops
         self._session_entities: Dict[Tuple[str, str], Set[str]] = {}
         self._entity_to_sessions: Dict[Tuple[str, str], Set[str]] = collections.defaultdict(set)
+
+    def _record_chunk_text(self, ns: str, text: str, key: str) -> None:
+        """Join key of the native arm: exact chunk text -> session id.
+
+        No-op for every other ablation (the certified arms' path is untouched).
+        Duplicate text inside one namespace is marked ambiguous instead of
+        crediting whichever session was ingested last.
+        """
+        if self.ablation != "native_graphrag":
+            return
+        prev = self._chunk_to_session.get((ns, text))
+        if prev is not None and prev != key:
+            self._chunk_to_session[(ns, text)] = _AMBIGUOUS_CHUNK
+        else:
+            self._chunk_to_session[(ns, text)] = key
 
     def put(self, ns: str, key: str, text: str) -> None:
         self._raw_sessions[(ns, key)] = text
@@ -401,6 +478,7 @@ class VantaAblationStore:
         # Chunk and embed
         if len(words) <= 300:
             vec = embed_one(text) if self.ablation != "bm25_only" else None
+            self._record_chunk_text(ns, text, key)
             self.db.put(
                 ns,
                 key,
@@ -421,6 +499,7 @@ class VantaAblationStore:
         for idx, chunk_str in enumerate(chunks):
             chunk_key = f"{key}#c{idx:03d}"
             chunk_vec = vecs[idx] if (idx < len(vecs) and vecs[idx]) else None
+            self._record_chunk_text(ns, chunk_str, key)
             records.append({
                 "namespace": ns,
                 "key": chunk_key,
@@ -460,6 +539,24 @@ class VantaAblationStore:
             hits = self.db.search(ns, q_vec if q_vec else None, top_k=candidate_k)
         elif self.ablation == "bm25_only":
             hits = self.db.search(ns, None, text_query=query, top_k=candidate_k)
+        elif self.ablation == "native_graphrag":
+            # Native engine pipeline instead of the harness-side heuristic:
+            # the core groups seeds per session, then nodes map back to
+            # sessions by chunk text and the shared dedupe below runs. seed_k /
+            # retrieval_top_k mirror the other arms' candidate window so the
+            # ablation is comparable instead of capped at the pipeline default.
+            q_vec = embed_query_one(query)
+            result = self.db.graphrag_search(
+                ns,
+                query=query,
+                query_vector=q_vec if q_vec else None,
+                group_by={"field": "session_id", "group_size": 1},
+                seed_k=candidate_k,
+                retrieval_top_k=candidate_k,
+            )
+            hits = map_graphrag_nodes(
+                result.get("nodes", []), self._chunk_to_session, ns, self._native_stats
+            )
         else:
             # hybrid_rrf and hybrid_graphrag
             q_vec = embed_query_one(query)
@@ -555,6 +652,12 @@ class VantaAblationStore:
         return deduped[:top_k]
 
     def close(self) -> None:
+        if self._native_stats:
+            print(
+                f"[eval_longmemeval] native_graphrag mapping: {self._native_stats} "
+                "(unmapped = content not ingested in this namespace; ambiguous = shared by 2 sessions)",
+                flush=True,
+            )
         try:
             self.db.close()
         except Exception:
@@ -800,6 +903,48 @@ def run_self_test() -> int:
         assert "all" in rep["recall_at_k"]
         assert "any" in rep["recall_at_k"]
 
+    # Native GraphRAG arm: node -> session mapping by exact chunk text (the
+    # join key VantaAblationStore.put records). Unknown content is dropped;
+    # a chunk from another namespace never cross-maps.
+    chunk_map = {("ns", "chunk a"): "s1", ("ns", "chunk b"): "s2"}
+    mapped = map_graphrag_nodes(
+        [
+            {"content": "chunk a", "score": 0.9},
+            {"content": "chunk b", "score": 0.5},
+            {"content": "not ingested", "score": 1.0},
+        ],
+        chunk_map,
+        "ns",
+    )
+    assert [h["key"] for h in mapped] == ["s1", "s2"]
+    assert abs(mapped[0]["score"] - 0.9) < 1e-9
+    assert mapped[0]["metadata"] == {"session_id": "s1"}
+    assert map_graphrag_nodes([{"content": "chunk a"}], chunk_map, "other_ns") == []
+
+    # Unmatched and ambiguous content is dropped AND counted (never silently).
+    stats: Dict[str, int] = {}
+    assert map_graphrag_nodes([{"content": "nope"}], chunk_map, "ns", stats) == []
+    assert stats == {"unmapped": 1}
+    stats = {}
+    ambiguous_map = {("ns", "dup"): _AMBIGUOUS_CHUNK}
+    assert map_graphrag_nodes([{"content": "dup"}], ambiguous_map, "ns", stats) == []
+    assert stats == {"ambiguous": 1}
+
+    # The join-key bookkeeping itself: same text + same session stays, a second
+    # session marks it ambiguous (never last-wins), and non-native arms are a
+    # no-op. Uses __new__ so the offline self-test never imports vantadb.
+    bookkeeping = VantaAblationStore.__new__(VantaAblationStore)
+    bookkeeping.ablation = "native_graphrag"
+    bookkeeping._chunk_to_session = {}
+    bookkeeping._record_chunk_text("ns", "t", "s1")
+    bookkeeping._record_chunk_text("ns", "t", "s1")
+    assert bookkeeping._chunk_to_session[("ns", "t")] == "s1"
+    bookkeeping._record_chunk_text("ns", "t", "s2")
+    assert bookkeeping._chunk_to_session[("ns", "t")] == _AMBIGUOUS_CHUNK
+    bookkeeping.ablation = "hybrid_rrf"
+    bookkeeping._record_chunk_text("ns", "other", "s3")
+    assert ("ns", "other") not in bookkeeping._chunk_to_session
+
     # Verify gate pass & fail logic
     rep_pass = {"recall_at_k": {"all": 0.8800}}
     assert rep_pass["recall_at_k"]["all"] >= 0.85
@@ -854,9 +999,9 @@ def main() -> int:
     parser.add_argument("--embed-cache", default=None, metavar="PATH", help="Caché en disco (.npz) de sha256(texto)->vector: precarga al arrancar, persiste al terminar y reporta los misses (un miss = embedding calculado en esta máquina).")
     parser.add_argument(
         "--ablation",
-        choices=["vector_only", "bm25_only", "hybrid_rrf", "hybrid_graphrag", "all"],
+        choices=["vector_only", "bm25_only", "hybrid_rrf", "hybrid_graphrag", "native_graphrag", "all"],
         default="hybrid_rrf",
-        help="Modo de ablación (default: hybrid_rrf, path híbrido nativo certificado; hybrid_graphrag es heurística experimental del harness).",
+        help="Modo de ablación (default: hybrid_rrf, path híbrido nativo certificado; hybrid_graphrag es heurística experimental del harness; native_graphrag usa db.graphrag_search nativo, fuera de 'all').",
     )
     parser.add_argument("--data", default="", help="Ruta a dataset JSON de LongMemEval.")
     parser.add_argument("--backend", default="memory", help="Backend de VantaDB.")
@@ -924,9 +1069,12 @@ def main() -> int:
         except Exception as e:
             # ACT-02: un gate que puede pasar con datos sintéticos no es un gate.
             # Con --strict-embeddings el store real es obligatorio: abortar, nunca degradar.
-            if args.strict_embeddings:
+            # El brazo nativo también: el fake no tiene `graphrag_search` y lo
+            # serviría con la heurística de hybrid_graphrag bajo otra etiqueta.
+            if args.strict_embeddings or mode == "native_graphrag":
                 print(
-                    f"[eval_longmemeval] ERROR: --strict-embeddings activo pero VantaAblationStore no se pudo "
+                    f"[eval_longmemeval] ERROR: {mode} requiere el store real "
+                    f"(--strict-embeddings={args.strict_embeddings}) pero VantaAblationStore no se pudo "
                     f"construir ({e}). Abortando en vez de usar FakeAblationStore (un store falso no puede certificar).",
                     file=sys.stderr,
                 )

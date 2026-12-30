@@ -16,10 +16,29 @@ index fidelity + speed on vector datasets (its `recall_at_k` compares
 approximate search against exact kNN). This harness measures retrieval quality
 vs qrels and ALSO reports index fidelity vs exact kNN as a secondary number.
 
+FIND-679 adds two profiles on top of the SciFact comparison:
+  - `--dataset local-mixed`: a LOCAL composite corpus >10K docs, multi-domain
+    (scientific claims from SciFact + conversational-memory chunks from
+    `evals/data/longmemeval_s_subset.json`). qrels exist for SciFact only and
+    that is declared in the report: the extra docs are unjudged, never
+    "assumed irrelevant" for an MTEB score. This is NOT a BEIR/MTEB dataset
+    and its numbers are not comparable with the MTEB leaderboard.
+  - metadata filtering: every doc carries nested equality buckets
+    (`bucket`=1 %, `bucket5`=5 %, `bucket10`=10 %, `bucket50`=50 %) and the
+    VantaDB engine is profiled at each selectivity with QPS, p50/p99 and
+    recall@k (qrels restricted to the filtered set) + index-recall vs exact
+    filtered kNN.
+  - `--streaming`: `put_batch_raw` interleaved with filtered queries, so QPS
+    under a growing index is measured (recall is NOT computed there: the
+    corpus is partial by construction).
+
 Reproduce (Regla 11):
   .venv/Scripts/python benchmarks/beir_recall_bench.py \
       --dataset scifact --split test --model all-MiniLM-L6-v2 \
       --k 10 --engines vanta,sqlite-vec --seed 42
+  .venv/Scripts/python benchmarks/beir_recall_bench.py \
+      --dataset local-mixed --engines vanta --streaming \
+      --json-output metricas/benchmarks/beir_local_mixed_report.json
 
 Self-test (offline — no network, no models, no engine):
   .venv/Scripts/python benchmarks/beir_recall_bench.py --self-test
@@ -30,15 +49,15 @@ The canonical UKP host (public.ukp.informatik.tu-darmstadt.de) was unreachable
 from the dev network at implementation time (2026-10-06); the HF mirror carries
 the identical files (ids verified: 300/300 query-ids, 283/283 corpus-ids match).
 
-Methodology note: sqlite-vec (vec0) is an exact brute-force scan. VantaDB also
-routes to its FLAT exact scan at this corpus size: `flat_threshold` defaults to
-10,000 nodes (src/config.rs:347) and `use_flat_search()` selects the flat path
-when `nodes.len() <= threshold` (src/index/search/neighbors.rs). So at 5,183
-nodes both engines are exact and the comparison measures retrieval quality of
-the declared embedding + ranking stack, not ANN fidelity. Measuring the HNSW
-graph itself requires a corpus above `flat_threshold` or
-`VANTADB_FLAT_THRESHOLD=0` (set to 0 to disable the flat path — see
-src/config.rs:903). The JSON report records the effective search mode.
+Methodology note: sqlite-vec (vec0) is an exact brute-force scan. By the
+engine default (`flat_threshold` 10,000) VantaDB would also route to its
+FLAT exact scan at this corpus size — so this harness forces the HNSW path
+by default (FIND-315: `VANTADB_FLAT_THRESHOLD=0` via setdefault in main();
+an explicit operator value is respected and declared in the JSON report).
+Without that forcing, both engines are exact at 5,183 nodes and the
+comparison measures retrieval quality of the declared embedding + ranking
+stack, not ANN fidelity. The JSON report records the effective search mode
+and the threshold's provenance (engine default / env / bench-forced).
 """
 
 from __future__ import annotations
@@ -49,6 +68,7 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
 import sqlite3
 import statistics
@@ -85,6 +105,18 @@ try:
 except ImportError:
     HAS_SQLITE_VEC = False
 
+# Optional external engine (FIND-314): PostgreSQL + pgvector via psycopg v3.
+# Opt-in via `--engines ...,pgvector` + `PGVECTOR_DSN`; never part of the default
+# no-docker run.
+try:
+    import psycopg
+    from pgvector.psycopg import register_vector
+    HAS_PGVECTOR = True
+except ImportError:
+    psycopg = None
+    register_vector = None
+    HAS_PGVECTOR = False
+
 # ---------------------------------------------------------------------------
 # 1. Dataset registry (BEIR via HuggingFace mirror)
 # ---------------------------------------------------------------------------
@@ -98,7 +130,32 @@ DATASETS = {
         "license": "cc-by-nc-4.0",
         "reference": "https://github.com/allenai/scifact",
     },
+    # FIND-679: LOCAL composite corpus (>10K docs, multi-domain). The corpus is
+    # SciFact's plus chunks of the committed LongMemEval subset; queries and
+    # qrels stay SciFact's (the only judged data we have). No extra download:
+    # both sources are already in the repo / cache.
+    "local-mixed": {
+        "base": "scifact",
+        "extra_corpus": os.path.join("evals", "data", "longmemeval_s_subset.json"),
+        "chunk_chars": 200,
+        "license": "mixed: scifact cc-by-nc-4.0 + longmemeval CC-BY-SA-4.0",
+        "reference": "local composite (NOT a BEIR/MTEB dataset)",
+        "qrels_source": "scifact/test only (extra corpus docs are unjudged)",
+    },
 }
+
+# FIND-679: nested equality buckets. `search(filters=...)` in the Python SDK
+# goes through py_dict_to_metadata (vantadb-python/src/convert.rs:745) which is
+# an equality map field->value, so each selectivity level needs its own field.
+BUCKET_LEVELS = (
+    ("1pct", "bucket", 100),
+    ("5pct", "bucket5", 20),
+    ("10pct", "bucket10", 10),
+    ("50pct", "bucket50", 2),
+)
+FILTER_LEVELS = tuple(name for name, _, _ in BUCKET_LEVELS) + ("100pct",)
+# Streaming profile: queries interleaved with ingest use this filter.
+STREAM_FILTER = {"bucket10": "b0"}
 
 MODELS = {
     "all-MiniLM-L6-v2": {
@@ -132,6 +189,14 @@ def _download(url, path):
 
 def ensure_dataset(dataset, split, dataset_dir):
     spec = DATASETS[dataset]
+    if "base" in spec:
+        # Composite local dataset: the base dataset's cached files + one local
+        # extra-corpus file. Nothing else is downloaded.
+        paths = ensure_dataset(spec["base"], split, dataset_dir)
+        extra = spec["extra_corpus"]
+        if not os.path.exists(extra):
+            raise SystemExit(f"ERROR: local corpus source not found: {extra}")
+        return {**paths, "extra_corpus": extra}
     if split not in spec["qrels"]:
         raise SystemExit(f"ERROR: split '{split}' not available for '{dataset}' (have: {list(spec['qrels'])})")
     base = os.path.join(dataset_dir, dataset)
@@ -161,10 +226,39 @@ def load_jsonl(path):
     return rows
 
 
+def longmemeval_docs(path, chunk_chars):
+    """Extra corpus docs from the committed LongMemEval subset (FIND-679).
+
+    Each message content is split into fixed-size chunks (deterministic, no
+    overlap) so the composite corpus crosses 10K docs; ids are stable
+    (`lme-<entry>-<session>-<message>-<chunk>`) and carry no qrels.
+    """
+    with open(path, encoding="utf-8") as fh:
+        entries = json.load(fh)
+    docs = []
+    for e_i, entry in enumerate(entries):
+        for s_i, session in enumerate(entry.get("haystack_sessions") or []):
+            for m_i, msg in enumerate(session):
+                text = (msg.get("content") or "").strip()
+                for c_i, start in enumerate(range(0, len(text), chunk_chars)):
+                    chunk = text[start : start + chunk_chars].strip()
+                    if chunk:
+                        docs.append({
+                            "_id": f"lme-{e_i}-{s_i}-{m_i}-{c_i}",
+                            "title": "",
+                            "text": chunk,
+                        })
+    return docs
+
+
 def load_beir(dataset, split, dataset_dir):
     """Returns corpus (list of dicts), queries (list), qrels {qid: set(cids)}, sha256 per file."""
     paths = ensure_dataset(dataset, split, dataset_dir)
     corpus = load_jsonl(paths["corpus"])
+    if "extra_corpus" in paths:
+        extra = longmemeval_docs(paths["extra_corpus"], DATASETS[dataset]["chunk_chars"])
+        corpus = corpus + extra
+        print(f"Local composite corpus: {len(corpus) - len(extra)} base + {len(extra)} local docs")
     queries = load_jsonl(paths["queries"])
     qrels_rows = load_jsonl(paths["qrels"])
     qrels = {}
@@ -194,6 +288,73 @@ def sample_queries(queries, limit, seed):
     rng = random.Random(seed)
     idx = sorted(rng.sample(range(len(queries)), limit))
     return [queries[i] for i in idx], limit
+
+
+# ---------------------------------------------------------------------------
+# 2b. Filtered-search profile (FIND-679) — pure helpers, self-tested offline
+# ---------------------------------------------------------------------------
+
+def bucket_metadata(i):
+    """Per-doc metadata carrying every selectivity bucket (nested by modulus)."""
+    meta = {"idx": i}
+    for _, field, modulus in BUCKET_LEVELS:
+        meta[field] = f"b{i % modulus}"
+    return meta
+
+
+def filter_spec(level):
+    """Equality filter for a level name (`100pct` -> None = no filter)."""
+    for name, field, _ in BUCKET_LEVELS:
+        if name == level:
+            return {field: "b0"}
+    return None
+
+
+def matched_indices(level, n):
+    """Corpus indices passing the level's equality filter (the filter's truth)."""
+    spec = filter_spec(level)
+    if spec is None:
+        return list(range(n))
+    modulus = next(m for name, _, m in BUCKET_LEVELS if name == level)
+    ((field, value),) = spec.items()
+    return [i for i in range(n) if f"b{i % modulus}" == value]
+
+
+def qps_from_ms(latencies_ms):
+    """Serial queries per second from a latency sample (1 / mean latency)."""
+    return 1000.0 / statistics.mean(latencies_ms) if latencies_ms else 0.0
+
+
+def summary_bench_id(dataset):
+    """Stable id of a dataset's cells in the versioned summary artifact."""
+    return f"beir_{dataset}"
+
+
+
+def latency_cells(latencies_ms):
+    """The latency block shared by the filtered and streaming profiles."""
+    return {
+        "query_n": len(latencies_ms),
+        "query_mean_ms": round(statistics.mean(latencies_ms), 3),
+        "query_p50_ms": round(statistics.median(latencies_ms), 3),
+        "query_p99_ms": round(float(np.percentile(latencies_ms, 99)), 3),
+        "qps": round(qps_from_ms(latencies_ms), 1),
+    }
+
+
+def exact_filtered_knn(corpus_vecs, query_vecs, allowed_idx, top_k):
+    """Exact cosine kNN restricted to `allowed_idx` (the filtered ceiling)."""
+    if not allowed_idx:
+        return [[] for _ in query_vecs]
+    sub = corpus_vecs[allowed_idx]
+    k_eff = min(top_k, len(sub))
+    preds = []
+    for q in query_vecs:
+        sims = sub @ q
+        idx = np.argpartition(-sims, k_eff - 1)[:k_eff]
+        preds.append([allowed_idx[j] for j in idx[np.argsort(-sims[idx])].tolist()])
+    return preds
+
 
 
 # ---------------------------------------------------------------------------
@@ -269,8 +430,68 @@ def exact_knn(corpus_vecs, query_vecs, top_k):
     return preds, query_ms, 0.0
 
 
-def bench_vanta(corpus_vecs, query_vecs, top_k, workdir, batch_size=999):
-    """VantaDB via Python SDK. Keys are doc-<corpus_index>."""
+def _hit_indices(hits):
+    """Corpus indices from SearchHits whose keys are `doc-<index>`."""
+    row = []
+    for hit in hits:
+        try:
+            key = hit.key if hasattr(hit, "key") else hit.get("key", "")
+            row.append(int(str(key).split("-")[1]))
+        except (ValueError, IndexError, AttributeError):
+            continue
+    return row
+
+
+def filtered_profile(db, namespace, corpus_vecs, query_vecs, relevant_idx, top_k, k=10):
+    """QPS + recall under metadata-equality filters at 1/5/10/50/100 % (FIND-679).
+
+    Per level:
+      - `matched_docs` from the bucket scheme itself (the filter's truth);
+      - serial query latency block (mean/p50/p99 + QPS);
+      - recall@k vs qrels RESTRICTED to relevant docs passing the filter
+        (queries left with no judged doc are skipped and counted);
+      - index-recall@k vs exact filtered kNN (the filter's own ceiling).
+    """
+    out = {}
+    k = min(k, top_k)
+    for level in FILTER_LEVELS:
+        allowed = matched_indices(level, len(corpus_vecs))
+        flt = filter_spec(level)
+        latencies, preds = [], []
+        for q in query_vecs:
+            t1 = time.perf_counter()
+            hits = db.search(
+                namespace=namespace,
+                query_vector=q.tolist(),
+                top_k=top_k,
+                distance_metric="cosine",
+                filters=flt,
+            )
+            latencies.append((time.perf_counter() - t1) * 1000.0)
+            preds.append(_hit_indices(hits))
+        exact = exact_filtered_knn(corpus_vecs, query_vecs, allowed, top_k)
+        relevant = [rel & set(allowed) for rel in relevant_idx]
+        out[level] = {
+            "filter": flt or {},
+            "matched_docs": len(allowed),
+            "matched_pct": round(100.0 * len(allowed) / len(corpus_vecs), 2),
+            **latency_cells(latencies),
+            "recall_at_k_qrels": round(recall_at_k(preds, relevant, k), 4),
+            "judged_queries": sum(1 for rel in relevant if rel),
+            "index_recall_at_k": round(index_recall_at_k(preds, exact, k), 4),
+            "retrieved_per_query": round(float(np.mean([len(p) for p in preds])), 1),
+        }
+    return out
+
+
+def bench_vanta(corpus_vecs, query_vecs, top_k, workdir, relevant_idx, filter_levels=True,
+                streaming=False, batch_size=999):
+    """VantaDB via Python SDK. Keys are doc-<corpus_index>.
+
+    Returns (predictions, query_ms, ingest_s, filtered, stream). `filtered` is
+    the metadata-filter profile (FIND-679) and `stream` the ingest/query
+    interleave profile (None unless streaming).
+    """
     import vantadb
 
     db_path = os.path.join(workdir, "vanta_db")
@@ -279,39 +500,63 @@ def bench_vanta(corpus_vecs, query_vecs, top_k, workdir, batch_size=999):
     namespace = "beir-bench"
     keys = [f"doc-{i}" for i in range(len(corpus_vecs))]
     payloads = [""] * len(corpus_vecs)
-    metadatas = [{"idx": i} for i in range(len(corpus_vecs))]
+    metadatas = [bucket_metadata(i) for i in range(len(corpus_vecs))]
 
     t0 = time.perf_counter()
     db = vantadb.Client(db_path)
     chunk = max(1, min(batch_size, 999))  # < 1000: InsertMode::Auto incremental threshold
-    for i in range(0, len(corpus_vecs), chunk):
+    # Streaming: smaller insert chunks so enough queries interleave with ingest.
+    step = max(1, min(chunk, 256)) if streaming else chunk
+    stream_ms = []
+    for i in range(0, len(corpus_vecs), step):
         db.put_batch_raw(
-            vectors=corpus_vecs[i : i + chunk],
-            keys=keys[i : i + chunk],
-            payloads=payloads[i : i + chunk],
-            metadatas=metadatas[i : i + chunk],
-            namespaces=[namespace] * len(keys[i : i + chunk]),
+            vectors=corpus_vecs[i : i + step],
+            keys=keys[i : i + step],
+            payloads=payloads[i : i + step],
+            metadatas=metadatas[i : i + step],
+            namespaces=[namespace] * len(keys[i : i + step]),
         )
+        if streaming:
+            q = query_vecs[(i // step) % len(query_vecs)]
+            t1 = time.perf_counter()
+            db.search(
+                namespace=namespace,
+                query_vector=q.tolist(),
+                top_k=top_k,
+                distance_metric="cosine",
+                filters=STREAM_FILTER,
+            )
+            stream_ms.append((time.perf_counter() - t1) * 1000.0)
+    ingest_s = time.perf_counter() - t0
     db.flush()
     db.rebuild_index()
-    ingest_s = time.perf_counter() - t0
 
     query_ms, preds = [], []
     for q in query_vecs:
         t1 = time.perf_counter()
         hits = db.search(namespace=namespace, query_vector=q.tolist(), top_k=top_k, distance_metric="cosine")
         query_ms.append((time.perf_counter() - t1) * 1000.0)
-        row = []
-        for hit in hits:
-            try:
-                key = hit.key if hasattr(hit, "key") else hit.get("key", "")
-                row.append(int(str(key).split("-")[1]))
-            except (ValueError, IndexError, AttributeError):
-                continue
-        preds.append(row)
+        preds.append(_hit_indices(hits))
+
+    filtered = (
+        filtered_profile(db, namespace, corpus_vecs, query_vecs, relevant_idx, top_k)
+        if filter_levels
+        else None
+    )
+    stream = None
+    if streaming:
+        stream = {
+            "filter": STREAM_FILTER,
+            "insert_chunk": step,
+            "wall_ingest_s": round(ingest_s, 3),
+            "note": "queries interleaved with put_batch_raw on a growing index; "
+                    "wall_ingest_s includes the query time; recall is not computed (partial corpus)",
+            **latency_cells(stream_ms),
+        }
     db.close()
     shutil.rmtree(db_path, ignore_errors=True)
-    return preds, query_ms, ingest_s
+    return preds, query_ms, ingest_s, filtered, stream
+
 
 
 def bench_sqlite_vec(corpus_vecs, query_vecs, top_k, workdir):
@@ -346,6 +591,166 @@ def bench_sqlite_vec(corpus_vecs, query_vecs, top_k, workdir):
     db.close()
     os.remove(db_path)
     return preds, query_ms, ingest_s
+
+
+_PGVECTOR_TABLE_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def _pgvector_sql(dim, table_name="beir_pgvector_items"):
+    """Build validated cosine-similarity SQL statements for pgvector (FIND-314)."""
+    if not isinstance(dim, int) or dim <= 0:
+        raise ValueError(f"pgvector dim must be a positive int, got {dim!r}")
+    if not _PGVECTOR_TABLE_RE.match(table_name):
+        raise ValueError(f"Invalid pgvector table name: {table_name!r}")
+    index_name = f"{table_name}_hnsw_idx"
+    return {
+        "table": table_name,
+        "index": index_name,
+        "extension": "CREATE EXTENSION IF NOT EXISTS vector",
+        "drop": f"DROP TABLE IF EXISTS {table_name}",
+        "create": f"CREATE TABLE {table_name} (id BIGINT PRIMARY KEY, embedding vector({dim}))",
+        "insert": f"INSERT INTO {table_name} (id, embedding) VALUES (%s, %s)",
+        "create_index": (
+            f"CREATE INDEX {index_name} ON {table_name} "
+            f"USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 100)"
+        ),
+        "query": f"SELECT id FROM {table_name} ORDER BY embedding <=> %s LIMIT %s",
+    }
+
+
+def _format_pgvector_literal(vec):
+    """Format a 1D finite float vector as a PostgreSQL pgvector text literal."""
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        raise ValueError("pgvector vector must be non-empty")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("pgvector vector contains NaN or Inf")
+    return "[" + ",".join(f"{float(x):.8g}" for x in arr) + "]"
+
+
+def _pkg_version(name):
+    """Installed distribution version, or 'not-installed'."""
+    import importlib.metadata as md
+    try:
+        return md.version(name)
+    except md.PackageNotFoundError:
+        return "not-installed"
+
+
+def bench_pgvector(corpus_vecs, query_vecs, top_k, workdir, dsn=None, table_name=None):
+    """PostgreSQL + pgvector via psycopg v3 (optional external server, FIND-314).
+
+    Follows FIND-253 timer separation: setup (connect + extension + table +
+    payload prep), ingest (executemany + commit), and index (HNSW build) are
+    timed separately. Returns `(preds, query_ms, ingest_s, extra)` or `None`
+    when skipped cleanly (missing client library or `PGVECTOR_DSN`).
+    """
+    if not HAS_PGVECTOR:
+        print('[SKIP] pgvector not measured: install `pip install "psycopg[binary]" pgvector`.')
+        return None
+    resolved_dsn = (dsn if dsn is not None else os.environ.get("PGVECTOR_DSN", "")).strip()
+    if not resolved_dsn:
+        print("[SKIP] pgvector not measured: PGVECTOR_DSN environment variable not set.")
+        return None
+
+    dim = int(corpus_vecs.shape[1])
+    tbl = table_name or f"beir_pgvec_{os.getpid()}_{time.time_ns() % 1_000_000_000}"
+    sql = _pgvector_sql(dim, tbl)
+    conn = None
+    try:
+        # 0. Setup (FIND-253): connect + extension + adapter + table + payload prep.
+        setup_t0 = time.perf_counter()
+        conn = psycopg.connect(resolved_dsn)
+        with conn.cursor() as cur:
+            cur.execute(sql["extension"])
+            register_vector(conn)
+            cur.execute(sql["drop"])
+            cur.execute(sql["create"])
+        conn.commit()
+        rows = [
+            (int(i), np.asarray(corpus_vecs[i], dtype=np.float32))
+            for i in range(len(corpus_vecs))
+        ]
+        setup_s = time.perf_counter() - setup_t0
+
+        # 1. Ingest: insert calls + commit only.
+        t0 = time.perf_counter()
+        with conn.cursor() as cur:
+            cur.executemany(sql["insert"], rows)
+        conn.commit()
+        ingest_s = time.perf_counter() - t0
+
+        # 2. Index creation (HNSW, M=16, efConstruction=100).
+        idx_t0 = time.perf_counter()
+        with conn.cursor() as cur:
+            cur.execute(sql["create_index"])
+        conn.commit()
+        index_s = time.perf_counter() - idx_t0
+
+        # 3. Warm-up (not measured).
+        with conn.cursor() as cur:
+            for q in query_vecs[: min(10, len(query_vecs))]:
+                cur.execute(sql["query"], (np.asarray(q, dtype=np.float32), top_k))
+                cur.fetchall()
+
+        # 4. Queries.
+        query_ms, preds = [], []
+        with conn.cursor() as cur:
+            for q in query_vecs:
+                q_arr = np.asarray(q, dtype=np.float32)
+                t1 = time.perf_counter()
+                cur.execute(sql["query"], (q_arr, top_k))
+                fetched = cur.fetchall()
+                query_ms.append((time.perf_counter() - t1) * 1000.0)
+                preds.append([int(r[0]) for r in fetched])
+    finally:
+        if conn is not None:
+            for step in ("rollback", "drop", "close"):
+                try:
+                    if step == "rollback":
+                        conn.rollback()
+                    elif step == "drop":
+                        with conn.cursor() as cur:
+                            cur.execute(sql["drop"])
+                        conn.commit()
+                    else:
+                        conn.close()
+                except Exception as exc:  # noqa: BLE001 — teardown must not mask run errors
+                    print(f"[WARN] pgvector teardown ({step}): {exc}")
+    extra = {
+        "setup_time_ms": round(setup_s * 1000.0, 3),
+        "index_time_ms": round(index_s * 1000.0, 3),
+    }
+    return preds, query_ms, ingest_s, extra
+
+
+ENGINE_REGISTRY = {
+    "vanta": bench_vanta,
+    "sqlite-vec": bench_sqlite_vec,
+    "pgvector": bench_pgvector,
+}
+
+
+def resolve_engines(requested, pgvector_dsn=None):
+    """Filter requested CLI engine names against ENGINE_REGISTRY and optional deps."""
+    dsn = (pgvector_dsn if pgvector_dsn is not None else os.environ.get("PGVECTOR_DSN", "")).strip()
+    engines = []
+    for name in requested:
+        if name not in ENGINE_REGISTRY:
+            print(f"[WARN] unknown engine '{name}' — skipping")
+            continue
+        if name == "sqlite-vec" and not HAS_SQLITE_VEC:
+            print("[SKIP] sqlite-vec not installed (pip install sqlite-vec)")
+            continue
+        if name == "pgvector":
+            if not HAS_PGVECTOR:
+                print('[SKIP] pgvector not installed (pip install "psycopg[binary]" pgvector)')
+                continue
+            if not dsn:
+                print("[SKIP] pgvector not measured: PGVECTOR_DSN not set")
+                continue
+        engines.append(name)
+    return engines
 
 
 # ---------------------------------------------------------------------------
@@ -392,8 +797,8 @@ def ndcg_at_k(preds, relevant_per_query, k):
     return float(np.mean(vals)) if vals else 0.0
 
 
-def summarize(name, preds, query_ms, ingest_s, relevant, exact_preds, k_values, top_k):
-    return {
+def summarize(name, preds, query_ms, ingest_s, relevant, exact_preds, k_values, top_k, extra=None):
+    row = {
         "engine": name,
         "ingest_s": round(ingest_s, 3),
         "query_p50_ms": round(statistics.median(query_ms), 3),
@@ -403,6 +808,10 @@ def summarize(name, preds, query_ms, ingest_s, relevant, exact_preds, k_values, 
         "index_recall_at_k": {str(k): round(index_recall_at_k(preds, exact_preds, k), 4) for k in k_values if k <= top_k},
         "retrieved_per_query": round(float(np.mean([len(p) for p in preds])), 1),
     }
+    if extra:
+        row.update({key: value for key, value in extra.items() if value is not None})
+    return row
+
 
 
 # ---------------------------------------------------------------------------
@@ -478,30 +887,353 @@ def run_self_test():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # 5. summary artifact: deterministic cells only (no latencies / ingest), mergeable
+    fake_report = {
+        "dataset": {"name": "mteb/scifact", "split": "test", "corpus_size": 3,
+                    "eval_queries": 2, "files_sha256": {"corpus": "abc"}},
+        "model": {"id": "all-MiniLM-L6-v2", "rev": "1110a24", "dim": 384},
+        "protocol": {"seed": 42, "top_k": 100, "k_values": [1, 10]},
+        "engine_config": {"vanta_search_mode_at_corpus_size": "hnsw",
+                          "vanta_flat_threshold_source": "bench-default:FIND-315"},
+        "environment": {"os": "TestOS", "cpu": "TestCPU", "ram_gb": 1.0, "python": "3.x",
+                        "vantadb_py": "0.0", "sqlite_vec": "0.0"},
+        "results": [{"engine": "e1", "ingest_s": 1.0, "query_p50_ms": 2.0, "query_p99_ms": 3.0,
+                     "recall_at_k": {"1": 0.5}, "ndcg_at_10": 0.4,
+                     "index_recall_at_k": {"1": 0.5}, "retrieved_per_query": 1.0}],
+    }
+    cells = summary_cells(fake_report)
+    check("summary keeps recall/nDCG", cells["engines"]["e1"]["recall"]["1"] == 0.5
+          and cells["engines"]["e1"]["ndcg@10"] == 0.4)
+    blob = json.dumps(cells)
+    check("summary drops latencies/ingest", not any(k in blob for k in ("ingest", "p50", "p99")))
+    fake_report["results"][0]["filtered"] = {
+        "10pct": {"filter": {"bucket10": "b0"}, "matched_pct": 10.0,
+                  "recall_at_k_qrels": 0.25, "index_recall_at_k": 0.5, "qps": 999.0},
+    }
+    cells_filtered = summary_cells(fake_report)
+    check("summary keeps filtered recall", cells_filtered["filtered"]["e1"]["10pct"]["recall"] == 0.25)
+    check("summary drops filtered qps", "qps" not in json.dumps(cells_filtered["filtered"]))
+    tmp_summary = tempfile.mkdtemp(prefix="beir_summary_")
+    try:
+        sp = os.path.join(tmp_summary, "summary.json")
+        write_summary(sp, "test_bench", "python x.py", {"os": "TestOS"}, cells)
+        write_summary(sp, "other_bench", "python y.py", {"os": "TestOS"}, {"x": 1})
+        with open(sp, encoding="utf-8") as fh:
+            merged = json.load(fh)
+        check("summary merges benches", set(merged["celdas"]) == {"test_bench", "other_bench"}
+              and merged["commit"] != "unknown")
+    finally:
+        shutil.rmtree(tmp_summary, ignore_errors=True)
+    abs_out = os.path.abspath(os.path.join("nested", "out.json"))
+    old_argv = sys.argv
+    sys.argv = ["benchmarks/x.py", "--json-output", abs_out, "--seed", "42"]
+    try:
+        cmd = _command_line()
+    finally:
+        sys.argv = old_argv
+    check("command line redacts absolute paths", abs_out not in cmd and "out.json" in cmd)
+
+    # 6. LongMemEval chunking (FIND-679): deterministic, stable ids, text kept
+    lme = [
+        {"haystack_sessions": [[{"role": "user", "content": "a" * 45}],
+                               [{"role": "assistant", "content": "short"}]]},
+        {"haystack_sessions": [[]]},
+    ]
+    tmp_lme = tempfile.mkdtemp(prefix="beir_lme_")
+    try:
+        lme_p = os.path.join(tmp_lme, "lme.json")
+        with open(lme_p, "w", encoding="utf-8") as fh:
+            json.dump(lme, fh)
+        docs = longmemeval_docs(lme_p, chunk_chars=20)
+        check("lme chunking: deterministic", docs == longmemeval_docs(lme_p, chunk_chars=20))
+        check("lme chunking: ids unique", len({d["_id"] for d in docs}) == len(docs))
+        check("lme chunking: stable ids", [d["_id"] for d in docs] ==
+              ["lme-0-0-0-0", "lme-0-0-0-1", "lme-0-0-0-2", "lme-0-1-0-0"])
+        check("lme chunking: text covered", "".join(d["text"] for d in docs) == "a" * 45 + "short")
+        check("lme chunking: chunk size respected", all(len(d["text"]) <= 20 for d in docs))
+    finally:
+        shutil.rmtree(tmp_lme, ignore_errors=True)
+
+    # 7. bucket metadata: exact selectivity per declared level
+    n_docs = 1000
+    meta = [bucket_metadata(i) for i in range(n_docs)]
+    for level, field, modulus in BUCKET_LEVELS:
+        got = sum(1 for m in meta if m[field] == "b0")
+        check(f"bucket {level}: {got} docs == {n_docs // modulus}", got == n_docs // modulus)
+    check("filter 1pct matches 1%", len(matched_indices("1pct", n_docs)) == 10)
+    check("filter 50pct matches 50%", len(matched_indices("50pct", n_docs)) == 500)
+    check("filter 100pct matches all", len(matched_indices("100pct", n_docs)) == n_docs)
+    check("filter 100pct has no spec", filter_spec("100pct") is None)
+
+    # 8. exact filtered kNN respects the filter (the level's ceiling)
+    rng = np.random.default_rng(7)
+    cvecs = rng.normal(size=(50, 8)).astype(np.float32)
+    cvecs /= np.linalg.norm(cvecs, axis=1, keepdims=True)
+    qvecs = rng.normal(size=(3, 8)).astype(np.float32)
+    qvecs /= np.linalg.norm(qvecs, axis=1, keepdims=True)
+    allowed = [i for i in range(50) if i % 4 == 0]
+    filtered_preds = exact_filtered_knn(cvecs, qvecs, allowed, 5)
+    check("filtered exact kNN respects the filter",
+          all(set(p) <= set(allowed) for p in filtered_preds))
+    check("filtered exact kNN returns k", all(len(p) == 5 for p in filtered_preds))
+    check("filtered exact kNN empty allowed",
+          exact_filtered_knn(cvecs, qvecs, [], 5) == [[] for _ in qvecs])
+
+    # 9. filtered qrels: excluded judged docs leave the denominator
+    restricted = [r & {1, 2} for r in [{1, 2, 3}, {7}]]
+    check("filtered relevant: fully-excluded query skipped",
+          abs(recall_at_k([[1, 2], [7]], restricted, 2) - 1.0) < 1e-9)
+
+    # 10. latency block: QPS from the mean, percentiles present
+    latency = latency_cells([1.0, 2.0, 3.0, 4.0])
+    check("qps = 1000/mean", abs(latency["qps"] - 400.0) < 1e-9)
+    check("latency p50/p99", latency["query_p50_ms"] == 2.5 and latency["query_p99_ms"] > 3.9)
+    check("qps empty sample", qps_from_ms([]) == 0.0)
+    check("summary bench id per dataset",
+          summary_bench_id("scifact") == "beir_scifact"
+          and summary_bench_id("local-mixed") == "beir_local-mixed")
+
+    # 11. optional pgvector engine: registry, skip guards, SQL builder, FIND-253 timers (FIND-314)
+    global HAS_PGVECTOR, psycopg, register_vector
+    orig_pg = (HAS_PGVECTOR, psycopg, register_vector)
+    try:
+        check("pgvector registered in BEIR registry", "pgvector" in ENGINE_REGISTRY)
+        HAS_PGVECTOR = False
+        check("resolve_engines skips pgvector without client libs",
+              resolve_engines(["vanta", "pgvector"], pgvector_dsn="postgresql://u:p@localhost/db") == ["vanta"])
+        check("bench_pgvector returns None without psycopg/pgvector",
+              bench_pgvector(cvecs, qvecs, 5, ".", dsn="postgresql://u:p@localhost/db") is None)
+
+        HAS_PGVECTOR = True
+        check("resolve_engines skips pgvector without PGVECTOR_DSN",
+              resolve_engines(["vanta", "pgvector"], pgvector_dsn="") == ["vanta"])
+        check("bench_pgvector returns None without PGVECTOR_DSN",
+              bench_pgvector(cvecs, qvecs, 5, ".", dsn="") is None)
+        check("resolve_engines enables pgvector when installed and PGVECTOR_DSN set",
+              resolve_engines(["vanta", "pgvector"], pgvector_dsn="postgresql://u:p@localhost/db") == ["vanta", "pgvector"])
+
+        sql_pg = _pgvector_sql(384, "beir_stub_tbl")
+        check("beir pgvector SQL uses cosine <=> and vector_cosine_ops",
+              "<=>" in sql_pg["query"] and "vector_cosine_ops" in sql_pg["create_index"])
+        bad_raised = 0
+        for bad_call in (
+            lambda: _pgvector_sql(0),
+            lambda: _pgvector_sql(8, "bad; DROP TABLE y"),
+            lambda: _format_pgvector_literal([]),
+            lambda: _format_pgvector_literal([0.1, float("inf")]),
+        ):
+            try:
+                bad_call()
+            except ValueError:
+                bad_raised += 1
+        check("beir pgvector SQL/literal rejects invalid inputs", bad_raised == 4, f"raised={bad_raised}")
+        check("beir pgvector literal format", _format_pgvector_literal([0.5, -1.0]) == "[0.5,-1]")
+
+        pg_events = {"drops": 0, "closed": False, "registered": False, "index_sql": ""}
+
+        class _StubCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, stmt, params=None):
+                if stmt.startswith("DROP TABLE"):
+                    pg_events["drops"] += 1
+                elif stmt.startswith("CREATE INDEX"):
+                    pg_events["index_sql"] = stmt
+                    time.sleep(0.05)
+
+            def executemany(self, stmt, seq):
+                time.sleep(0.005)
+
+            def fetchall(self):
+                return [(0,), (1,), (2,)]
+
+        class _StubConn:
+            def cursor(self):
+                return _StubCursor()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pg_events["closed"] = True
+
+        class _StubPsycopg:
+            @staticmethod
+            def connect(dsn):
+                time.sleep(0.20)
+                return _StubConn()
+
+        def _stub_register_vector(_conn):
+            pg_events["registered"] = True
+
+        psycopg = _StubPsycopg
+        register_vector = _stub_register_vector
+        pg_out = bench_pgvector(cvecs, qvecs, 3, ".", dsn="postgresql://u:p@localhost/db", table_name="beir_stub_tbl")
+        check("beir pgvector stub separates setup/ingest/index (FIND-253)",
+              pg_out is not None
+              and pg_out[3]["setup_time_ms"] >= 180.0
+              and pg_out[2] < 0.10
+              and pg_out[3]["index_time_ms"] >= 40.0
+              and "hnsw" in pg_events["index_sql"])
+        check("beir pgvector stub registers vector and tears down cleanly",
+              pg_events["registered"] and pg_events["drops"] >= 2 and pg_events["closed"])
+    finally:
+        HAS_PGVECTOR, psycopg, register_vector = orig_pg
+
     print(f"\nSelf-test: {total - len(failures)}/{total} PASS")
     return 0 if not failures else 1
 
 
 # ---------------------------------------------------------------------------
-# 7. Main
+# 7. Versioned summary artifact (deterministic cells only)
+# ---------------------------------------------------------------------------
+
+def summary_cells(report):
+    """Deterministic cells of a BEIR report: recall/nDCG/index-recall + dataset digests.
+
+    Latencies, ingest time, QPS and the streaming profile are run-dependent
+    (single machine, machine load) and stay in the full report under
+    metricas/ (gitignored).
+    """
+    cells = {
+        "dataset": {
+            "name": report["dataset"]["name"],
+            "split": report["dataset"]["split"],
+            "corpus_size": report["dataset"]["corpus_size"],
+            "eval_queries": report["dataset"]["eval_queries"],
+            "files_sha256": report["dataset"]["files_sha256"],
+        },
+        "model": {
+            "id": report["model"]["id"],
+            "rev": report["model"]["rev"],
+            "dim": report["model"]["dim"],
+        },
+        "protocol": report["protocol"],
+        "config": {
+            "vanta_search_mode_at_corpus_size": report["engine_config"]["vanta_search_mode_at_corpus_size"],
+            "vanta_flat_threshold_source": report["engine_config"]["vanta_flat_threshold_source"],
+        },
+        "engines": {
+            r["engine"]: {
+                "recall": r["recall_at_k"],
+                "ndcg@10": r["ndcg_at_10"],
+                "index_recall": r["index_recall_at_k"],
+            }
+            for r in report["results"]
+        },
+    }
+    # Filtered recall is deterministic; its QPS/latency are not and are dropped.
+    filtered = {
+        r["engine"]: {
+            level: {
+                "matched_pct": v["matched_pct"],
+                "recall": v["recall_at_k_qrels"],
+                "index_recall": v["index_recall_at_k"],
+            }
+            for level, v in r["filtered"].items()
+        }
+        for r in report["results"]
+        if r.get("filtered")
+    }
+    if filtered:
+        cells["filtered"] = filtered
+    return cells
+
+
+
+def _command_line():
+    """The exact invocation, with every absolute path redacted to its basename.
+
+    The artifact must never carry host paths (invariant #3): the script path and
+    any absolute argument (e.g. --json-output) are reduced. Dataset identity is
+    covered by the sha256 cells, not by a path.
+    """
+    script = sys.argv[0].replace(os.sep, "/")
+    if os.path.isabs(script):
+        try:
+            script = os.path.relpath(script).replace(os.sep, "/")
+        except ValueError:  # different drive on Windows
+            script = os.path.basename(script)
+    args = [os.path.basename(a) if os.path.isabs(a) else a for a in sys.argv[1:]]
+    return " ".join(["python", script, *args])
+
+
+def _git_commit():
+    import subprocess
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def write_summary(path, bench_id, command, machine, cells):
+    """Merge this bench's deterministic cells into the versioned summary artifact.
+
+    One file carries several benches: the entry for `bench_id` is replaced and
+    the other entries are preserved (beir and longmemeval write the same JSON).
+    `machine` fields are unioned across runs of the same host.
+    """
+    data = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    data["schema"] = 1
+    data["fecha"] = time.strftime("%Y-%m-%d")
+    data.setdefault("maquina", {}).update(machine)
+    data["commit"] = _git_commit()
+    data.setdefault("comandos", {})[bench_id] = command
+    data.setdefault("celdas", {})[bench_id] = cells
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    print(f"Summary written to {path}")
+
+
+# ---------------------------------------------------------------------------
+# 8. Main
 # ---------------------------------------------------------------------------
 
 def main():
     parser = argparse.ArgumentParser(description="BEIR/MTEB recall@k vs sqlite-vec (BENCH-02)")
-    parser.add_argument("--dataset", type=str, default="scifact", help="BEIR dataset (available: scifact)")
+    parser.add_argument("--dataset", type=str, default="scifact",
+                        help=f"Dataset (available: {', '.join(DATASETS)})")
     parser.add_argument("--split", type=str, default="test", help="Dataset split (scifact: test)")
     parser.add_argument("--model", type=str, default="all-MiniLM-L6-v2", help="Embedding model (local ONNX)")
     parser.add_argument("--k", type=int, default=10, help="Headline k for the summary table (recall@k always reports 1/10/100)")
     parser.add_argument("--top-k", type=int, default=100, help="Retrieval depth per query")
-    parser.add_argument("--engines", type=str, default="vanta,sqlite-vec", help="Comma-separated: vanta,sqlite-vec")
+    parser.add_argument("--engines", type=str, default="vanta,sqlite-vec",
+                        help="Comma-separated: vanta,sqlite-vec,pgvector (pgvector requires psycopg, pgvector and PGVECTOR_DSN)")
     parser.add_argument("--limit-queries", type=int, default=0, help="Subsample N queries (0 = all; sampled with --seed)")
     parser.add_argument("--seed", type=int, default=42, help="Sampling seed (declared in the reproducible command)")
     parser.add_argument("--dataset-dir", type=str, default=os.path.join("benchmarks", "datasets"), help="Dataset cache dir")
     parser.add_argument("--json-output", type=str,
 default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help="JSON report path (metricas/ landing zone)")
+    parser.add_argument("--summary-out", type=str, default=None,
+                        help="Versioned summary artifact (deterministic cells only; merged into an existing JSON)")
     parser.add_argument("--batch-size", type=int, default=64, help="Embedding batch size")
+    parser.add_argument("--streaming", action="store_true",
+                        help="Interleave put_batch_raw with filtered queries (QPS under a growing index)")
+    parser.add_argument("--no-filter-profile", action="store_true",
+                        help="Skip the 1/5/10/50/100%% metadata-filter profile (VantaDB)")
     parser.add_argument("--self-test", action="store_true", help="Offline self-test (recall math + parser + sampler) and exit")
     args = parser.parse_args()
+
+    # FIND-315: force the HNSW path for VantaDB searches in this bench. The
+    # default flat_threshold (10,000) routes Scifact's 5,183-node corpus to
+    # the exact flat scan, so the published recall measured brute force, not
+    # the graph. 0 disables the flat path (src/config.rs); an explicit
+    # operator-provided value is respected (setdefault), and the JSON report
+    # below declares threshold + mode from this same env var.
+    bench_forced_flat_threshold = "VANTADB_FLAT_THRESHOLD" not in os.environ
+    os.environ.setdefault("VANTADB_FLAT_THRESHOLD", "0")
 
     if args.self_test:
         sys.exit(run_self_test())
@@ -512,15 +1244,7 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         raise SystemExit(f"ERROR: unknown model '{args.model}' (available: {list(MODELS)})")
 
     requested = [e.strip().lower() for e in args.engines.split(",") if e.strip()]
-    engines = []
-    for name in requested:
-        if name in ("vanta", "sqlite-vec"):
-            if name == "sqlite-vec" and not HAS_SQLITE_VEC:
-                print("[SKIP] sqlite-vec not installed (pip install sqlite-vec)")
-                continue
-            engines.append(name)
-        else:
-            print(f"[WARN] unknown engine '{name}' — skipping")
+    engines = resolve_engines(requested)
 
     print("=" * 60)
     print("   BEIR/MTEB recall@k benchmark (BENCH-02)                 ")
@@ -560,11 +1284,22 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         for name in engines:
             if name == "vanta":
                 print("\nVantaDB...")
-                preds, qms, ing = bench_vanta(corpus_vecs, query_vecs, args.top_k, workdir)
+                preds, qms, ing, filtered, stream = bench_vanta(
+                    corpus_vecs, query_vecs, args.top_k, workdir, relevant_idx,
+                    filter_levels=not args.no_filter_profile, streaming=args.streaming,
+                )
+                extra = {"filtered": filtered, "streaming": stream}
+            elif name == "pgvector":
+                print("\npgvector...")
+                pg_out = bench_pgvector(corpus_vecs, query_vecs, args.top_k, workdir)
+                if pg_out is None:
+                    continue
+                preds, qms, ing, extra = pg_out
             else:
                 print("\nsqlite-vec...")
                 preds, qms, ing = bench_sqlite_vec(corpus_vecs, query_vecs, args.top_k, workdir)
-            results.append(summarize(name, preds, qms, ing, relevant_idx, exact_preds, k_values, args.top_k))
+                extra = None
+            results.append(summarize(name, preds, qms, ing, relevant_idx, exact_preds, k_values, args.top_k, extra))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
         gc.collect()
@@ -583,20 +1318,46 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         print(f"| {r['engine']} | {rec} | {r['ndcg_at_10']:.4f} | {idx} | "
               f"{r['ingest_s']:.2f} | {r['query_p50_ms']:.3f} | {r['query_p99_ms']:.3f} |")
 
+    # --- filtered/streaming profile table (FIND-679) ---
+    for r in results:
+        if r.get("filtered"):
+            print(f"\n| {r['engine']} filter | matched | QPS | p50 (ms) | p99 (ms) | recall@10 (qrels) | index-recall@10 |")
+            print("|---|---|---|---|---|---|---|")
+            for level, v in r["filtered"].items():
+                print(f"| {level} {v['filter'] or '(none)'} | {v['matched_docs']} ({v['matched_pct']}%) | "
+                      f"{v['qps']:.1f} | {v['query_p50_ms']:.3f} | {v['query_p99_ms']:.3f} | "
+                      f"{v['recall_at_k_qrels']:.4f} ({v['judged_queries']} q) | {v['index_recall_at_k']:.4f} |")
+        if r.get("streaming"):
+            s = r["streaming"]
+            print(f"\n[{r['engine']}] streaming {s['filter']}: {s['query_n']} queries interleaved "
+                  f"(chunk {s['insert_chunk']}) -> QPS {s['qps']:.1f} | p50 {s['query_p50_ms']:.3f} ms | "
+                  f"p99 {s['query_p99_ms']:.3f} ms | wall ingest {s['wall_ingest_s']:.2f} s")
+
     # --- JSON report ---
     try:
         import importlib.metadata as md
         import vantadb
         vantadb_version = getattr(vantadb, "__version__", None) or md.version("vantadb-py")
+    except Exception:
+        vantadb_version = "unknown"
+    try:
+        import importlib.metadata as md
         sqlite_vec_version = md.version("sqlite-vec")
     except Exception:
-        vantadb_version = sqlite_vec_version = "unknown"
+        sqlite_vec_version = "not-installed"
     flat_env = os.environ.get("VANTADB_FLAT_THRESHOLD")
     if flat_env is None:
         flat_threshold, flat_env_source = 10000, "default(src/config.rs:347)"
     else:
         try:
-            flat_threshold, flat_env_source = int(flat_env), "env:VANTADB_FLAT_THRESHOLD"
+            flat_threshold = int(flat_env)
+            # FIND-315 round 1: provenance must not credit the operator with
+            # the value this harness forced when the env was unset.
+            flat_env_source = (
+                "bench-default:FIND-315"
+                if bench_forced_flat_threshold
+                else "env:VANTADB_FLAT_THRESHOLD"
+            )
         except ValueError:
             flat_threshold, flat_env_source = 10000, "default(invalid env ignored)"
     search_mode = "flat-exact" if len(corpus) <= flat_threshold else "hnsw"
@@ -605,10 +1366,12 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
         "task": "BENCH-02",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "dataset": {
-            "name": f"mteb/{args.dataset}",
+            "name": (f"mteb/{args.dataset}" if "base" not in DATASETS[args.dataset] else args.dataset),
+            "kind": ("beir" if "base" not in DATASETS[args.dataset] else "local-composite"),
             "split": args.split,
             "reference": DATASETS[args.dataset]["reference"],
             "license": DATASETS[args.dataset]["license"],
+            "qrels_source": DATASETS[args.dataset].get("qrels_source", f"{args.dataset}/{args.split}"),
             "corpus_size": len(corpus),
             "eval_queries": len(queries),
             "files_sha256": digests,
@@ -622,7 +1385,9 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
             "normalized": True,
         },
         "protocol": {"seed": args.seed, "top_k": args.top_k, "k_values": kcols,
-                     "metric": "recall@k vs qrels (MTEB/TREC: |top-k ∩ relevant| / |relevant|)"},
+                     "metric": "recall@k vs qrels (MTEB/TREC: |top-k ∩ relevant| / |relevant|)",
+                     "filtered_levels": [] if args.no_filter_profile else list(FILTER_LEVELS),
+                     "streaming": bool(args.streaming)},
         "environment": {
             "os": platform.platform(),
             "cpu": platform.processor(),
@@ -630,6 +1395,8 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
             "python": platform.python_version(),
             "vantadb_py": vantadb_version,
             "sqlite_vec": sqlite_vec_version,
+            "psycopg": _pkg_version("psycopg"),
+            "pgvector": _pkg_version("pgvector"),
         },
         "engine_config": {
             # VantaDB routes to the flat exact scan when nodes <= flat_threshold
@@ -646,6 +1413,15 @@ default=os.path.join("metricas", "benchmarks", "beir_recall_report.json"), help=
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
     print(f"\nJSON report written to {out_path}")
+
+    if args.summary_out:
+        write_summary(
+            args.summary_out,
+            summary_bench_id(args.dataset),
+            _command_line(),
+            report["environment"],
+            summary_cells(report),
+        )
     return 0
 
 

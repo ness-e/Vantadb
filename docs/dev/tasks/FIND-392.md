@@ -1,6 +1,7 @@
 ---
 title: "Imponer -p <crate> y --locked en los 5 pasos Cargo sin candado de ci-rust.yml"
 kind: task
+status: active
 description: Cinco invocaciones cargo check / cargo nextest run en .github/workflows/ci-rust.yml
 id: FIND-392
 type: fix
@@ -11,6 +12,8 @@ precede_a: FIND-455
 ---
 
 # FIND-392 — `-p` + `--locked` en los steps Cargo de test/test-windows/test-macos
+
+- **Estado:** ✅ COMPLETED
 
 ## Objetivo
 

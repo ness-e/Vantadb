@@ -5,6 +5,8 @@ status: proposed
 description: "Evaluación estática de Anything-LLM (plataforma RAG/agentes) a profundidad ampliada: memoria, workspaces, vectores y UI"
 tags: [research, memory, anything-llm]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\anything-llm` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `Mintplex-Labs/anything-llm` en esa ruta (rama `master`, SHA `308b27662b2f6fd4947791d61c797945c609fcbc`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Informe estático — Mintplex-Labs/anything-llm
 

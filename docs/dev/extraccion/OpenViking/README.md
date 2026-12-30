@@ -5,6 +5,8 @@ status: active
 description: "Candidatas F1–F10 del informe de extracción OpenViking más las unidades de escritorio separables derivadas del eje 10, con trazabilidad a la evidencia del clone b8e8895"
 tags: [extraccion, openviking, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\Open Vikings\OpenViking` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `volcengine/OpenViking` en esa ruta (rama `main`, SHA `b8e88959f3ab437b4d08514eceaa7221cca470dc`; ver la sección «Repositorio validado» de `README.md`; se clonó antes de la campaña y no tiene manifiesto de clones).
+
 
 # OpenViking — dossier de extracción
 

@@ -523,3 +523,233 @@ fn all_new_v2_fields_survive_wire_roundtrip() {
         derived
     );
 }
+
+#[test]
+fn property_sources_persist_export_import_and_backward_compat() {
+    use std::collections::BTreeMap;
+    use vantadb::node::FieldValue;
+    use vantadb::sdk::{
+        memory_node_id, memory_record_to_node_owned, record_from_export_line, record_from_node,
+        MemoryExportLine, MemoryRecord,
+    };
+    const FIELD_PROPERTY_SOURCES: &str = "__vanta_property_sources";
+
+    let source_dir = tempdir().expect("source");
+    let target_dir = tempdir().expect("target");
+    let source = Embedded::open(source_dir.path()).expect("open source");
+
+    // Record with field-level provenance via builder + mutator helpers.
+    let mut tracked = MemoryRecord {
+        namespace: "prov".into(),
+        key: "tracked".into(),
+        payload: "fact from two sources".into(),
+        created_at_ms: 1000,
+        updated_at_ms: 2000,
+        valid_at_ms: 1000,
+        version: 1,
+        node_id: memory_node_id("prov", "tracked"),
+        ..Default::default()
+    }
+    .with_property_source("payload", "doc:alpha");
+    tracked.track_property_source("topic", "agent:beta");
+    assert_eq!(tracked.property_source("payload"), Some("doc:alpha"));
+    assert_eq!(tracked.property_source("topic"), Some("agent:beta"));
+    assert_eq!(tracked.property_source("missing"), None);
+
+    // Empty property_sources record must omit the key on JSONL export.
+    let plain = MemoryRecord {
+        namespace: "prov".into(),
+        key: "plain".into(),
+        payload: "no provenance".into(),
+        created_at_ms: 1000,
+        updated_at_ms: 1000,
+        valid_at_ms: 1000,
+        version: 1,
+        node_id: memory_node_id("prov", "plain"),
+        ..Default::default()
+    };
+
+    let seed_import = source
+        .import_records(vec![tracked.clone(), plain.clone()], false)
+        .expect("import tracked + plain");
+    assert_eq!(seed_import.inserted, 2);
+    assert_eq!(seed_import.errors, 0);
+
+    // Persist/get round-trip and reserved-field isolation.
+    let fetched = source
+        .get("prov", "tracked")
+        .expect("get tracked")
+        .expect("present");
+    assert_eq!(fetched.property_sources, tracked.property_sources);
+    assert!(!fetched.metadata.contains_key(FIELD_PROPERTY_SOURCES));
+
+    // UnifiedNode projection carries reserved JSON field only when non-empty.
+    let (mut tracked_node, _) = memory_record_to_node_owned(tracked.clone());
+    assert!(matches!(
+        tracked_node.get_field(FIELD_PROPERTY_SOURCES),
+        Some(FieldValue::String(_))
+    ));
+    let (plain_node, _) = memory_record_to_node_owned(plain.clone());
+    assert!(plain_node.get_field(FIELD_PROPERTY_SOURCES).is_none());
+
+    // Export v2 JSONL: tracked includes property_sources; plain omits it.
+    let export_path = source_dir.path().join("prov.jsonl");
+    let report = source
+        .export_namespace(&export_path, "prov", None)
+        .expect("export");
+    assert_eq!(report.records_exported, 2);
+    let content = fs::read_to_string(&export_path).expect("read jsonl");
+    let tracked_line = content
+        .lines()
+        .find(|l| l.contains(r#""key":"tracked""#))
+        .expect("tracked line");
+    let plain_line = content
+        .lines()
+        .find(|l| l.contains(r#""key":"plain""#))
+        .expect("plain line");
+    assert!(
+        tracked_line.contains(r#""property_sources":{"payload":"doc:alpha","topic":"agent:beta"}"#),
+        "tracked line must carry property_sources: {tracked_line}"
+    );
+    assert!(
+        !plain_line.contains("property_sources"),
+        "plain line must omit empty property_sources: {plain_line}"
+    );
+
+    // Import into a second store and assert full round-trip equality.
+    let target = Embedded::open(target_dir.path()).expect("open target");
+    let import = target.import_file(&export_path, false).expect("import");
+    assert_eq!(import.inserted, 2);
+    assert_eq!(import.errors, 0);
+    assert_eq!(
+        target
+            .get("prov", "tracked")
+            .expect("get")
+            .expect("present"),
+        fetched
+    );
+    assert_eq!(
+        target.get("prov", "plain").expect("get").expect("present"),
+        plain
+    );
+
+    // Hand-written v2 JSONL line without property_sources imports cleanly.
+    let legacy_v2 = r#"{"schema_version":2,"namespace":"prov","key":"no-ps","payload":"legacy v2","metadata":{},"vector":null,"created_at_ms":1000,"updated_at_ms":1000,"version":1,"expires_at_ms":null}"#;
+    let legacy_path = target_dir.path().join("legacy-v2.jsonl");
+    fs::write(&legacy_path, format!("{legacy_v2}\n")).expect("write legacy v2");
+    let legacy_import = target
+        .import_file(&legacy_path, false)
+        .expect("import legacy v2");
+    assert_eq!(legacy_import.inserted, 1);
+    assert_eq!(legacy_import.errors, 0);
+    assert!(target
+        .get("prov", "no-ps")
+        .expect("get legacy")
+        .expect("present")
+        .property_sources
+        .is_empty());
+
+    // Corrupt stored __vanta_property_sources (invalid JSON) degrades safely.
+    tracked_node.set_field(
+        FIELD_PROPERTY_SOURCES,
+        FieldValue::String("{not-valid-json".into()),
+    );
+    let recovered = record_from_node(&tracked_node).expect("read must not fail on corrupt json");
+    assert!(recovered.property_sources.is_empty());
+
+    // Corrupt non-string __vanta_property_sources (e.g. Int) degrades safely.
+    tracked_node.set_field(FIELD_PROPERTY_SOURCES, FieldValue::Int(42));
+    let recovered_int =
+        record_from_node(&tracked_node).expect("read must not fail on non-string field");
+    assert!(recovered_int.property_sources.is_empty());
+
+    // Reserved metadata key rejection on put.
+    let mut bad_input = MemoryInput::new("prov", "reserved-meta", "payload");
+    bad_input.metadata.insert(
+        FIELD_PROPERTY_SOURCES.to_string(),
+        Value::String("{}".into()),
+    );
+    let err = source
+        .put(bad_input)
+        .expect_err("reserved __vanta_property_sources in metadata must fail");
+    assert!(
+        err.to_string().contains(FIELD_PROPERTY_SOURCES),
+        "unexpected error: {err}"
+    );
+
+    // Bounds validation on v2 export import boundary.
+    let make_v2 = |ps: BTreeMap<String, String>| MemoryExportLine {
+        schema_version: 2,
+        namespace: "prov".into(),
+        key: "bounds".into(),
+        payload: "payload".into(),
+        created_at_ms: 1000,
+        updated_at_ms: 1000,
+        property_sources: ps,
+        ..Default::default()
+    };
+    let too_many: BTreeMap<String, String> = (0..257)
+        .map(|i| (format!("k{i}"), "src".to_string()))
+        .collect();
+    assert!(record_from_export_line(make_v2(too_many)).is_err());
+    assert!(record_from_export_line(make_v2(BTreeMap::from([(
+        "".to_string(),
+        "src".to_string()
+    )])))
+    .is_err());
+    assert!(record_from_export_line(make_v2(BTreeMap::from([(
+        "k\0bad".to_string(),
+        "src".to_string()
+    )])))
+    .is_err());
+    assert!(record_from_export_line(make_v2(BTreeMap::from([(
+        "k".to_string(),
+        "v\0bad".to_string()
+    )])))
+    .is_err());
+    assert!(record_from_export_line(make_v2(BTreeMap::from([(
+        "k".repeat(257),
+        "src".to_string()
+    )])))
+    .is_err());
+    assert!(record_from_export_line(make_v2(BTreeMap::from([(
+        "k".to_string(),
+        "v".repeat(1025)
+    )])))
+    .is_err());
+
+    // v1 normalization drops property_sources.
+    let v1_line = MemoryExportLine {
+        schema_version: 1,
+        namespace: "prov".into(),
+        key: "v1".into(),
+        payload: "legacy".into(),
+        created_at_ms: 1000,
+        updated_at_ms: 1000,
+        property_sources: BTreeMap::from([("payload".to_string(), "src:v1".to_string())]),
+        ..Default::default()
+    };
+    let v1_rec = record_from_export_line(v1_line).expect("v1 normalize");
+    assert!(v1_rec.property_sources.is_empty());
+
+    // `import_records` counts per-record validation failures in `errors` and
+    // does not persist oversized property_sources.
+    let oversized_rec = MemoryRecord {
+        namespace: "prov".into(),
+        key: "oversized".into(),
+        payload: "payload".into(),
+        created_at_ms: 1000,
+        updated_at_ms: 1000,
+        valid_at_ms: 1000,
+        version: 1,
+        node_id: memory_node_id("prov", "oversized"),
+        property_sources: BTreeMap::from([("k".to_string(), "v".repeat(1025))]),
+        ..Default::default()
+    };
+    let oversized_report = target
+        .import_records(vec![oversized_rec], false)
+        .expect("import_records returns ImportReport with per-record error count");
+    assert_eq!(oversized_report.errors, 1);
+    assert_eq!(oversized_report.inserted, 0);
+    assert!(target.get("prov", "oversized").expect("get").is_none());
+}

@@ -26,6 +26,165 @@ impl core::marker::Unpin for vantadb::accumulator::GraphAccumulator
 impl core::marker::UnsafeUnpin for vantadb::accumulator::GraphAccumulator
 impl !core::panic::unwind_safe::RefUnwindSafe for vantadb::accumulator::GraphAccumulator
 impl core::panic::unwind_safe::UnwindSafe for vantadb::accumulator::GraphAccumulator
+pub mod vantadb::admission
+pub enum vantadb::admission::Admission
+pub vantadb::admission::Admission::Admit
+pub vantadb::admission::Admission::Quarantine
+pub vantadb::admission::Admission::Quarantine::by: &'static str
+pub vantadb::admission::Admission::Quarantine::reason: &'static str
+pub vantadb::admission::Admission::Reject(vantadb::admission::AdmissionRejection)
+impl core::clone::Clone for vantadb::admission::Admission
+pub fn vantadb::admission::Admission::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::admission::Admission
+impl core::cmp::PartialEq for vantadb::admission::Admission
+pub fn vantadb::admission::Admission::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::admission::Admission
+pub fn vantadb::admission::Admission::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::admission::Admission
+impl core::marker::Freeze for vantadb::admission::Admission
+impl core::marker::Send for vantadb::admission::Admission
+impl core::marker::Sync for vantadb::admission::Admission
+impl core::marker::Unpin for vantadb::admission::Admission
+impl core::marker::UnsafeUnpin for vantadb::admission::Admission
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::Admission
+impl core::panic::unwind_safe::UnwindSafe for vantadb::admission::Admission
+pub enum vantadb::admission::Provenance<'a>
+pub vantadb::admission::Provenance::Content
+pub vantadb::admission::Provenance::Instruction
+pub vantadb::admission::Provenance::Instruction::origin: core::option::Option<&'a str>
+pub vantadb::admission::Provenance::Unclassified
+impl<'a> core::clone::Clone for vantadb::admission::Provenance<'a>
+pub fn vantadb::admission::Provenance<'a>::clone(&self) -> Self
+impl<'a> core::cmp::Eq for vantadb::admission::Provenance<'a>
+impl<'a> core::cmp::PartialEq for vantadb::admission::Provenance<'a>
+pub fn vantadb::admission::Provenance<'a>::eq(&self, &Self) -> bool
+impl<'a> core::fmt::Debug for vantadb::admission::Provenance<'a>
+pub fn vantadb::admission::Provenance<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for vantadb::admission::Provenance<'a>
+impl<'a> core::marker::StructuralPartialEq for vantadb::admission::Provenance<'a>
+impl<'a> core::marker::Freeze for vantadb::admission::Provenance<'a>
+impl<'a> core::marker::Send for vantadb::admission::Provenance<'a>
+impl<'a> core::marker::Sync for vantadb::admission::Provenance<'a>
+impl<'a> core::marker::Unpin for vantadb::admission::Provenance<'a>
+impl<'a> core::marker::UnsafeUnpin for vantadb::admission::Provenance<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::Provenance<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for vantadb::admission::Provenance<'a>
+pub enum vantadb::admission::RejectionCode
+pub vantadb::admission::RejectionCode::GovernanceUnavailable
+pub vantadb::admission::RejectionCode::NamespaceDenied
+pub vantadb::admission::RejectionCode::PayloadTooLarge
+impl vantadb::admission::RejectionCode
+pub fn vantadb::admission::RejectionCode::as_str(self) -> &'static str
+impl core::clone::Clone for vantadb::admission::RejectionCode
+pub fn vantadb::admission::RejectionCode::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::admission::RejectionCode
+impl core::cmp::PartialEq for vantadb::admission::RejectionCode
+pub fn vantadb::admission::RejectionCode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::admission::RejectionCode
+pub fn vantadb::admission::RejectionCode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for vantadb::admission::RejectionCode
+pub fn vantadb::admission::RejectionCode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::admission::RejectionCode
+impl core::marker::StructuralPartialEq for vantadb::admission::RejectionCode
+impl serde_core::ser::Serialize for vantadb::admission::RejectionCode
+pub fn vantadb::admission::RejectionCode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::admission::RejectionCode
+impl core::marker::Send for vantadb::admission::RejectionCode
+impl core::marker::Sync for vantadb::admission::RejectionCode
+impl core::marker::Unpin for vantadb::admission::RejectionCode
+impl core::marker::UnsafeUnpin for vantadb::admission::RejectionCode
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::RejectionCode
+impl core::panic::unwind_safe::UnwindSafe for vantadb::admission::RejectionCode
+pub enum vantadb::admission::WriteOp
+pub vantadb::admission::WriteOp::Import
+pub vantadb::admission::WriteOp::Merge
+pub vantadb::admission::WriteOp::Put
+pub vantadb::admission::WriteOp::PutBatch
+pub vantadb::admission::WriteOp::PutCertified
+pub vantadb::admission::WriteOp::Supersede
+impl core::clone::Clone for vantadb::admission::WriteOp
+pub fn vantadb::admission::WriteOp::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::admission::WriteOp
+impl core::cmp::PartialEq for vantadb::admission::WriteOp
+pub fn vantadb::admission::WriteOp::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::admission::WriteOp
+pub fn vantadb::admission::WriteOp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::admission::WriteOp
+impl core::marker::StructuralPartialEq for vantadb::admission::WriteOp
+impl core::marker::Freeze for vantadb::admission::WriteOp
+impl core::marker::Send for vantadb::admission::WriteOp
+impl core::marker::Sync for vantadb::admission::WriteOp
+impl core::marker::Unpin for vantadb::admission::WriteOp
+impl core::marker::UnsafeUnpin for vantadb::admission::WriteOp
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::WriteOp
+impl core::panic::unwind_safe::UnwindSafe for vantadb::admission::WriteOp
+pub struct vantadb::admission::AdmissionPolicy
+pub vantadb::admission::AdmissionPolicy::audit_available: bool
+pub vantadb::admission::AdmissionPolicy::audit_required: bool
+pub vantadb::admission::AdmissionPolicy::denied_namespaces: alloc::vec::Vec<alloc::string::String>
+pub vantadb::admission::AdmissionPolicy::instruction_origins: alloc::vec::Vec<alloc::string::String>
+pub vantadb::admission::AdmissionPolicy::max_payload_bytes: core::option::Option<usize>
+impl core::clone::Clone for vantadb::admission::AdmissionPolicy
+pub fn vantadb::admission::AdmissionPolicy::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::admission::AdmissionPolicy
+impl core::cmp::PartialEq for vantadb::admission::AdmissionPolicy
+pub fn vantadb::admission::AdmissionPolicy::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::admission::AdmissionPolicy
+pub fn vantadb::admission::AdmissionPolicy::default() -> Self
+impl core::fmt::Debug for vantadb::admission::AdmissionPolicy
+pub fn vantadb::admission::AdmissionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::admission::AdmissionPolicy
+impl core::marker::Freeze for vantadb::admission::AdmissionPolicy
+impl core::marker::Send for vantadb::admission::AdmissionPolicy
+impl core::marker::Sync for vantadb::admission::AdmissionPolicy
+impl core::marker::Unpin for vantadb::admission::AdmissionPolicy
+impl core::marker::UnsafeUnpin for vantadb::admission::AdmissionPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::AdmissionPolicy
+impl core::panic::unwind_safe::UnwindSafe for vantadb::admission::AdmissionPolicy
+pub struct vantadb::admission::AdmissionRejection
+pub vantadb::admission::AdmissionRejection::code: vantadb::admission::RejectionCode
+pub vantadb::admission::AdmissionRejection::detail: alloc::string::String
+pub vantadb::admission::AdmissionRejection::field: core::option::Option<&'static str>
+impl core::clone::Clone for vantadb::admission::AdmissionRejection
+pub fn vantadb::admission::AdmissionRejection::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::admission::AdmissionRejection
+impl core::cmp::PartialEq for vantadb::admission::AdmissionRejection
+pub fn vantadb::admission::AdmissionRejection::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::admission::AdmissionRejection
+pub fn vantadb::admission::AdmissionRejection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::admission::AdmissionRejection
+impl core::marker::Freeze for vantadb::admission::AdmissionRejection
+impl core::marker::Send for vantadb::admission::AdmissionRejection
+impl core::marker::Sync for vantadb::admission::AdmissionRejection
+impl core::marker::Unpin for vantadb::admission::AdmissionRejection
+impl core::marker::UnsafeUnpin for vantadb::admission::AdmissionRejection
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::AdmissionRejection
+impl core::panic::unwind_safe::UnwindSafe for vantadb::admission::AdmissionRejection
+pub struct vantadb::admission::WriteIntent<'a>
+pub vantadb::admission::WriteIntent::key: &'a str
+pub vantadb::admission::WriteIntent::namespace: &'a str
+pub vantadb::admission::WriteIntent::op: vantadb::admission::WriteOp
+pub vantadb::admission::WriteIntent::payload_len: usize
+pub vantadb::admission::WriteIntent::provenance: vantadb::admission::Provenance<'a>
+impl<'a> core::clone::Clone for vantadb::admission::WriteIntent<'a>
+pub fn vantadb::admission::WriteIntent<'a>::clone(&self) -> Self
+impl<'a> core::fmt::Debug for vantadb::admission::WriteIntent<'a>
+pub fn vantadb::admission::WriteIntent<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for vantadb::admission::WriteIntent<'a>
+impl<'a> core::marker::Freeze for vantadb::admission::WriteIntent<'a>
+impl<'a> core::marker::Send for vantadb::admission::WriteIntent<'a>
+impl<'a> core::marker::Sync for vantadb::admission::WriteIntent<'a>
+impl<'a> core::marker::Unpin for vantadb::admission::WriteIntent<'a>
+impl<'a> core::marker::UnsafeUnpin for vantadb::admission::WriteIntent<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for vantadb::admission::WriteIntent<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for vantadb::admission::WriteIntent<'a>
+pub const vantadb::admission::BUILTIN_INSTRUCTION_ORIGINS: [&str; 5]
+pub const vantadb::admission::CONTENT_KIND_KEY: &str
+pub const vantadb::admission::ORIGIN_KEY: &str
+pub const vantadb::admission::QUARANTINE_ACTOR_ADMISSION: &str
+pub const vantadb::admission::QUARANTINE_REASON_POLICY_MATCH: &str
+pub fn vantadb::admission::evaluate(&vantadb::admission::WriteIntent<'_>, &vantadb::admission::AdmissionPolicy) -> vantadb::admission::Admission
+pub fn vantadb::admission::origin_is_authorized(&str, &[alloc::string::String]) -> bool
 pub mod vantadb::agentic
 pub mod vantadb::agentic::thread
 pub struct vantadb::agentic::thread::CreateThread<'a>
@@ -723,9 +882,11 @@ pub vantadb::cli::Commands::McpCall::tool: alloc::string::String
 pub vantadb::cli::Commands::Migrate(vantadb::cli::MigrateCommand)
 pub vantadb::cli::Commands::Namespace(vantadb::cli::NamespaceCommand)
 pub vantadb::cli::Commands::Put
+pub vantadb::cli::Commands::Put::attest: bool
 pub vantadb::cli::Commands::Put::key: alloc::string::String
 pub vantadb::cli::Commands::Put::metadata: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Put::namespace: alloc::string::String
+pub vantadb::cli::Commands::Put::out: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Put::payload: alloc::string::String
 pub vantadb::cli::Commands::Put::vector: core::option::Option<alloc::string::String>
 pub vantadb::cli::Commands::Query
@@ -881,6 +1042,13 @@ pub vantadb::cli::McpCommand::Init::client: alloc::string::String
 pub vantadb::cli::McpCommand::Init::config_path: core::option::Option<std::path::PathBuf>
 pub vantadb::cli::McpCommand::Init::dry_run: bool
 pub vantadb::cli::McpCommand::Init::profile: alloc::string::String
+pub vantadb::cli::McpCommand::List
+pub vantadb::cli::McpCommand::List::client: core::option::Option<alloc::string::String>
+pub vantadb::cli::McpCommand::List::config_path: core::option::Option<std::path::PathBuf>
+pub vantadb::cli::McpCommand::Remove
+pub vantadb::cli::McpCommand::Remove::client: core::option::Option<alloc::string::String>
+pub vantadb::cli::McpCommand::Remove::config_path: core::option::Option<std::path::PathBuf>
+pub vantadb::cli::McpCommand::Remove::dry_run: bool
 impl clap_builder::derive::FromArgMatches for vantadb::cli::McpCommand
 pub fn vantadb::cli::McpCommand::from_arg_matches(&clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
 pub fn vantadb::cli::McpCommand::from_arg_matches_mut(&mut clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
@@ -1189,6 +1357,7 @@ pub fn vantadb::cli_handlers::crud::cmd_delete_certified(&str, &str, &str, core:
 pub fn vantadb::cli_handlers::crud::cmd_get(&str, &str, &str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::crud::cmd_list(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::crud::cmd_put(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::crud::cmd_put_certified(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
 pub mod vantadb::cli_handlers::data
 pub fn vantadb::cli_handlers::data::cmd_export(&str, core::option::Option<&str>, &str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::data::cmd_import(&str, &str, bool, bool) -> vantadb::error::Result<()>
@@ -1318,6 +1487,8 @@ pub fn vantadb::cli_handlers::mcp_call::resolve_args_template(&str, core::option
 pub mod vantadb::cli_handlers::mcp_init
 pub const vantadb::cli_handlers::mcp_init::SUPPORTED_CLIENTS: &[&str]
 pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_init(&str, &str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_list(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::mcp_init::cmd_mcp_remove(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::mcp_init::inject_mcp_config(&str, &str, &std::path::Path, core::option::Option<&str>) -> vantadb::error::Result<serde_json::value::Value>
 pub fn vantadb::cli_handlers::mcp_init::resolve_default_config_path(&str) -> vantadb::error::Result<std::path::PathBuf>
 pub mod vantadb::cli_handlers::migrate
@@ -1582,12 +1753,15 @@ pub fn vantadb::cli_handlers::cmd_inspect(&str, &str, &str, bool, bool) -> vanta
 pub fn vantadb::cli_handlers::cmd_list(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_mcp_call(&str, &str, &str, u64) -> vantadb::error::Result<i32>
 pub fn vantadb::cli_handlers::cmd_mcp_init(&str, &str, &str, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_mcp_list(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_mcp_remove(core::option::Option<&str>, core::option::Option<&std::path::Path>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate(&str, &str, bool, bool, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate_check(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_migrate_plan(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_namespace_info(&str, &str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_namespace_list(&str, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_put(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
+pub fn vantadb::cli_handlers::cmd_put_certified(&str, &str, &str, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<&str>, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_query(&str, &str, usize, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_rebuild_index(&str, bool, bool) -> vantadb::error::Result<()>
 pub fn vantadb::cli_handlers::cmd_repair_text_index(&str, bool) -> vantadb::error::Result<()>
@@ -1651,6 +1825,53 @@ impl core::marker::Unpin for vantadb::config::LogFormat
 impl core::marker::UnsafeUnpin for vantadb::config::LogFormat
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::LogFormat
 impl core::panic::unwind_safe::UnwindSafe for vantadb::config::LogFormat
+pub enum vantadb::config::MemoryGovernanceAudit
+pub vantadb::config::MemoryGovernanceAudit::BestEffort
+pub vantadb::config::MemoryGovernanceAudit::Required
+impl vantadb::config::MemoryGovernanceAudit
+pub fn vantadb::config::MemoryGovernanceAudit::from_env_value(&str) -> Self
+impl core::clone::Clone for vantadb::config::MemoryGovernanceAudit
+pub fn vantadb::config::MemoryGovernanceAudit::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::config::MemoryGovernanceAudit
+impl core::cmp::PartialEq for vantadb::config::MemoryGovernanceAudit
+pub fn vantadb::config::MemoryGovernanceAudit::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::config::MemoryGovernanceAudit
+pub fn vantadb::config::MemoryGovernanceAudit::default() -> Self
+impl core::fmt::Debug for vantadb::config::MemoryGovernanceAudit
+pub fn vantadb::config::MemoryGovernanceAudit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::config::MemoryGovernanceAudit
+impl core::marker::StructuralPartialEq for vantadb::config::MemoryGovernanceAudit
+impl core::marker::Freeze for vantadb::config::MemoryGovernanceAudit
+impl core::marker::Send for vantadb::config::MemoryGovernanceAudit
+impl core::marker::Sync for vantadb::config::MemoryGovernanceAudit
+impl core::marker::Unpin for vantadb::config::MemoryGovernanceAudit
+impl core::marker::UnsafeUnpin for vantadb::config::MemoryGovernanceAudit
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::MemoryGovernanceAudit
+impl core::panic::unwind_safe::UnwindSafe for vantadb::config::MemoryGovernanceAudit
+pub enum vantadb::config::ModelLocation
+pub vantadb::config::ModelLocation::ConfiguredMissing
+pub vantadb::config::ModelLocation::ConfiguredMissing::configured: std::path::PathBuf
+pub vantadb::config::ModelLocation::ConfiguredMissing::discovered: core::option::Option<std::path::PathBuf>
+pub vantadb::config::ModelLocation::Resolved(std::path::PathBuf)
+pub vantadb::config::ModelLocation::Unset
+impl vantadb::config::ModelLocation
+pub fn vantadb::config::ModelLocation::diagnostic(&self) -> alloc::string::String
+pub fn vantadb::config::ModelLocation::model_dir(&self) -> &std::path::Path
+impl core::clone::Clone for vantadb::config::ModelLocation
+pub fn vantadb::config::ModelLocation::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::config::ModelLocation
+impl core::cmp::PartialEq for vantadb::config::ModelLocation
+pub fn vantadb::config::ModelLocation::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::config::ModelLocation
+pub fn vantadb::config::ModelLocation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::config::ModelLocation
+impl core::marker::Freeze for vantadb::config::ModelLocation
+impl core::marker::Send for vantadb::config::ModelLocation
+impl core::marker::Sync for vantadb::config::ModelLocation
+impl core::marker::Unpin for vantadb::config::ModelLocation
+impl core::marker::UnsafeUnpin for vantadb::config::ModelLocation
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::ModelLocation
+impl core::panic::unwind_safe::UnwindSafe for vantadb::config::ModelLocation
 pub enum vantadb::config::PrefetchMode
 pub vantadb::config::PrefetchMode::Auto
 pub vantadb::config::PrefetchMode::Disabled
@@ -1745,8 +1966,10 @@ pub vantadb::config::Config::max_blocking_threads: usize
 pub vantadb::config::Config::max_connections: usize
 pub vantadb::config::Config::max_namespace_bytes: core::option::Option<u64>
 pub vantadb::config::Config::max_namespace_records: core::option::Option<usize>
+pub vantadb::config::Config::max_quarantined_records: core::option::Option<usize>
 pub vantadb::config::Config::max_records_per_namespace: core::option::Option<u64>
 pub vantadb::config::Config::memory_default_ttl_ms: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
+pub vantadb::config::Config::memory_governance: vantadb::config::MemoryGovernanceCfg
 pub vantadb::config::Config::memory_limit: core::option::Option<u64>
 pub vantadb::config::Config::mmap_hnsw: bool
 pub vantadb::config::Config::openai_api_key: core::option::Option<alloc::string::String>
@@ -1776,6 +1999,7 @@ pub vantadb::config::Config::wal_shards: usize
 impl vantadb::config::Config
 pub fn vantadb::config::Config::eviction_cfg(&self) -> vantadb::config::EvictionCfg
 pub fn vantadb::config::Config::llm_cfg(&self) -> vantadb::config::LlmCfg
+pub fn vantadb::config::Config::memory_governance_cfg(&self) -> vantadb::config::MemoryGovernanceCfg
 pub fn vantadb::config::Config::pool_cfg(&self) -> vantadb::config::PoolCfg
 pub fn vantadb::config::Config::rbac_cfg(&self) -> vantadb::config::RbacCfg
 pub fn vantadb::config::Config::server_cfg(&self) -> vantadb::config::ServerCfg
@@ -1832,6 +2056,8 @@ impl core::convert::From<&vantadb::config::Config> for vantadb::config::Eviction
 pub fn vantadb::config::EvictionCfg::from(&vantadb::config::Config) -> Self
 impl core::convert::From<&vantadb::config::Config> for vantadb::config::LlmCfg
 pub fn vantadb::config::LlmCfg::from(&vantadb::config::Config) -> Self
+impl core::convert::From<&vantadb::config::Config> for vantadb::config::MemoryGovernanceCfg
+pub fn vantadb::config::MemoryGovernanceCfg::from(&vantadb::config::Config) -> Self
 impl core::convert::From<&vantadb::config::Config> for vantadb::config::PoolCfg
 pub fn vantadb::config::PoolCfg::from(&vantadb::config::Config) -> Self
 impl core::convert::From<&vantadb::config::Config> for vantadb::config::RbacCfg
@@ -1951,6 +2177,27 @@ impl core::marker::Unpin for vantadb::config::LlmCfg
 impl core::marker::UnsafeUnpin for vantadb::config::LlmCfg
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::LlmCfg
 impl core::panic::unwind_safe::UnwindSafe for vantadb::config::LlmCfg
+pub struct vantadb::config::MemoryGovernanceCfg
+pub vantadb::config::MemoryGovernanceCfg::audit: vantadb::config::MemoryGovernanceAudit
+pub vantadb::config::MemoryGovernanceCfg::denied_namespaces: alloc::vec::Vec<alloc::string::String>
+pub vantadb::config::MemoryGovernanceCfg::instruction_origins: alloc::vec::Vec<alloc::string::String>
+pub vantadb::config::MemoryGovernanceCfg::max_payload_bytes: core::option::Option<usize>
+pub vantadb::config::MemoryGovernanceCfg::strict: bool
+impl core::clone::Clone for vantadb::config::MemoryGovernanceCfg
+pub fn vantadb::config::MemoryGovernanceCfg::clone(&self) -> Self
+impl core::convert::From<&vantadb::config::Config> for vantadb::config::MemoryGovernanceCfg
+pub fn vantadb::config::MemoryGovernanceCfg::from(&vantadb::config::Config) -> Self
+impl core::default::Default for vantadb::config::MemoryGovernanceCfg
+pub fn vantadb::config::MemoryGovernanceCfg::default() -> Self
+impl core::fmt::Debug for vantadb::config::MemoryGovernanceCfg
+pub fn vantadb::config::MemoryGovernanceCfg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for vantadb::config::MemoryGovernanceCfg
+impl core::marker::Send for vantadb::config::MemoryGovernanceCfg
+impl core::marker::Sync for vantadb::config::MemoryGovernanceCfg
+impl core::marker::Unpin for vantadb::config::MemoryGovernanceCfg
+impl core::marker::UnsafeUnpin for vantadb::config::MemoryGovernanceCfg
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::MemoryGovernanceCfg
+impl core::panic::unwind_safe::UnwindSafe for vantadb::config::MemoryGovernanceCfg
 pub struct vantadb::config::PoolCfg
 pub vantadb::config::PoolCfg::batch_size: core::option::Option<usize>
 pub vantadb::config::PoolCfg::circuit_breaker_failure_threshold: u32
@@ -1994,6 +2241,7 @@ impl core::marker::UnsafeUnpin for vantadb::config::RbacCfg
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::RbacCfg
 impl core::panic::unwind_safe::UnwindSafe for vantadb::config::RbacCfg
 pub struct vantadb::config::RbacRoleCfg
+pub vantadb::config::RbacRoleCfg::namespace_delete: alloc::vec::Vec<alloc::string::String>
 pub vantadb::config::RbacRoleCfg::namespace_read: alloc::vec::Vec<alloc::string::String>
 pub vantadb::config::RbacRoleCfg::namespace_write: alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for vantadb::config::RbacRoleCfg
@@ -2083,8 +2331,12 @@ pub const vantadb::config::MAX_BATCH_SIZE: usize
 pub const vantadb::config::MAX_F32_VEC_LEN: usize
 pub const vantadb::config::MAX_K: usize
 pub const vantadb::config::MAX_VEC_DIM: usize
+pub fn vantadb::config::embeddings_asset_candidates(&str) -> alloc::vec::Vec<std::path::PathBuf>
+pub fn vantadb::config::model_files_present(&str) -> bool
 pub fn vantadb::config::parse_memory_limit(&str) -> core::result::Result<u64, alloc::string::String>
+pub fn vantadb::config::resolve_embeddings_asset(&str) -> core::option::Option<std::path::PathBuf>
 pub fn vantadb::config::resolve_local_model_path(&str) -> std::path::PathBuf
+pub fn vantadb::config::resolve_model_location(&str) -> vantadb::config::ModelLocation
 pub type vantadb::config::GroupCommitConfig = vantadb::config::InsertBatchConfig
 pub type vantadb::config::RbacConfig = vantadb::config::RbacCfg
 pub type vantadb::config::StorageConfig = vantadb::config::StorageCfg
@@ -2215,6 +2467,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::entity::checker::Visibili
 pub struct vantadb::entity::checker::PermDecision
 pub vantadb::entity::checker::PermDecision::allowed: bool
 pub vantadb::entity::checker::PermDecision::reason: alloc::string::String
+impl vantadb::entity::checker::PermDecision
+pub fn vantadb::entity::checker::PermDecision::permits_bulk_read(&self) -> bool
 impl core::clone::Clone for vantadb::entity::checker::PermDecision
 pub fn vantadb::entity::checker::PermDecision::clone(&self) -> Self
 impl core::cmp::Eq for vantadb::entity::checker::PermDecision
@@ -2422,6 +2676,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::entity::linking::LinkEnti
 pub struct vantadb::entity::linking::LinkReport
 pub vantadb::entity::linking::LinkReport::clusters: alloc::vec::Vec<vantadb::entity::linking::LinkCluster>
 pub vantadb::entity::linking::LinkReport::decisions: alloc::vec::Vec<vantadb::entity::linking::LinkDecision>
+impl vantadb::entity::linking::LinkReport
+pub fn vantadb::entity::linking::LinkReport::canonical_of(&self, &str) -> core::option::Option<&str>
 impl core::clone::Clone for vantadb::entity::linking::LinkReport
 pub fn vantadb::entity::linking::LinkReport::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::entity::linking::LinkReport
@@ -2766,6 +3022,10 @@ pub fn vantadb::entity::EntityStore<'_>::set(&self, vantadb::entity::EntityWrite
 pub fn vantadb::entity::generate_id(&str) -> alloc::string::String
 pub mod vantadb::error
 #[non_exhaustive] pub enum vantadb::error::Error
+pub vantadb::error::Error::AdmissionRejected
+pub vantadb::error::Error::AdmissionRejected::code: vantadb::admission::RejectionCode
+pub vantadb::error::Error::AdmissionRejected::detail: alloc::string::String
+pub vantadb::error::Error::AdmissionRejected::field: core::option::Option<alloc::string::String>
 pub vantadb::error::Error::Backend(vantadb::error::ChainedError)
 pub vantadb::error::Error::Backup(vantadb::error::ChainedError)
 pub vantadb::error::Error::Cli(vantadb::error::ChainedError)
@@ -3147,6 +3407,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantadb::graphrag::pipeline::Gr
 impl core::panic::unwind_safe::UnwindSafe for vantadb::graphrag::pipeline::GraphRagNode
 pub struct vantadb::graphrag::pipeline::GraphRagPipeline
 pub vantadb::graphrag::pipeline::GraphRagPipeline::expansion_hops: usize
+pub vantadb::graphrag::pipeline::GraphRagPipeline::group_by: core::option::Option<vantadb::GroupByConfig>
 pub vantadb::graphrag::pipeline::GraphRagPipeline::max_degree_per_node: usize
 pub vantadb::graphrag::pipeline::GraphRagPipeline::max_expansion_nodes: usize
 pub vantadb::graphrag::pipeline::GraphRagPipeline::min_edge_weight: core::option::Option<f32>
@@ -3156,6 +3417,7 @@ impl vantadb::graphrag::pipeline::GraphRagPipeline
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::new() -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::search(&self, &vantadb::Embedded, &str, core::option::Option<&str>, core::option::Option<&[f32]>) -> vantadb::error::Result<vantadb::graphrag::pipeline::GraphRagResult>
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_expansion_hops(self, usize) -> Self
+pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_group_by(self, core::option::Option<vantadb::GroupByConfig>) -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_max_degree_per_node(self, usize) -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_max_expansion_nodes(self, usize) -> Self
 pub fn vantadb::graphrag::pipeline::GraphRagPipeline::with_min_edge_weight(self, core::option::Option<f32>) -> Self
@@ -3477,12 +3739,8 @@ pub struct vantadb::index::CPIndex
 pub vantadb::index::CPIndex::backend: vantadb::index::IndexBackend
 pub vantadb::index::CPIndex::config: vantadb::index::HnswConfig
 pub vantadb::index::CPIndex::entry_point: portable_atomic::AtomicU128
-pub vantadb::index::CPIndex::ivf_built_at_node_count: core::sync::atomic::AtomicUsize
-pub vantadb::index::CPIndex::ivf_index: parking_lot::mutex::Mutex<core::option::Option<vantadb::index::ivf::IvfIndex>>
 pub vantadb::index::CPIndex::max_layer: core::sync::atomic::AtomicUsize
 pub vantadb::index::CPIndex::nodes: dashmap::DashMap<u128, vantadb::index::HnswNode>
-pub vantadb::index::CPIndex::scann_built_at_node_count: core::sync::atomic::AtomicUsize
-pub vantadb::index::CPIndex::scann_index: parking_lot::mutex::Mutex<core::option::Option<vantadb::index::scann::ScannIndex>>
 pub vantadb::index::CPIndex::total_nodes: core::sync::atomic::AtomicU64
 pub vantadb::index::CPIndex::vector_dim: core::sync::atomic::AtomicUsize
 impl vantadb::index::CPIndex
@@ -3509,6 +3767,7 @@ pub fn vantadb::index::CPIndex::persist_to_file(&self, &std::path::Path) -> core
 pub fn vantadb::index::CPIndex::sync_to_mmap(&mut self) -> core::io::error::Result<()>
 impl vantadb::index::CPIndex
 pub fn vantadb::index::CPIndex::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index::CPIndex::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 impl vantadb::index::CPIndex
 pub fn vantadb::index::CPIndex::stats(&self) -> vantadb::index::stats::IndexStats
 pub fn vantadb::index::CPIndex::total_neighbor_links(&self) -> usize
@@ -3547,6 +3806,7 @@ pub fn vantadb::index::CPIndex::repair_orphan_links(&self) -> vantadb::index_por
 pub fn vantadb::index::CPIndex::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::index::CPIndex::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index::CPIndex::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> core::result::Result<alloc::vec::Vec<(u128, f32)>, vantadb::error::Error>
 pub fn vantadb::index::CPIndex::set_entry_point(&self, u128)
 pub fn vantadb::index::CPIndex::set_flat_threshold(&mut self, core::option::Option<usize>)
@@ -3790,6 +4050,7 @@ pub fn vantadb::index_port::IndexPort::repair_orphan_links(&self) -> vantadb::in
 pub fn vantadb::index_port::IndexPort::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::index_port::IndexPort::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index_port::IndexPort::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index_port::IndexPort::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index_port::IndexPort::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> core::result::Result<alloc::vec::Vec<(u128, f32)>, vantadb::error::Error>
 pub fn vantadb::index_port::IndexPort::set_entry_point(&self, u128)
 pub fn vantadb::index_port::IndexPort::set_flat_threshold(&mut self, core::option::Option<usize>)
@@ -3831,6 +4092,7 @@ pub fn vantadb::index::CPIndex::repair_orphan_links(&self) -> vantadb::index_por
 pub fn vantadb::index::CPIndex::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::index::CPIndex::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::index::CPIndex::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::index::CPIndex::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> core::result::Result<alloc::vec::Vec<(u128, f32)>, vantadb::error::Error>
 pub fn vantadb::index::CPIndex::set_entry_point(&self, u128)
 pub fn vantadb::index::CPIndex::set_flat_threshold(&mut self, core::option::Option<usize>)
@@ -3855,6 +4117,10 @@ pub fn vantadb::index::IndexBackend::is_mmap(&self) -> bool
 pub fn vantadb::index::IndexBackend::mmap_path(&self) -> core::option::Option<&std::path::Path>
 pub fn vantadb::index::IndexBackend::mmap_resident_bytes(&self) -> core::option::Option<u64>
 pub fn vantadb::index::IndexBackend::sync_to_mmap(&mut self) -> core::io::error::Result<()>
+pub trait vantadb::index_port::VectorStoreAccess: core::marker::Send + core::marker::Sync
+pub fn vantadb::index_port::VectorStoreAccess::with_store(&self, &mut dyn core::ops::function::FnMut(&dyn vantadb::index_port::VectorStoreRef))
+impl vantadb::index_port::VectorStoreAccess for vantadb::storage::LockedVectorStore<'_>
+pub fn vantadb::storage::LockedVectorStore<'_>::with_store(&self, &mut dyn core::ops::function::FnMut(&dyn vantadb::index_port::VectorStoreRef))
 pub trait vantadb::index_port::VectorStoreRef: core::marker::Send + core::marker::Sync
 pub fn vantadb::index_port::VectorStoreRef::is_encrypted(&self) -> bool
 pub fn vantadb::index_port::VectorStoreRef::mmap_bytes(&self) -> &[u8]
@@ -4288,6 +4554,7 @@ impl core::marker::UnsafeUnpin for vantadb::DistanceMetric
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::DistanceMetric
 impl core::panic::unwind_safe::UnwindSafe for vantadb::DistanceMetric
 pub enum vantadb::node::FieldValue
+pub vantadb::node::FieldValue::Array(alloc::vec::Vec<vantadb::FieldValue>)
 pub vantadb::node::FieldValue::Bool(bool)
 pub vantadb::node::FieldValue::DateTime(jiff::timestamp::Timestamp)
 pub vantadb::node::FieldValue::Float(f64)
@@ -4297,6 +4564,7 @@ pub vantadb::node::FieldValue::ListDateTime(alloc::vec::Vec<jiff::timestamp::Tim
 pub vantadb::node::FieldValue::ListFloat(alloc::vec::Vec<f64>)
 pub vantadb::node::FieldValue::ListInt(alloc::vec::Vec<i64>)
 pub vantadb::node::FieldValue::ListString(alloc::vec::Vec<alloc::string::String>)
+pub vantadb::node::FieldValue::Map(alloc::collections::btree::map::BTreeMap<alloc::string::String, vantadb::FieldValue>)
 pub vantadb::node::FieldValue::Null
 pub vantadb::node::FieldValue::String(alloc::string::String)
 impl vantadb::FieldValue
@@ -4423,11 +4691,17 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantadb::node::DiskNodeHeader
 impl core::panic::unwind_safe::UnwindSafe for vantadb::node::DiskNodeHeader
 pub struct vantadb::node::Edge
 pub vantadb::node::Edge::created_at_ms: u64
+pub vantadb::node::Edge::invalid_at_ms: core::option::Option<u64>
 pub vantadb::node::Edge::label_id: u32
+pub vantadb::node::Edge::properties: vantadb::RelFields
 pub vantadb::node::Edge::reverse: bool
 pub vantadb::node::Edge::target: u128
+pub vantadb::node::Edge::valid_at_ms: u64
 pub vantadb::node::Edge::weight: f32
 impl vantadb::Edge
+pub fn vantadb::Edge::is_valid_at(&self, u64) -> bool
+pub fn vantadb::Edge::is_valid_in_range(&self, u64, u64) -> bool
+pub fn vantadb::Edge::mirror(&self, u128) -> vantadb::Edge
 pub fn vantadb::Edge::new(u128, u32) -> Self
 pub fn vantadb::Edge::reverse(u128, u32) -> Self
 pub fn vantadb::Edge::with_timestamp(u128, u32, u64) -> Self
@@ -4436,6 +4710,8 @@ impl core::clone::Clone for vantadb::Edge
 pub fn vantadb::Edge::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::Edge
 pub fn vantadb::Edge::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::Edge
+pub fn vantadb::Edge::default() -> Self
 impl core::fmt::Debug for vantadb::Edge
 pub fn vantadb::Edge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for vantadb::Edge
@@ -4632,7 +4908,7 @@ impl core::fmt::Debug for vantadb::UnifiedNode
 pub fn vantadb::UnifiedNode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for vantadb::UnifiedNode
 impl serde_core::ser::Serialize for vantadb::UnifiedNode
-pub fn vantadb::UnifiedNode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn vantadb::UnifiedNode::serialize<S>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error> where S: serde_core::ser::Serializer
 impl vantadb::node::AccessStats for vantadb::UnifiedNode
 pub fn vantadb::UnifiedNode::confidence_score(&self) -> f32
 pub fn vantadb::UnifiedNode::hits(&self) -> u32
@@ -4642,7 +4918,7 @@ pub fn vantadb::UnifiedNode::is_pinned(&self) -> bool
 pub fn vantadb::UnifiedNode::pin(&mut self)
 pub fn vantadb::UnifiedNode::unpin(&mut self)
 impl<'de> serde_core::de::Deserialize<'de> for vantadb::UnifiedNode
-pub fn vantadb::UnifiedNode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn vantadb::UnifiedNode::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for vantadb::UnifiedNode
 impl core::marker::Send for vantadb::UnifiedNode
 impl core::marker::Sync for vantadb::UnifiedNode
@@ -4830,6 +5106,7 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::parser::WhereItem
 pub const vantadb::parser::IQL_VERSION: u32
 pub const vantadb::parser::IQL_VERSION_MIN_AGGREGATION: u32
 pub const vantadb::parser::IQL_VERSION_MIN_AS_OF: u32
+pub const vantadb::parser::IQL_VERSION_MIN_MEMORY_FILTERS: u32
 pub const vantadb::parser::IQL_VERSION_MIN_PAGINATION: u32
 pub const vantadb::parser::IQL_VERSION_MIN_PROFILE: u32
 pub const vantadb::parser::MAX_SUBQUERY_DEPTH: usize
@@ -4842,7 +5119,7 @@ pub fn vantadb::parser::ws<'a, F, O, E: nom::error::ParseError<&'a str>>(F) -> i
 pub mod vantadb::physical_plan
 pub struct vantadb::physical_plan::PhysicalAggregate<'a>
 impl<'a> vantadb::physical_plan::PhysicalAggregate<'a>
-pub fn vantadb::physical_plan::PhysicalAggregate<'a>::new(alloc::boxed::Box<(dyn vantadb::query::PhysicalOperator + 'a)>, alloc::vec::Vec<vantadb::query::AggregateFunc>, core::option::Option<alloc::string::String>) -> Self
+pub fn vantadb::physical_plan::PhysicalAggregate<'a>::new(alloc::boxed::Box<(dyn vantadb::query::PhysicalOperator + 'a)>, alloc::vec::Vec<vantadb::query::AggregateFunc>, alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<vantadb::query::Condition>) -> Self
 impl vantadb::query::PhysicalOperator for vantadb::physical_plan::PhysicalAggregate<'_>
 pub fn vantadb::physical_plan::PhysicalAggregate<'_>::close(&mut self) -> vantadb::error::Result<()>
 pub fn vantadb::physical_plan::PhysicalAggregate<'_>::next(&mut self) -> vantadb::error::Result<core::option::Option<vantadb::UnifiedNode>>
@@ -5055,8 +5332,11 @@ pub fn vantadb::planner::reset_rrf_arm_failure_stats()
 pub fn vantadb::planner::rrf_arm_failure_stats() -> u64
 pub mod vantadb::query
 pub enum vantadb::query::AggregateFunc
+pub vantadb::query::AggregateFunc::Avg(alloc::string::String)
 pub vantadb::query::AggregateFunc::Count
 pub vantadb::query::AggregateFunc::CountField(alloc::string::String)
+pub vantadb::query::AggregateFunc::Max(alloc::string::String)
+pub vantadb::query::AggregateFunc::Min(alloc::string::String)
 pub vantadb::query::AggregateFunc::Sum(alloc::string::String)
 impl vantadb::query::AggregateFunc
 pub fn vantadb::query::AggregateFunc::output_name(&self) -> alloc::string::String
@@ -5124,7 +5404,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::query::FromClause
 pub enum vantadb::query::LogicalOperator
 pub vantadb::query::LogicalOperator::Aggregate
 pub vantadb::query::LogicalOperator::Aggregate::funcs: alloc::vec::Vec<vantadb::query::AggregateFunc>
-pub vantadb::query::LogicalOperator::Aggregate::group_by: core::option::Option<alloc::string::String>
+pub vantadb::query::LogicalOperator::Aggregate::group_by: alloc::vec::Vec<alloc::string::String>
+pub vantadb::query::LogicalOperator::Aggregate::having: alloc::vec::Vec<vantadb::query::Condition>
 pub vantadb::query::LogicalOperator::Dedup
 pub vantadb::query::LogicalOperator::Dedup::field: alloc::string::String
 pub vantadb::query::LogicalOperator::FilterRelational
@@ -5322,11 +5603,38 @@ impl core::marker::Unpin for vantadb::query::LogicalPlan
 impl core::marker::UnsafeUnpin for vantadb::query::LogicalPlan
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::query::LogicalPlan
 impl core::panic::unwind_safe::UnwindSafe for vantadb::query::LogicalPlan
+pub struct vantadb::query::MemoryFilters
+pub vantadb::query::MemoryFilters::exclude_superseded: core::option::Option<bool>
+pub vantadb::query::MemoryFilters::include_quarantined: core::option::Option<bool>
+pub vantadb::query::MemoryFilters::min_confidence: core::option::Option<f32>
+pub vantadb::query::MemoryFilters::valid_window: core::option::Option<vantadb::ValidWindow>
+impl vantadb::query::MemoryFilters
+pub fn vantadb::query::MemoryFilters::is_empty(&self) -> bool
+impl core::clone::Clone for vantadb::query::MemoryFilters
+pub fn vantadb::query::MemoryFilters::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::query::MemoryFilters
+pub fn vantadb::query::MemoryFilters::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::query::MemoryFilters
+pub fn vantadb::query::MemoryFilters::default() -> Self
+impl core::fmt::Debug for vantadb::query::MemoryFilters
+pub fn vantadb::query::MemoryFilters::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::query::MemoryFilters
+impl core::marker::StructuralPartialEq for vantadb::query::MemoryFilters
+impl serde_core::ser::Serialize for vantadb::query::MemoryFilters
+pub fn vantadb::query::MemoryFilters::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::query::MemoryFilters
+impl core::marker::Send for vantadb::query::MemoryFilters
+impl core::marker::Sync for vantadb::query::MemoryFilters
+impl core::marker::Unpin for vantadb::query::MemoryFilters
+impl core::marker::UnsafeUnpin for vantadb::query::MemoryFilters
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::query::MemoryFilters
+impl core::panic::unwind_safe::UnwindSafe for vantadb::query::MemoryFilters
 pub struct vantadb::query::Query
 pub vantadb::query::Query::as_of_ms: core::option::Option<u64>
 pub vantadb::query::Query::fetch: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub vantadb::query::Query::from_entity: alloc::string::String
 pub vantadb::query::Query::limit: core::option::Option<usize>
+pub vantadb::query::Query::memory_filters: vantadb::query::MemoryFilters
 pub vantadb::query::Query::offset: core::option::Option<usize>
 pub vantadb::query::Query::owner_role: core::option::Option<alloc::string::String>
 pub vantadb::query::Query::rank_by: core::option::Option<vantadb::query::RankBy>
@@ -5398,12 +5706,17 @@ pub vantadb::query::SelectStatement::aggregates: alloc::vec::Vec<vantadb::query:
 pub vantadb::query::SelectStatement::as_of_ms: core::option::Option<u64>
 pub vantadb::query::SelectStatement::from: vantadb::query::FromClause
 pub vantadb::query::SelectStatement::group_by: core::option::Option<alloc::string::String>
+pub vantadb::query::SelectStatement::group_by_fields: alloc::vec::Vec<alloc::string::String>
+pub vantadb::query::SelectStatement::having: alloc::vec::Vec<vantadb::query::Condition>
 pub vantadb::query::SelectStatement::limit: core::option::Option<usize>
+pub vantadb::query::SelectStatement::memory_filters: vantadb::query::MemoryFilters
 pub vantadb::query::SelectStatement::offset: core::option::Option<usize>
 pub vantadb::query::SelectStatement::projections: alloc::vec::Vec<alloc::string::String>
 pub vantadb::query::SelectStatement::subquery_conditions: alloc::vec::Vec<vantadb::query::SubqueryCondition>
 pub vantadb::query::SelectStatement::temperature: core::option::Option<f32>
 pub vantadb::query::SelectStatement::where_clause: core::option::Option<alloc::vec::Vec<vantadb::query::Condition>>
+impl vantadb::query::SelectStatement
+pub fn vantadb::query::SelectStatement::group_fields(&self) -> alloc::vec::Vec<alloc::string::String>
 impl vantadb::query::SelectStatement
 pub fn vantadb::query::SelectStatement::into_logical_plan(self) -> vantadb::query::LogicalPlan
 impl core::clone::Clone for vantadb::query::SelectStatement
@@ -5600,6 +5913,15 @@ pub mod vantadb::sdk
 pub mod vantadb::sdk::connect
 pub fn vantadb::sdk::connect::connect(&str) -> vantadb::error::Result<vantadb::Embedded>
 pub mod vantadb::sdk::importers
+pub mod vantadb::sdk::importers::agents_md
+pub fn vantadb::sdk::importers::agents_md::convert_file(impl core::convert::AsRef<std::path::Path>) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
+pub fn vantadb::sdk::importers::agents_md::convert_str(&str) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
+pub mod vantadb::sdk::importers::aimem
+pub fn vantadb::sdk::importers::aimem::convert_file(impl core::convert::AsRef<std::path::Path>) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
+pub fn vantadb::sdk::importers::aimem::convert_str(&str) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
+pub mod vantadb::sdk::importers::amp
+pub fn vantadb::sdk::importers::amp::convert_file(impl core::convert::AsRef<std::path::Path>) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
+pub fn vantadb::sdk::importers::amp::convert_str(&str) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
 pub mod vantadb::sdk::importers::letta
 pub fn vantadb::sdk::importers::letta::convert_file(impl core::convert::AsRef<std::path::Path>) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
 pub fn vantadb::sdk::importers::letta::convert_str(&str) -> vantadb::error::Result<vantadb::sdk::importers::Conversion>
@@ -5721,6 +6043,26 @@ impl core::marker::Unpin for vantadb::ConfidenceClass
 impl core::marker::UnsafeUnpin for vantadb::ConfidenceClass
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ConfidenceClass
 impl core::panic::unwind_safe::UnwindSafe for vantadb::ConfidenceClass
+#[non_exhaustive] pub enum vantadb::sdk::ContentKind
+pub vantadb::sdk::ContentKind::Content
+pub vantadb::sdk::ContentKind::Instruction
+pub vantadb::sdk::ContentKind::Unclassified
+impl core::clone::Clone for vantadb::ContentKind
+pub fn vantadb::ContentKind::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ContentKind
+impl core::cmp::PartialEq for vantadb::ContentKind
+pub fn vantadb::ContentKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::ContentKind
+pub fn vantadb::ContentKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ContentKind
+impl core::marker::StructuralPartialEq for vantadb::ContentKind
+impl core::marker::Freeze for vantadb::ContentKind
+impl core::marker::Send for vantadb::ContentKind
+impl core::marker::Sync for vantadb::ContentKind
+impl core::marker::Unpin for vantadb::ContentKind
+impl core::marker::UnsafeUnpin for vantadb::ContentKind
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ContentKind
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ContentKind
 pub enum vantadb::sdk::DedupPolicy
 pub vantadb::sdk::DedupPolicy::Exact
 pub vantadb::sdk::DedupPolicy::Off
@@ -5747,6 +6089,80 @@ impl core::marker::Unpin for vantadb::DedupPolicy
 impl core::marker::UnsafeUnpin for vantadb::DedupPolicy
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::DedupPolicy
 impl core::panic::unwind_safe::UnwindSafe for vantadb::DedupPolicy
+#[non_exhaustive] pub enum vantadb::sdk::EdgeEvidenceStatus
+pub vantadb::sdk::EdgeEvidenceStatus::Attached
+pub vantadb::sdk::EdgeEvidenceStatus::Orphaned
+pub vantadb::sdk::EdgeEvidenceStatus::Stale
+impl core::clone::Clone for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EdgeEvidenceStatus
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidenceStatus
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EdgeEvidenceStatus
+pub fn vantadb::sdk::EdgeEvidenceStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::Send for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::Sync for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidenceStatus
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidenceStatus
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidenceStatus
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidenceStatus
+#[non_exhaustive] pub enum vantadb::sdk::EvidenceOrigin
+pub vantadb::sdk::EvidenceOrigin::Ast
+pub vantadb::sdk::EvidenceOrigin::Heuristic
+pub vantadb::sdk::EvidenceOrigin::Model
+pub vantadb::sdk::EvidenceOrigin::Unknown
+impl core::clone::Clone for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EvidenceOrigin
+impl core::cmp::PartialEq for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EvidenceOrigin
+impl core::marker::StructuralPartialEq for vantadb::sdk::EvidenceOrigin
+impl serde_core::ser::Serialize for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EvidenceOrigin
+pub fn vantadb::sdk::EvidenceOrigin::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EvidenceOrigin
+impl core::marker::Send for vantadb::sdk::EvidenceOrigin
+impl core::marker::Sync for vantadb::sdk::EvidenceOrigin
+impl core::marker::Unpin for vantadb::sdk::EvidenceOrigin
+impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceOrigin
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceOrigin
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceOrigin
+#[non_exhaustive] pub enum vantadb::sdk::FilterAny
+pub vantadb::sdk::FilterAny::Any(alloc::vec::Vec<vantadb::MemoryFilter>)
+impl vantadb::FilterAny
+pub fn vantadb::FilterAny::branches(&self) -> &[vantadb::MemoryFilter]
+pub fn vantadb::FilterAny::validate(&self) -> vantadb::error::Result<()>
+impl core::clone::Clone for vantadb::FilterAny
+pub fn vantadb::FilterAny::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::FilterAny
+pub fn vantadb::FilterAny::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::FilterAny
+pub fn vantadb::FilterAny::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::FilterAny
+impl serde_core::ser::Serialize for vantadb::FilterAny
+pub fn vantadb::FilterAny::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::FilterAny
+pub fn vantadb::FilterAny::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::FilterAny
+impl core::marker::Send for vantadb::FilterAny
+impl core::marker::Sync for vantadb::FilterAny
+impl core::marker::Unpin for vantadb::FilterAny
+impl core::marker::UnsafeUnpin for vantadb::FilterAny
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::FilterAny
+impl core::panic::unwind_safe::UnwindSafe for vantadb::FilterAny
 pub enum vantadb::sdk::FilterOp
 pub vantadb::sdk::FilterOp::Eq
 pub vantadb::sdk::FilterOp::Gt
@@ -5835,6 +6251,10 @@ impl core::fmt::Debug for vantadb::MergeOutcome
 pub fn vantadb::MergeOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for vantadb::MergeOutcome
 impl core::marker::StructuralPartialEq for vantadb::MergeOutcome
+impl serde_core::ser::Serialize for vantadb::MergeOutcome
+pub fn vantadb::MergeOutcome::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MergeOutcome
+pub fn vantadb::MergeOutcome::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for vantadb::MergeOutcome
 impl core::marker::Send for vantadb::MergeOutcome
 impl core::marker::Sync for vantadb::MergeOutcome
@@ -5947,6 +6367,111 @@ impl core::marker::Unpin for vantadb::RuntimeProfile
 impl core::marker::UnsafeUnpin for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::UnwindSafe for vantadb::RuntimeProfile
+#[non_exhaustive] pub enum vantadb::sdk::ScopeAuthority
+pub vantadb::sdk::ScopeAuthority::Owner
+pub vantadb::sdk::ScopeAuthority::Reader
+pub vantadb::sdk::ScopeAuthority::Writer
+impl core::clone::Clone for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeAuthority
+impl core::cmp::PartialEq for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeAuthority
+impl core::marker::StructuralPartialEq for vantadb::ScopeAuthority
+impl serde_core::ser::Serialize for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeAuthority
+impl core::marker::Send for vantadb::ScopeAuthority
+impl core::marker::Sync for vantadb::ScopeAuthority
+impl core::marker::Unpin for vantadb::ScopeAuthority
+impl core::marker::UnsafeUnpin for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeAuthority
+#[non_exhaustive] pub enum vantadb::sdk::ScopeRetentionPolicy
+pub vantadb::sdk::ScopeRetentionPolicy::Archive
+pub vantadb::sdk::ScopeRetentionPolicy::Expire
+pub vantadb::sdk::ScopeRetentionPolicy::Keep
+impl core::clone::Clone for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeRetentionPolicy
+impl core::cmp::PartialEq for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeRetentionPolicy
+impl core::marker::StructuralPartialEq for vantadb::ScopeRetentionPolicy
+impl serde_core::ser::Serialize for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeRetentionPolicy
+impl core::marker::Send for vantadb::ScopeRetentionPolicy
+impl core::marker::Sync for vantadb::ScopeRetentionPolicy
+impl core::marker::Unpin for vantadb::ScopeRetentionPolicy
+impl core::marker::UnsafeUnpin for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeRetentionPolicy
+#[non_exhaustive] pub enum vantadb::sdk::ScopeTrust
+pub vantadb::sdk::ScopeTrust::Authoritative
+pub vantadb::sdk::ScopeTrust::Unverified
+pub vantadb::sdk::ScopeTrust::Verified
+impl core::clone::Clone for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeTrust
+impl core::cmp::PartialEq for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeTrust
+impl core::marker::StructuralPartialEq for vantadb::ScopeTrust
+impl serde_core::ser::Serialize for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeTrust
+impl core::marker::Send for vantadb::ScopeTrust
+impl core::marker::Sync for vantadb::ScopeTrust
+impl core::marker::Unpin for vantadb::ScopeTrust
+impl core::marker::UnsafeUnpin for vantadb::ScopeTrust
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeTrust
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeTrust
+#[non_exhaustive] pub enum vantadb::sdk::ScopeVisibility
+pub vantadb::sdk::ScopeVisibility::Org
+pub vantadb::sdk::ScopeVisibility::Private
+pub vantadb::sdk::ScopeVisibility::Public
+pub vantadb::sdk::ScopeVisibility::Team
+impl core::clone::Clone for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeVisibility
+impl core::cmp::PartialEq for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeVisibility
+impl core::marker::StructuralPartialEq for vantadb::ScopeVisibility
+impl serde_core::ser::Serialize for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeVisibility
+impl core::marker::Send for vantadb::ScopeVisibility
+impl core::marker::Sync for vantadb::ScopeVisibility
+impl core::marker::Unpin for vantadb::ScopeVisibility
+impl core::marker::UnsafeUnpin for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeVisibility
 pub enum vantadb::sdk::SearchProfileMode
 pub vantadb::sdk::SearchProfileMode::Hybrid
 pub vantadb::sdk::SearchProfileMode::Keyword
@@ -6041,7 +6566,8 @@ impl core::marker::Unpin for vantadb::entity::checker::TeamRole
 impl core::marker::UnsafeUnpin for vantadb::entity::checker::TeamRole
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::entity::checker::TeamRole
 impl core::panic::unwind_safe::UnwindSafe for vantadb::entity::checker::TeamRole
-pub enum vantadb::sdk::Value
+#[non_exhaustive] pub enum vantadb::sdk::Value
+pub vantadb::sdk::Value::Array(alloc::vec::Vec<vantadb::Value>)
 pub vantadb::sdk::Value::Bool(bool)
 pub vantadb::sdk::Value::DateTime(jiff::timestamp::Timestamp)
 pub vantadb::sdk::Value::Float(f64)
@@ -6051,6 +6577,7 @@ pub vantadb::sdk::Value::ListDateTime(alloc::vec::Vec<jiff::timestamp::Timestamp
 pub vantadb::sdk::Value::ListFloat(alloc::vec::Vec<f64>)
 pub vantadb::sdk::Value::ListInt(alloc::vec::Vec<i64>)
 pub vantadb::sdk::Value::ListString(alloc::vec::Vec<alloc::string::String>)
+pub vantadb::sdk::Value::Map(alloc::collections::btree::map::BTreeMap<alloc::string::String, vantadb::Value>)
 pub vantadb::sdk::Value::Null
 pub vantadb::sdk::Value::String(alloc::string::String)
 impl vantadb::Value
@@ -6191,16 +6718,135 @@ impl core::marker::Unpin for vantadb::Capabilities
 impl core::marker::UnsafeUnpin for vantadb::Capabilities
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::Capabilities
 impl core::panic::unwind_safe::UnwindSafe for vantadb::Capabilities
+pub struct vantadb::sdk::CodeLinkReconcileReport
+pub vantadb::sdk::CodeLinkReconcileReport::ambiguous: u64
+pub vantadb::sdk::CodeLinkReconcileReport::declared: u64
+pub vantadb::sdk::CodeLinkReconcileReport::errors: u64
+pub vantadb::sdk::CodeLinkReconcileReport::linked: u64
+pub vantadb::sdk::CodeLinkReconcileReport::pruned: u64
+pub vantadb::sdk::CodeLinkReconcileReport::relinked: u64
+pub vantadb::sdk::CodeLinkReconcileReport::scanned: u64
+pub vantadb::sdk::CodeLinkReconcileReport::unresolved: u64
+impl core::clone::Clone for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::CodeLinkReconcileReport
+impl core::cmp::PartialEq for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::StructuralPartialEq for vantadb::sdk::CodeLinkReconcileReport
+impl serde_core::ser::Serialize for vantadb::sdk::CodeLinkReconcileReport
+pub fn vantadb::sdk::CodeLinkReconcileReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::CodeLinkReconcileReport where vantadb::sdk::CodeLinkReconcileReport: core::default::Default
+pub fn vantadb::sdk::CodeLinkReconcileReport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::Send for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::Sync for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::Unpin for vantadb::sdk::CodeLinkReconcileReport
+impl core::marker::UnsafeUnpin for vantadb::sdk::CodeLinkReconcileReport
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::CodeLinkReconcileReport
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::CodeLinkReconcileReport
+pub struct vantadb::sdk::EdgeEvidence
+pub vantadb::sdk::EdgeEvidence::candidates: alloc::vec::Vec<vantadb::sdk::EvidenceCandidate>
+pub vantadb::sdk::EdgeEvidence::confidence: core::option::Option<f32>
+pub vantadb::sdk::EdgeEvidence::origin: vantadb::sdk::EvidenceOrigin
+pub vantadb::sdk::EdgeEvidence::producer: core::option::Option<alloc::string::String>
+pub vantadb::sdk::EdgeEvidence::reported_weight: core::option::Option<f32>
+pub vantadb::sdk::EdgeEvidence::span: core::option::Option<vantadb::sdk::EvidenceSpan>
+pub vantadb::sdk::EdgeEvidence::strategy: core::option::Option<alloc::string::String>
+impl core::clone::Clone for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidence
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EdgeEvidence
+pub fn vantadb::sdk::EdgeEvidence::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidence
+impl core::marker::Send for vantadb::sdk::EdgeEvidence
+impl core::marker::Sync for vantadb::sdk::EdgeEvidence
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidence
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidence
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidence
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidence
+pub struct vantadb::sdk::EdgeEvidenceRecord
+pub vantadb::sdk::EdgeEvidenceRecord::edge_created_at_ms: u64
+pub vantadb::sdk::EdgeEvidenceRecord::evidence: vantadb::sdk::EdgeEvidence
+pub vantadb::sdk::EdgeEvidenceRecord::label: alloc::string::String
+pub vantadb::sdk::EdgeEvidenceRecord::recorded_at_ms: u64
+pub vantadb::sdk::EdgeEvidenceRecord::source: u128
+pub vantadb::sdk::EdgeEvidenceRecord::status: vantadb::sdk::EdgeEvidenceStatus
+pub vantadb::sdk::EdgeEvidenceRecord::target: u128
+impl core::clone::Clone for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidenceRecord
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidenceRecord
+pub fn vantadb::sdk::EdgeEvidenceRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::Send for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::Sync for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidenceRecord
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidenceRecord
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidenceRecord
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidenceRecord
+pub struct vantadb::sdk::EdgeEvidenceReport
+pub vantadb::sdk::EdgeEvidenceReport::attached: u64
+pub vantadb::sdk::EdgeEvidenceReport::corrupt: u64
+pub vantadb::sdk::EdgeEvidenceReport::deleted: u64
+pub vantadb::sdk::EdgeEvidenceReport::errors: u64
+pub vantadb::sdk::EdgeEvidenceReport::foreign: u64
+pub vantadb::sdk::EdgeEvidenceReport::orphaned: u64
+pub vantadb::sdk::EdgeEvidenceReport::scanned: u64
+pub vantadb::sdk::EdgeEvidenceReport::stale: u64
+impl core::clone::Clone for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EdgeEvidenceReport
+impl core::cmp::PartialEq for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::default() -> Self
+impl core::fmt::Debug for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::StructuralPartialEq for vantadb::sdk::EdgeEvidenceReport
+impl serde_core::ser::Serialize for vantadb::sdk::EdgeEvidenceReport
+pub fn vantadb::sdk::EdgeEvidenceReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EdgeEvidenceReport where vantadb::sdk::EdgeEvidenceReport: core::default::Default
+pub fn vantadb::sdk::EdgeEvidenceReport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::Send for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::Sync for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::Unpin for vantadb::sdk::EdgeEvidenceReport
+impl core::marker::UnsafeUnpin for vantadb::sdk::EdgeEvidenceReport
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EdgeEvidenceReport
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EdgeEvidenceReport
 pub struct vantadb::sdk::EdgeRecord
 pub vantadb::sdk::EdgeRecord::created_at_ms: u64
+pub vantadb::sdk::EdgeRecord::invalid_at_ms: core::option::Option<u64>
 pub vantadb::sdk::EdgeRecord::label: alloc::string::String
+pub vantadb::sdk::EdgeRecord::properties: vantadb::Fields
 pub vantadb::sdk::EdgeRecord::reverse: bool
 pub vantadb::sdk::EdgeRecord::target: u128
+pub vantadb::sdk::EdgeRecord::valid_at_ms: u64
 pub vantadb::sdk::EdgeRecord::weight: f32
 impl core::clone::Clone for vantadb::EdgeRecord
 pub fn vantadb::EdgeRecord::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::EdgeRecord
 pub fn vantadb::EdgeRecord::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::EdgeRecord
+pub fn vantadb::EdgeRecord::default() -> Self
 impl core::fmt::Debug for vantadb::EdgeRecord
 pub fn vantadb::EdgeRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for vantadb::EdgeRecord
@@ -6220,11 +6866,14 @@ impl vantadb::Embedded
 pub fn vantadb::Embedded::add_edge(&self, u128, u128, &str, core::option::Option<f32>, core::option::Option<u64>) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::collect_graph_nodes(&self) -> vantadb::error::Result<alloc::vec::Vec<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::delete_node(&self, u128, &str) -> vantadb::error::Result<()>
+pub fn vantadb::Embedded::get_edge_evidence(&self, u128, u128, &str) -> vantadb::error::Result<core::option::Option<vantadb::sdk::EdgeEvidenceRecord>>
 pub fn vantadb::Embedded::get_node(&self, u128) -> vantadb::error::Result<core::option::Option<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::insert_node(&self, vantadb::NodeInput) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::optimizer_config(&self) -> vantadb::storage::engine::SegmentOptimizerConfig
 pub fn vantadb::Embedded::pipeline(&self, vantadb::PipelineMode) -> vantadb::error::Result<vantadb::PipelineReport>
+pub fn vantadb::Embedded::put_edge_evidence(&self, u128, u128, &str, vantadb::sdk::EdgeEvidence) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::query(&self, &str) -> vantadb::error::Result<vantadb::QueryResult>
+pub fn vantadb::Embedded::reconcile_edge_evidence(&self) -> vantadb::error::Result<vantadb::sdk::EdgeEvidenceReport>
 pub fn vantadb::Embedded::remove_edge(&self, u128, u128, &str) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::restore_graph_nodes(&self, alloc::vec::Vec<vantadb::NodeRecord>) -> vantadb::error::Result<usize>
 pub fn vantadb::Embedded::set_optimizer_config(&mut self, vantadb::storage::engine::SegmentOptimizerConfig)
@@ -6257,6 +6906,7 @@ pub fn vantadb::Embedded::merge_record(&self, vantadb::MemoryRecord) -> vantadb:
 pub fn vantadb::Embedded::purge_expired(&self) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::put(&self, vantadb::MemoryInput) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::put_batch(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::put_batch_certified(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>>
 pub fn vantadb::Embedded::put_certified(&self, vantadb::MemoryInput) -> vantadb::error::Result<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>
 pub fn vantadb::Embedded::quarantine_apply(&self, &str, &str, core::option::Option<&str>) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::quarantine_promote(&self, &str, &str) -> vantadb::error::Result<vantadb::MemoryRecord>
@@ -6264,8 +6914,10 @@ pub fn vantadb::Embedded::quarantine_reject(&self, &str, &str) -> vantadb::error
 pub fn vantadb::Embedded::reinforce(&self, &str, &str, vantadb::ReinforceOutcome) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::supersede(&self, &str, &str, &str) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::verify_purge_certificate(&self, &str) -> vantadb::error::Result<vantadb::attestation::PurgeCertificateVerification>
+pub fn vantadb::Embedded::verify_wal_chain(&self) -> vantadb::error::Result<vantadb::wal::WalChainReport>
 pub fn vantadb::Embedded::verify_write_receipt(&self, &str) -> vantadb::error::Result<vantadb::attestation::WriteReceiptVerification>
 pub fn vantadb::Embedded::versions(&self, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::wal_records_written(&self) -> u64
 impl vantadb::Embedded
 pub fn vantadb::Embedded::capabilities(&self) -> vantadb::Capabilities
 pub fn vantadb::Embedded::compact_layout(&self) -> vantadb::error::Result<u64>
@@ -6298,9 +6950,12 @@ pub fn vantadb::Embedded::skill_store<'e>(&self, &'e vantadb::storage::StorageEn
 pub fn vantadb::Embedded::with_dedup_filter(self, alloc::rcs::arc::Arc<vantadb::utils::duplicate_prevention::DuplicatePreventionFilter>) -> Self
 impl vantadb::Embedded
 pub fn vantadb::Embedded::count(&self, &str, core::option::Option<vantadb::MemoryFilter>) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::count_with_filter_any(&self, &str, core::option::Option<vantadb::MemoryFilter>, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::delete_by_filter(&self, &str, vantadb::MemoryFilter) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::delete_by_filter_with_any(&self, &str, vantadb::MemoryFilter, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::list(&self, &str, vantadb::MemoryListOptions) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::list_namespaces(&self) -> vantadb::error::Result<alloc::vec::Vec<alloc::string::String>>
+pub fn vantadb::Embedded::list_with_filter_any(&self, &str, vantadb::MemoryListOptions, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::namespace_stats(&self, core::option::Option<u64>) -> vantadb::error::Result<vantadb::NamespaceStatsMap>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::ensure_indexes_current(&self) -> vantadb::error::Result<()>
@@ -6326,6 +6981,9 @@ pub fn vantadb::Embedded::graph_topological_sort(&self, &[u128]) -> vantadb::err
 impl vantadb::Embedded
 pub fn vantadb::Embedded::graph_degree_centrality(&self, &[u128]) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, (usize, usize)>>
 pub fn vantadb::Embedded::graph_page_rank(&self, &[u128], usize, f64, f64) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, f64>>
+impl vantadb::Embedded
+pub fn vantadb::Embedded::link_memory_to_code(&self, &str, &str, &str) -> vantadb::error::Result<core::option::Option<u128>>
+pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::CodeLinkReconcileReport>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::search(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemorySearchHit>>
 pub fn vantadb::Embedded::search_page(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<vantadb::MemorySearchPage>
@@ -6432,6 +7090,51 @@ impl core::marker::Unpin for vantadb::sdk::EntityBoostedSearch
 impl core::marker::UnsafeUnpin for vantadb::sdk::EntityBoostedSearch
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EntityBoostedSearch
 impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EntityBoostedSearch
+pub struct vantadb::sdk::EvidenceCandidate
+pub vantadb::sdk::EvidenceCandidate::reason: core::option::Option<alloc::string::String>
+pub vantadb::sdk::EvidenceCandidate::score: core::option::Option<f32>
+pub vantadb::sdk::EvidenceCandidate::target: u128
+impl core::clone::Clone for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::sdk::EvidenceCandidate
+impl serde_core::ser::Serialize for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EvidenceCandidate
+pub fn vantadb::sdk::EvidenceCandidate::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EvidenceCandidate
+impl core::marker::Send for vantadb::sdk::EvidenceCandidate
+impl core::marker::Sync for vantadb::sdk::EvidenceCandidate
+impl core::marker::Unpin for vantadb::sdk::EvidenceCandidate
+impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceCandidate
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceCandidate
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceCandidate
+pub struct vantadb::sdk::EvidenceSpan
+pub vantadb::sdk::EvidenceSpan::end_line: u64
+pub vantadb::sdk::EvidenceSpan::start_line: u64
+impl core::clone::Clone for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::sdk::EvidenceSpan
+impl core::cmp::PartialEq for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::sdk::EvidenceSpan
+impl core::marker::StructuralPartialEq for vantadb::sdk::EvidenceSpan
+impl serde_core::ser::Serialize for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::sdk::EvidenceSpan
+pub fn vantadb::sdk::EvidenceSpan::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::sdk::EvidenceSpan
+impl core::marker::Send for vantadb::sdk::EvidenceSpan
+impl core::marker::Sync for vantadb::sdk::EvidenceSpan
+impl core::marker::Unpin for vantadb::sdk::EvidenceSpan
+impl core::marker::UnsafeUnpin for vantadb::sdk::EvidenceSpan
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::sdk::EvidenceSpan
+impl core::panic::unwind_safe::UnwindSafe for vantadb::sdk::EvidenceSpan
 pub struct vantadb::sdk::ExportIntegrityVerification
 pub vantadb::sdk::ExportIntegrityVerification::actual_sha256: alloc::string::String
 pub vantadb::sdk::ExportIntegrityVerification::expected_sha256: core::option::Option<alloc::string::String>
@@ -6662,6 +7365,7 @@ pub vantadb::sdk::MemoryExportLine::last_validated_at_ms: core::option::Option<u
 pub vantadb::sdk::MemoryExportLine::metadata: vantadb::MemoryMetadata
 pub vantadb::sdk::MemoryExportLine::namespace: alloc::string::String
 pub vantadb::sdk::MemoryExportLine::payload: alloc::string::String
+pub vantadb::sdk::MemoryExportLine::property_sources: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub vantadb::sdk::MemoryExportLine::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::sdk::MemoryExportLine::quarantine_review_due_ms: core::option::Option<u64>
 pub vantadb::sdk::MemoryExportLine::quarantined_at_ms: core::option::Option<u64>
@@ -6718,12 +7422,15 @@ pub vantadb::sdk::MemoryInput::confidence: core::option::Option<f32>
 pub vantadb::sdk::MemoryInput::confidence_class: core::option::Option<vantadb::ConfidenceClass>
 pub vantadb::sdk::MemoryInput::dedup_policy: core::option::Option<vantadb::DedupPolicy>
 pub vantadb::sdk::MemoryInput::derived_from: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub vantadb::sdk::MemoryInput::expected_version: core::option::Option<u64>
 pub vantadb::sdk::MemoryInput::key: alloc::string::String
 pub vantadb::sdk::MemoryInput::merge_policy: core::option::Option<vantadb::sdk::MergePolicy>
 pub vantadb::sdk::MemoryInput::metadata: vantadb::MemoryMetadata
 pub vantadb::sdk::MemoryInput::namespace: alloc::string::String
 pub vantadb::sdk::MemoryInput::payload: alloc::string::String
 pub vantadb::sdk::MemoryInput::quarantine: bool
+pub vantadb::sdk::MemoryInput::quarantine_by: core::option::Option<alloc::string::String>
+pub vantadb::sdk::MemoryInput::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::sdk::MemoryInput::sparse_vector: core::option::Option<vantadb::SparseVector>
 pub vantadb::sdk::MemoryInput::ttl_ms: core::option::Option<u64>
 pub vantadb::sdk::MemoryInput::valid_at_ms: core::option::Option<u64>
@@ -6818,6 +7525,7 @@ pub vantadb::sdk::MemoryRecord::metadata: vantadb::MemoryMetadata
 pub vantadb::sdk::MemoryRecord::namespace: alloc::string::String
 pub vantadb::sdk::MemoryRecord::node_id: u128
 pub vantadb::sdk::MemoryRecord::payload: alloc::string::String
+pub vantadb::sdk::MemoryRecord::property_sources: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub vantadb::sdk::MemoryRecord::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::sdk::MemoryRecord::quarantine_review_due_ms: core::option::Option<u64>
 pub vantadb::sdk::MemoryRecord::quarantined_at_ms: core::option::Option<u64>
@@ -6831,11 +7539,16 @@ pub vantadb::sdk::MemoryRecord::vector: core::option::Option<alloc::vec::Vec<f32
 pub vantadb::sdk::MemoryRecord::version: u64
 impl vantadb::MemoryRecord
 pub fn vantadb::MemoryRecord::confidence_score(&self) -> core::option::Option<f32>
+pub fn vantadb::MemoryRecord::content_kind(&self) -> vantadb::ContentKind
 pub fn vantadb::MemoryRecord::is_ai_generated(&self) -> bool
 pub fn vantadb::MemoryRecord::is_valid_at(&self, u64) -> bool
+pub fn vantadb::MemoryRecord::origin(&self) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::prompt_hash(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::property_source(&self, &str) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::synthesizer_model(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::track_property_source(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
 pub fn vantadb::MemoryRecord::validity_overlaps(&self, u64, u64) -> bool
+pub fn vantadb::MemoryRecord::with_property_source(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for vantadb::MemoryRecord
 pub fn vantadb::MemoryRecord::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::MemoryRecord
@@ -6856,6 +7569,115 @@ impl core::marker::Unpin for vantadb::MemoryRecord
 impl core::marker::UnsafeUnpin for vantadb::MemoryRecord
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryRecord
 impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryRecord
+pub struct vantadb::sdk::MemoryScope
+pub vantadb::sdk::MemoryScope::agent: alloc::string::String
+pub vantadb::sdk::MemoryScope::authority: vantadb::ScopeAuthority
+pub vantadb::sdk::MemoryScope::org: alloc::string::String
+pub vantadb::sdk::MemoryScope::owner: alloc::string::String
+pub vantadb::sdk::MemoryScope::principal: alloc::string::String
+pub vantadb::sdk::MemoryScope::project: alloc::string::String
+pub vantadb::sdk::MemoryScope::provenance: vantadb::MemoryScopeProvenance
+pub vantadb::sdk::MemoryScope::retention: vantadb::MemoryScopeRetention
+pub vantadb::sdk::MemoryScope::session: alloc::string::String
+pub vantadb::sdk::MemoryScope::task: alloc::string::String
+pub vantadb::sdk::MemoryScope::tenant: alloc::string::String
+pub vantadb::sdk::MemoryScope::trust: vantadb::ScopeTrust
+pub vantadb::sdk::MemoryScope::validity: vantadb::MemoryScopeValidity
+pub vantadb::sdk::MemoryScope::visibility: vantadb::ScopeVisibility
+pub vantadb::sdk::MemoryScope::writer: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScope
+impl core::cmp::PartialEq for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScope
+impl serde_core::ser::Serialize for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScope where vantadb::MemoryScope: core::default::Default
+pub fn vantadb::MemoryScope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScope
+impl core::marker::Send for vantadb::MemoryScope
+impl core::marker::Sync for vantadb::MemoryScope
+impl core::marker::Unpin for vantadb::MemoryScope
+impl core::marker::UnsafeUnpin for vantadb::MemoryScope
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScope
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScope
+pub struct vantadb::sdk::MemoryScopeProvenance
+pub vantadb::sdk::MemoryScopeProvenance::derived_from: alloc::vec::Vec<alloc::string::String>
+pub vantadb::sdk::MemoryScopeProvenance::source: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeProvenance
+impl core::cmp::PartialEq for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeProvenance
+impl serde_core::ser::Serialize for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeProvenance where vantadb::MemoryScopeProvenance: core::default::Default
+pub fn vantadb::MemoryScopeProvenance::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeProvenance
+impl core::marker::Send for vantadb::MemoryScopeProvenance
+impl core::marker::Sync for vantadb::MemoryScopeProvenance
+impl core::marker::Unpin for vantadb::MemoryScopeProvenance
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeProvenance
+pub struct vantadb::sdk::MemoryScopeRetention
+pub vantadb::sdk::MemoryScopeRetention::policy: vantadb::ScopeRetentionPolicy
+pub vantadb::sdk::MemoryScopeRetention::ttl_ms: core::option::Option<u64>
+impl core::clone::Clone for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeRetention
+impl core::cmp::PartialEq for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeRetention
+impl serde_core::ser::Serialize for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeRetention where vantadb::MemoryScopeRetention: core::default::Default
+pub fn vantadb::MemoryScopeRetention::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeRetention
+impl core::marker::Send for vantadb::MemoryScopeRetention
+impl core::marker::Sync for vantadb::MemoryScopeRetention
+impl core::marker::Unpin for vantadb::MemoryScopeRetention
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeRetention
+pub struct vantadb::sdk::MemoryScopeValidity
+pub vantadb::sdk::MemoryScopeValidity::invalid_at_ms: core::option::Option<u64>
+pub vantadb::sdk::MemoryScopeValidity::valid_at_ms: u64
+impl core::clone::Clone for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeValidity
+impl core::cmp::PartialEq for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeValidity
+impl serde_core::ser::Serialize for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeValidity where vantadb::MemoryScopeValidity: core::default::Default
+pub fn vantadb::MemoryScopeValidity::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeValidity
+impl core::marker::Send for vantadb::MemoryScopeValidity
+impl core::marker::Sync for vantadb::MemoryScopeValidity
+impl core::marker::Unpin for vantadb::MemoryScopeValidity
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeValidity
 pub struct vantadb::sdk::MemorySearchHit
 pub vantadb::sdk::MemorySearchHit::explanation: core::option::Option<vantadb::SearchExplanationHit>
 pub vantadb::sdk::MemorySearchHit::record: vantadb::MemoryRecord
@@ -6955,6 +7777,10 @@ impl core::fmt::Debug for vantadb::MergeResult
 pub fn vantadb::MergeResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for vantadb::MergeResult
 impl core::marker::StructuralPartialEq for vantadb::MergeResult
+impl serde_core::ser::Serialize for vantadb::MergeResult
+pub fn vantadb::MergeResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MergeResult
+pub fn vantadb::MergeResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for vantadb::MergeResult
 impl core::marker::Send for vantadb::MergeResult
 impl core::marker::Sync for vantadb::MergeResult
@@ -7101,6 +7927,8 @@ pub vantadb::sdk::OperationalMetrics::planner_text_only_queries: u64
 pub vantadb::sdk::OperationalMetrics::planner_vector_only_queries: u64
 pub vantadb::sdk::OperationalMetrics::process_rss_bytes: u64
 pub vantadb::sdk::OperationalMetrics::process_virtual_bytes: u64
+pub vantadb::sdk::OperationalMetrics::quarantine_overdue_records: u64
+pub vantadb::sdk::OperationalMetrics::quarantined_records: u64
 pub vantadb::sdk::OperationalMetrics::recall_hit_count: u64
 pub vantadb::sdk::OperationalMetrics::recall_latency_ms: u64
 pub vantadb::sdk::OperationalMetrics::recall_strategy: u64
@@ -7144,6 +7972,8 @@ impl core::panic::unwind_safe::UnwindSafe for vantadb::OperationalMetrics
 pub struct vantadb::sdk::PermDecision
 pub vantadb::sdk::PermDecision::allowed: bool
 pub vantadb::sdk::PermDecision::reason: alloc::string::String
+impl vantadb::entity::checker::PermDecision
+pub fn vantadb::entity::checker::PermDecision::permits_bulk_read(&self) -> bool
 impl core::clone::Clone for vantadb::entity::checker::PermDecision
 pub fn vantadb::entity::checker::PermDecision::clone(&self) -> Self
 impl core::cmp::Eq for vantadb::entity::checker::PermDecision
@@ -7614,6 +8444,7 @@ pub const vantadb::sdk::FIELD_PAYLOAD: &str
 pub const vantadb::sdk::FIELD_UPDATED_AT_MS: &str
 pub const vantadb::sdk::FIELD_VERSION: &str
 pub const vantadb::sdk::MAX_DERIVATION_DEPTH: usize
+pub const vantadb::sdk::MAX_FILTER_ANY_BRANCHES: usize
 pub fn vantadb::sdk::connect(&str) -> vantadb::error::Result<vantadb::Embedded>
 pub fn vantadb::sdk::default_confidence() -> f32
 pub fn vantadb::sdk::export_line_from_record(vantadb::MemoryRecord) -> vantadb::sdk::MemoryExportLine
@@ -8063,6 +8894,7 @@ pub fn vantadb::storage::IndexReader::node_view(&self, u128) -> core::option::Op
 pub fn vantadb::storage::IndexReader::scan_entries(&self) -> alloc::vec::Vec<(u128, u64, u32)>
 pub fn vantadb::storage::IndexReader::search(&self, &[f32], &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::storage::IndexReader::search_nearest(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreRef>) -> alloc::vec::Vec<(u128, f32)>
+pub fn vantadb::storage::IndexReader::search_nearest_with_access(&self, &[f32], core::option::Option<&[u64]>, core::option::Option<(&[u8], f32)>, &vantadb::index::FilterBitset, usize, core::option::Option<&dyn vantadb::index_port::VectorStoreAccess>, vantadb::DistanceMetric) -> alloc::vec::Vec<(u128, f32)>
 pub fn vantadb::storage::IndexReader::search_with_method(&self, vantadb::index_port::IndexType, &[f32], &vantadb::index::FilterBitset, usize, vantadb::DistanceMetric) -> vantadb::error::Result<alloc::vec::Vec<(u128, f32)>>
 pub fn vantadb::storage::IndexReader::storage_offset_of(&self, u128) -> core::option::Option<u64>
 pub fn vantadb::storage::IndexReader::stored_vector(&self, u128) -> core::option::Option<vantadb::VectorRepresentations>
@@ -8100,6 +8932,16 @@ impl core::marker::Unpin for vantadb::storage::IndexRebuildReport
 impl core::marker::UnsafeUnpin for vantadb::storage::IndexRebuildReport
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::storage::IndexRebuildReport
 impl core::panic::unwind_safe::UnwindSafe for vantadb::storage::IndexRebuildReport
+pub struct vantadb::storage::LockedVectorStore<'a>(_)
+impl vantadb::index_port::VectorStoreAccess for vantadb::storage::LockedVectorStore<'_>
+pub fn vantadb::storage::LockedVectorStore<'_>::with_store(&self, &mut dyn core::ops::function::FnMut(&dyn vantadb::index_port::VectorStoreRef))
+impl<'a> core::marker::Freeze for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::Send for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::Sync for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::Unpin for vantadb::storage::LockedVectorStore<'a>
+impl<'a> core::marker::UnsafeUnpin for vantadb::storage::LockedVectorStore<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for vantadb::storage::LockedVectorStore<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for vantadb::storage::LockedVectorStore<'a>
 pub struct vantadb::storage::MemoryStats
 pub vantadb::storage::MemoryStats::cache_entries: usize
 pub vantadb::storage::MemoryStats::eviction_bytes: u64
@@ -8219,6 +9061,7 @@ pub fn vantadb::storage::StorageEngine::config(&self) -> &vantadb::config::Confi
 pub fn vantadb::storage::StorageEngine::config_mut(&mut self) -> &mut vantadb::config::Config
 pub fn vantadb::storage::StorageEngine::data_dir(&self) -> &std::path::Path
 pub fn vantadb::storage::StorageEngine::is_read_only(&self) -> bool
+pub fn vantadb::storage::StorageEngine::vector_store_access(&self, usize) -> vantadb::storage::LockedVectorStore<'_>
 pub fn vantadb::storage::StorageEngine::vector_store_read(&self, usize) -> parking_lot::rwlock::RwLockReadGuard<'_, vantadb::storage::vfile::File>
 impl vantadb::storage::StorageEngine
 pub fn vantadb::storage::StorageEngine::create_snapshot(&self, &str) -> vantadb::error::Result<vantadb::storage::FsSnapshot>
@@ -8280,6 +9123,7 @@ impl core::marker::Unpin for vantadb::VacuumReport
 impl core::marker::UnsafeUnpin for vantadb::VacuumReport
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::VacuumReport
 impl core::panic::unwind_safe::UnwindSafe for vantadb::VacuumReport
+pub fn vantadb::storage::validate_index_root(&str) -> vantadb::error::Result<std::path::PathBuf>
 pub mod vantadb::sync_ext
 pub trait vantadb::sync_ext::MutexExt<T>
 pub fn vantadb::sync_ext::MutexExt::lock_mutex(&self) -> std::sync::poison::mutex::MutexGuard<'_, T>
@@ -8292,6 +9136,122 @@ impl<T> vantadb::sync_ext::RwLockExt<T> for std::sync::poison::rwlock::RwLock<T>
 pub fn std::sync::poison::rwlock::RwLock<T>::lock_rwlock(&self) -> std::sync::poison::rwlock::RwLockReadGuard<'_, T>
 pub fn std::sync::poison::rwlock::RwLock<T>::lock_rwlock_mut(&self) -> std::sync::poison::rwlock::RwLockWriteGuard<'_, T>
 pub mod vantadb::telemetry
+pub enum vantadb::telemetry::FallbackReason
+pub vantadb::telemetry::FallbackReason::Api
+pub vantadb::telemetry::FallbackReason::Dylib
+pub vantadb::telemetry::FallbackReason::Model
+impl core::clone::Clone for vantadb::telemetry::FallbackReason
+pub fn vantadb::telemetry::FallbackReason::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::telemetry::FallbackReason
+impl core::cmp::PartialEq for vantadb::telemetry::FallbackReason
+pub fn vantadb::telemetry::FallbackReason::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::telemetry::FallbackReason
+pub fn vantadb::telemetry::FallbackReason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::telemetry::FallbackReason
+impl core::marker::StructuralPartialEq for vantadb::telemetry::FallbackReason
+impl serde_core::ser::Serialize for vantadb::telemetry::FallbackReason
+pub fn vantadb::telemetry::FallbackReason::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::telemetry::FallbackReason
+impl core::marker::Send for vantadb::telemetry::FallbackReason
+impl core::marker::Sync for vantadb::telemetry::FallbackReason
+impl core::marker::Unpin for vantadb::telemetry::FallbackReason
+impl core::marker::UnsafeUnpin for vantadb::telemetry::FallbackReason
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::telemetry::FallbackReason
+impl core::panic::unwind_safe::UnwindSafe for vantadb::telemetry::FallbackReason
+pub enum vantadb::telemetry::FallbackSurface
+pub vantadb::telemetry::FallbackSurface::Cli
+pub vantadb::telemetry::FallbackSurface::Mcp
+impl core::clone::Clone for vantadb::telemetry::FallbackSurface
+pub fn vantadb::telemetry::FallbackSurface::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::telemetry::FallbackSurface
+impl core::cmp::PartialEq for vantadb::telemetry::FallbackSurface
+pub fn vantadb::telemetry::FallbackSurface::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::telemetry::FallbackSurface
+pub fn vantadb::telemetry::FallbackSurface::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::telemetry::FallbackSurface
+impl core::marker::StructuralPartialEq for vantadb::telemetry::FallbackSurface
+impl serde_core::ser::Serialize for vantadb::telemetry::FallbackSurface
+pub fn vantadb::telemetry::FallbackSurface::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::telemetry::FallbackSurface
+impl core::marker::Send for vantadb::telemetry::FallbackSurface
+impl core::marker::Sync for vantadb::telemetry::FallbackSurface
+impl core::marker::Unpin for vantadb::telemetry::FallbackSurface
+impl core::marker::UnsafeUnpin for vantadb::telemetry::FallbackSurface
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::telemetry::FallbackSurface
+impl core::panic::unwind_safe::UnwindSafe for vantadb::telemetry::FallbackSurface
+pub enum vantadb::telemetry::InstallChannel
+pub vantadb::telemetry::InstallChannel::Npm
+pub vantadb::telemetry::InstallChannel::OneLiner
+pub vantadb::telemetry::InstallChannel::Pip
+impl core::clone::Clone for vantadb::telemetry::InstallChannel
+pub fn vantadb::telemetry::InstallChannel::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::telemetry::InstallChannel
+impl core::cmp::PartialEq for vantadb::telemetry::InstallChannel
+pub fn vantadb::telemetry::InstallChannel::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::telemetry::InstallChannel
+pub fn vantadb::telemetry::InstallChannel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::telemetry::InstallChannel
+impl core::marker::StructuralPartialEq for vantadb::telemetry::InstallChannel
+impl serde_core::ser::Serialize for vantadb::telemetry::InstallChannel
+pub fn vantadb::telemetry::InstallChannel::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::telemetry::InstallChannel
+impl core::marker::Send for vantadb::telemetry::InstallChannel
+impl core::marker::Sync for vantadb::telemetry::InstallChannel
+impl core::marker::Unpin for vantadb::telemetry::InstallChannel
+impl core::marker::UnsafeUnpin for vantadb::telemetry::InstallChannel
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::telemetry::InstallChannel
+impl core::panic::unwind_safe::UnwindSafe for vantadb::telemetry::InstallChannel
+pub enum vantadb::telemetry::RecallMode
+pub vantadb::telemetry::RecallMode::Hybrid
+pub vantadb::telemetry::RecallMode::Text
+pub vantadb::telemetry::RecallMode::Vector
+impl core::clone::Clone for vantadb::telemetry::RecallMode
+pub fn vantadb::telemetry::RecallMode::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::telemetry::RecallMode
+impl core::cmp::PartialEq for vantadb::telemetry::RecallMode
+pub fn vantadb::telemetry::RecallMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::telemetry::RecallMode
+pub fn vantadb::telemetry::RecallMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::telemetry::RecallMode
+impl core::marker::StructuralPartialEq for vantadb::telemetry::RecallMode
+impl serde_core::ser::Serialize for vantadb::telemetry::RecallMode
+pub fn vantadb::telemetry::RecallMode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::telemetry::RecallMode
+impl core::marker::Send for vantadb::telemetry::RecallMode
+impl core::marker::Sync for vantadb::telemetry::RecallMode
+impl core::marker::Unpin for vantadb::telemetry::RecallMode
+impl core::marker::UnsafeUnpin for vantadb::telemetry::RecallMode
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::telemetry::RecallMode
+impl core::panic::unwind_safe::UnwindSafe for vantadb::telemetry::RecallMode
+pub enum vantadb::telemetry::TelemetryEvent
+pub vantadb::telemetry::TelemetryEvent::FallbackUsed
+pub vantadb::telemetry::TelemetryEvent::FallbackUsed::reason: vantadb::telemetry::FallbackReason
+pub vantadb::telemetry::TelemetryEvent::FallbackUsed::surface: core::option::Option<vantadb::telemetry::FallbackSurface>
+pub vantadb::telemetry::TelemetryEvent::FirstRecall
+pub vantadb::telemetry::TelemetryEvent::FirstRecall::latency_ms: u64
+pub vantadb::telemetry::TelemetryEvent::FirstRecall::mode: vantadb::telemetry::RecallMode
+pub vantadb::telemetry::TelemetryEvent::InstallCompleted
+pub vantadb::telemetry::TelemetryEvent::InstallCompleted::arch: &'static str
+pub vantadb::telemetry::TelemetryEvent::InstallCompleted::channel: vantadb::telemetry::InstallChannel
+pub vantadb::telemetry::TelemetryEvent::InstallCompleted::os: &'static str
+pub vantadb::telemetry::TelemetryEvent::InstallCompleted::version: &'static str
+impl core::clone::Clone for vantadb::telemetry::TelemetryEvent
+pub fn vantadb::telemetry::TelemetryEvent::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::telemetry::TelemetryEvent
+impl core::cmp::PartialEq for vantadb::telemetry::TelemetryEvent
+pub fn vantadb::telemetry::TelemetryEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::telemetry::TelemetryEvent
+pub fn vantadb::telemetry::TelemetryEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::telemetry::TelemetryEvent
+impl serde_core::ser::Serialize for vantadb::telemetry::TelemetryEvent
+pub fn vantadb::telemetry::TelemetryEvent::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::telemetry::TelemetryEvent
+impl core::marker::Send for vantadb::telemetry::TelemetryEvent
+impl core::marker::Sync for vantadb::telemetry::TelemetryEvent
+impl core::marker::Unpin for vantadb::telemetry::TelemetryEvent
+impl core::marker::UnsafeUnpin for vantadb::telemetry::TelemetryEvent
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::telemetry::TelemetryEvent
+impl core::panic::unwind_safe::UnwindSafe for vantadb::telemetry::TelemetryEvent
 pub struct vantadb::telemetry::TelemetryPayload
 pub vantadb::telemetry::TelemetryPayload::arch: &'static str
 pub vantadb::telemetry::TelemetryPayload::engine_version: &'static str
@@ -8318,10 +9278,15 @@ impl core::marker::Unpin for vantadb::telemetry::TelemetryPayload
 impl core::marker::UnsafeUnpin for vantadb::telemetry::TelemetryPayload
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::telemetry::TelemetryPayload
 impl core::panic::unwind_safe::UnwindSafe for vantadb::telemetry::TelemetryPayload
+pub const vantadb::telemetry::MAX_TELEMETRY_EVENTS_BYTES: u64
+pub const vantadb::telemetry::TELEMETRY_EVENTS_FILE: &str
+pub const vantadb::telemetry::TELEMETRY_EVENT_SCHEMA_VERSION: &str
 pub fn vantadb::telemetry::build_telemetry_payload(&str, u64) -> core::option::Option<vantadb::telemetry::TelemetryPayload>
 pub fn vantadb::telemetry::build_telemetry_payload_from(core::option::Option<&str>, core::option::Option<&str>, &str, u64) -> core::option::Option<vantadb::telemetry::TelemetryPayload>
+pub fn vantadb::telemetry::is_local_logging_enabled_from(core::option::Option<&str>, core::option::Option<&str>) -> bool
 pub fn vantadb::telemetry::is_telemetry_enabled() -> bool
 pub fn vantadb::telemetry::is_telemetry_enabled_from(core::option::Option<&str>, core::option::Option<&str>) -> bool
+pub fn vantadb::telemetry::record_event(vantadb::telemetry::TelemetryEvent)
 pub mod vantadb::utils
 pub mod vantadb::utils::confidence_metrics
 pub struct vantadb::utils::confidence_metrics::OriginCollisionTracker
@@ -8531,6 +9496,26 @@ impl core::marker::Unpin for vantadb::wal::WalRecord
 impl core::marker::UnsafeUnpin for vantadb::wal::WalRecord
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wal::WalRecord
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wal::WalRecord
+#[non_exhaustive] pub struct vantadb::wal::WalChainReport
+pub vantadb::wal::WalChainReport::limits: alloc::vec::Vec<alloc::string::String>
+pub vantadb::wal::WalChainReport::ok: bool
+pub vantadb::wal::WalChainReport::shard_coherence_error: core::option::Option<alloc::string::String>
+pub vantadb::wal::WalChainReport::shard_counts_coherent: bool
+pub vantadb::wal::WalChainReport::shards: alloc::vec::Vec<vantadb::wal::WalShardReport>
+pub vantadb::wal::WalChainReport::wal: alloc::string::String
+impl core::clone::Clone for vantadb::wal::WalChainReport
+pub fn vantadb::wal::WalChainReport::clone(&self) -> Self
+impl core::fmt::Debug for vantadb::wal::WalChainReport
+pub fn vantadb::wal::WalChainReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for vantadb::wal::WalChainReport
+pub fn vantadb::wal::WalChainReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::wal::WalChainReport
+impl core::marker::Send for vantadb::wal::WalChainReport
+impl core::marker::Sync for vantadb::wal::WalChainReport
+impl core::marker::Unpin for vantadb::wal::WalChainReport
+impl core::marker::UnsafeUnpin for vantadb::wal::WalChainReport
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wal::WalChainReport
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wal::WalChainReport
 pub struct vantadb::wal::WalHeader
 pub vantadb::wal::WalHeader::base: vantadb::binary_header::Header
 pub vantadb::wal::WalHeader::crc: u32
@@ -8582,6 +9567,28 @@ impl core::marker::Unpin for vantadb::wal::WalReader
 impl core::marker::UnsafeUnpin for vantadb::wal::WalReader
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wal::WalReader
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wal::WalReader
+#[non_exhaustive] pub struct vantadb::wal::WalShardReport
+pub vantadb::wal::WalShardReport::format_version: u16
+pub vantadb::wal::WalShardReport::offset: core::option::Option<u64>
+pub vantadb::wal::WalShardReport::ok: bool
+pub vantadb::wal::WalShardReport::path: alloc::string::String
+pub vantadb::wal::WalShardReport::reason: core::option::Option<alloc::string::String>
+pub vantadb::wal::WalShardReport::record: core::option::Option<u64>
+pub vantadb::wal::WalShardReport::records: u64
+pub vantadb::wal::WalShardReport::status: alloc::string::String
+impl core::clone::Clone for vantadb::wal::WalShardReport
+pub fn vantadb::wal::WalShardReport::clone(&self) -> Self
+impl core::fmt::Debug for vantadb::wal::WalShardReport
+pub fn vantadb::wal::WalShardReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for vantadb::wal::WalShardReport
+pub fn vantadb::wal::WalShardReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for vantadb::wal::WalShardReport
+impl core::marker::Send for vantadb::wal::WalShardReport
+impl core::marker::Sync for vantadb::wal::WalShardReport
+impl core::marker::Unpin for vantadb::wal::WalShardReport
+impl core::marker::UnsafeUnpin for vantadb::wal::WalShardReport
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wal::WalShardReport
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wal::WalShardReport
 pub struct vantadb::wal::WalWriter
 pub vantadb::wal::WalWriter::sync_mode: vantadb::config::SyncMode
 impl vantadb::wal::WalWriter
@@ -8594,6 +9601,8 @@ pub fn vantadb::wal::WalWriter::path(&self) -> &std::path::Path
 pub fn vantadb::wal::WalWriter::record_count(&self) -> u64
 pub fn vantadb::wal::WalWriter::rotate(self, vantadb::config::SyncMode) -> vantadb::error::Result<Self>
 pub fn vantadb::wal::WalWriter::sync(&mut self) -> vantadb::error::Result<()>
+impl core::ops::drop::Drop for vantadb::wal::WalWriter
+pub fn vantadb::wal::WalWriter::drop(&mut self)
 impl core::marker::Freeze for vantadb::wal::WalWriter
 impl core::marker::Send for vantadb::wal::WalWriter
 impl core::marker::Sync for vantadb::wal::WalWriter
@@ -8617,6 +9626,8 @@ pub struct vantadb::wiki::ingestors::CsvIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::CsvIngestor
@@ -8624,10 +9635,38 @@ impl core::marker::Unpin for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::CsvIngestor
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::CsvIngestor
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::CsvIngestor
+pub struct vantadb::wiki::ingestors::DocxIngestor
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::DocxIngestor
+pub fn vantadb::wiki::ingestors::DocxIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::render(&self, &str) -> alloc::string::String
+impl core::marker::Freeze for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::Send for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::Sync for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::Unpin for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::DocxIngestor
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::DocxIngestor
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::DocxIngestor
+pub struct vantadb::wiki::ingestors::HtmlIngestor
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
+pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
+impl core::marker::Freeze for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::Send for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::Sync for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::Unpin for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::HtmlIngestor
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::HtmlIngestor
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::HtmlIngestor
 pub struct vantadb::wiki::ingestors::JsonIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::JsonIngestor
@@ -8639,6 +9678,8 @@ pub struct vantadb::wiki::ingestors::MdIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::MdIngestor
@@ -8646,10 +9687,25 @@ impl core::marker::Unpin for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::MdIngestor
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::MdIngestor
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::MdIngestor
+pub struct vantadb::wiki::ingestors::PdfIngestor
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::PdfIngestor
+pub fn vantadb::wiki::ingestors::PdfIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::render(&self, &str) -> alloc::string::String
+impl core::marker::Freeze for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::Send for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::Sync for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::Unpin for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::PdfIngestor
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::PdfIngestor
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::PdfIngestor
 pub struct vantadb::wiki::ingestors::TxtIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::TxtIngestor
@@ -8663,18 +9719,43 @@ pub const vantadb::wiki::ingestors::META_SOURCE: &str
 pub trait vantadb::wiki::ingestors::Ingestor: core::marker::Send + core::marker::Sync
 pub fn vantadb::wiki::ingestors::Ingestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::Ingestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::Ingestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::Ingestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::DocxIngestor
+pub fn vantadb::wiki::ingestors::DocxIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::render(&self, &str) -> alloc::string::String
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
+pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::PdfIngestor
+pub fn vantadb::wiki::ingestors::PdfIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 pub fn vantadb::wiki::ingestors::default_ingestors() -> alloc::vec::Vec<alloc::boxed::Box<dyn vantadb::wiki::ingestors::Ingestor>>
 pub fn vantadb::wiki::ingestors::scan_ingestable_sources(&std::path::Path, &str, &[alloc::boxed::Box<dyn vantadb::wiki::ingestors::Ingestor>]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
 pub mod vantadb::wiki::sources
@@ -8841,6 +9922,8 @@ pub struct vantadb::wiki::CsvIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::CsvIngestor
@@ -8848,10 +9931,38 @@ impl core::marker::Unpin for vantadb::wiki::ingestors::CsvIngestor
 impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::CsvIngestor
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::CsvIngestor
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::CsvIngestor
+pub struct vantadb::wiki::DocxIngestor
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::DocxIngestor
+pub fn vantadb::wiki::ingestors::DocxIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::render(&self, &str) -> alloc::string::String
+impl core::marker::Freeze for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::Send for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::Sync for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::Unpin for vantadb::wiki::ingestors::DocxIngestor
+impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::DocxIngestor
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::DocxIngestor
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::DocxIngestor
+pub struct vantadb::wiki::HtmlIngestor
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
+pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
+impl core::marker::Freeze for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::Send for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::Sync for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::Unpin for vantadb::wiki::ingestors::HtmlIngestor
+impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::HtmlIngestor
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::HtmlIngestor
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::HtmlIngestor
 pub struct vantadb::wiki::JsonIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::JsonIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::JsonIngestor
@@ -8863,6 +9974,8 @@ pub struct vantadb::wiki::MdIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::MdIngestor
@@ -8870,6 +9983,19 @@ impl core::marker::Unpin for vantadb::wiki::ingestors::MdIngestor
 impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::MdIngestor
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::MdIngestor
 impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::MdIngestor
+pub struct vantadb::wiki::PdfIngestor
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::PdfIngestor
+pub fn vantadb::wiki::ingestors::PdfIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::render(&self, &str) -> alloc::string::String
+impl core::marker::Freeze for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::Send for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::Sync for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::Unpin for vantadb::wiki::ingestors::PdfIngestor
+impl core::marker::UnsafeUnpin for vantadb::wiki::ingestors::PdfIngestor
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::wiki::ingestors::PdfIngestor
+impl core::panic::unwind_safe::UnwindSafe for vantadb::wiki::ingestors::PdfIngestor
 pub struct vantadb::wiki::SourceFile
 pub vantadb::wiki::SourceFile::content: alloc::string::String
 pub vantadb::wiki::SourceFile::rel_path: alloc::string::String
@@ -8891,6 +10017,8 @@ pub struct vantadb::wiki::TxtIngestor
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 impl core::marker::Freeze for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Send for vantadb::wiki::ingestors::TxtIngestor
 impl core::marker::Sync for vantadb::wiki::ingestors::TxtIngestor
@@ -8984,18 +10112,43 @@ pub const vantadb::wiki::SOURCE_CHAR_BUDGET: usize
 pub trait vantadb::wiki::Ingestor: core::marker::Send + core::marker::Sync
 pub fn vantadb::wiki::Ingestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::Ingestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::Ingestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::Ingestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::CsvIngestor
 pub fn vantadb::wiki::ingestors::CsvIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::CsvIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::CsvIngestor::render(&self, &str) -> alloc::string::String
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::DocxIngestor
+pub fn vantadb::wiki::ingestors::DocxIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::DocxIngestor::render(&self, &str) -> alloc::string::String
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::HtmlIngestor
+pub fn vantadb::wiki::ingestors::HtmlIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::HtmlIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::JsonIngestor
 pub fn vantadb::wiki::ingestors::JsonIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::JsonIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::JsonIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::MdIngestor
 pub fn vantadb::wiki::ingestors::MdIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::MdIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::MdIngestor::render(&self, &str) -> alloc::string::String
+impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::PdfIngestor
+pub fn vantadb::wiki::ingestors::PdfIngestor::extensions(&self) -> &'static [&'static str]
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::PdfIngestor::render(&self, &str) -> alloc::string::String
 impl vantadb::wiki::ingestors::Ingestor for vantadb::wiki::ingestors::TxtIngestor
 pub fn vantadb::wiki::ingestors::TxtIngestor::extensions(&self) -> &'static [&'static str]
 pub fn vantadb::wiki::ingestors::TxtIngestor::ingest(&self, &str, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::ingest_bytes(&self, &str, &str, &[u8]) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryInput>>
+pub fn vantadb::wiki::ingestors::TxtIngestor::render(&self, &str) -> alloc::string::String
 pub fn vantadb::wiki::canonical_path(&str, &str) -> alloc::string::String
 pub fn vantadb::wiki::chunk_text(&str, usize, usize) -> alloc::vec::Vec<alloc::string::String>
 pub fn vantadb::wiki::default_ingestors() -> alloc::vec::Vec<alloc::boxed::Box<dyn vantadb::wiki::ingestors::Ingestor>>
@@ -9075,6 +10228,26 @@ impl core::marker::Unpin for vantadb::ConfidenceClass
 impl core::marker::UnsafeUnpin for vantadb::ConfidenceClass
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ConfidenceClass
 impl core::panic::unwind_safe::UnwindSafe for vantadb::ConfidenceClass
+#[non_exhaustive] pub enum vantadb::ContentKind
+pub vantadb::ContentKind::Content
+pub vantadb::ContentKind::Instruction
+pub vantadb::ContentKind::Unclassified
+impl core::clone::Clone for vantadb::ContentKind
+pub fn vantadb::ContentKind::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ContentKind
+impl core::cmp::PartialEq for vantadb::ContentKind
+pub fn vantadb::ContentKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::ContentKind
+pub fn vantadb::ContentKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ContentKind
+impl core::marker::StructuralPartialEq for vantadb::ContentKind
+impl core::marker::Freeze for vantadb::ContentKind
+impl core::marker::Send for vantadb::ContentKind
+impl core::marker::Sync for vantadb::ContentKind
+impl core::marker::Unpin for vantadb::ContentKind
+impl core::marker::UnsafeUnpin for vantadb::ContentKind
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ContentKind
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ContentKind
 pub enum vantadb::DedupPolicy
 pub vantadb::DedupPolicy::Exact
 pub vantadb::DedupPolicy::Off
@@ -9130,6 +10303,10 @@ impl core::marker::UnsafeUnpin for vantadb::DistanceMetric
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::DistanceMetric
 impl core::panic::unwind_safe::UnwindSafe for vantadb::DistanceMetric
 #[non_exhaustive] pub enum vantadb::Error
+pub vantadb::Error::AdmissionRejected
+pub vantadb::Error::AdmissionRejected::code: vantadb::admission::RejectionCode
+pub vantadb::Error::AdmissionRejected::detail: alloc::string::String
+pub vantadb::Error::AdmissionRejected::field: core::option::Option<alloc::string::String>
 pub vantadb::Error::Backend(vantadb::error::ChainedError)
 pub vantadb::Error::Backup(vantadb::error::ChainedError)
 pub vantadb::Error::Cli(vantadb::error::ChainedError)
@@ -9227,6 +10404,7 @@ impl core::marker::UnsafeUnpin for vantadb::error::Error
 impl !core::panic::unwind_safe::RefUnwindSafe for vantadb::error::Error
 impl !core::panic::unwind_safe::UnwindSafe for vantadb::error::Error
 pub enum vantadb::FieldValue
+pub vantadb::FieldValue::Array(alloc::vec::Vec<vantadb::FieldValue>)
 pub vantadb::FieldValue::Bool(bool)
 pub vantadb::FieldValue::DateTime(jiff::timestamp::Timestamp)
 pub vantadb::FieldValue::Float(f64)
@@ -9236,6 +10414,7 @@ pub vantadb::FieldValue::ListDateTime(alloc::vec::Vec<jiff::timestamp::Timestamp
 pub vantadb::FieldValue::ListFloat(alloc::vec::Vec<f64>)
 pub vantadb::FieldValue::ListInt(alloc::vec::Vec<i64>)
 pub vantadb::FieldValue::ListString(alloc::vec::Vec<alloc::string::String>)
+pub vantadb::FieldValue::Map(alloc::collections::btree::map::BTreeMap<alloc::string::String, vantadb::FieldValue>)
 pub vantadb::FieldValue::Null
 pub vantadb::FieldValue::String(alloc::string::String)
 impl vantadb::FieldValue
@@ -9268,6 +10447,29 @@ impl core::marker::Unpin for vantadb::FieldValue
 impl core::marker::UnsafeUnpin for vantadb::FieldValue
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::FieldValue
 impl core::panic::unwind_safe::UnwindSafe for vantadb::FieldValue
+#[non_exhaustive] pub enum vantadb::FilterAny
+pub vantadb::FilterAny::Any(alloc::vec::Vec<vantadb::MemoryFilter>)
+impl vantadb::FilterAny
+pub fn vantadb::FilterAny::branches(&self) -> &[vantadb::MemoryFilter]
+pub fn vantadb::FilterAny::validate(&self) -> vantadb::error::Result<()>
+impl core::clone::Clone for vantadb::FilterAny
+pub fn vantadb::FilterAny::clone(&self) -> Self
+impl core::cmp::PartialEq for vantadb::FilterAny
+pub fn vantadb::FilterAny::eq(&self, &Self) -> bool
+impl core::fmt::Debug for vantadb::FilterAny
+pub fn vantadb::FilterAny::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::FilterAny
+impl serde_core::ser::Serialize for vantadb::FilterAny
+pub fn vantadb::FilterAny::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::FilterAny
+pub fn vantadb::FilterAny::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::FilterAny
+impl core::marker::Send for vantadb::FilterAny
+impl core::marker::Sync for vantadb::FilterAny
+impl core::marker::Unpin for vantadb::FilterAny
+impl core::marker::UnsafeUnpin for vantadb::FilterAny
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::FilterAny
+impl core::panic::unwind_safe::UnwindSafe for vantadb::FilterAny
 pub enum vantadb::FilterOp
 pub vantadb::FilterOp::Eq
 pub vantadb::FilterOp::Gt
@@ -9356,6 +10558,10 @@ impl core::fmt::Debug for vantadb::MergeOutcome
 pub fn vantadb::MergeOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for vantadb::MergeOutcome
 impl core::marker::StructuralPartialEq for vantadb::MergeOutcome
+impl serde_core::ser::Serialize for vantadb::MergeOutcome
+pub fn vantadb::MergeOutcome::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MergeOutcome
+pub fn vantadb::MergeOutcome::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for vantadb::MergeOutcome
 impl core::marker::Send for vantadb::MergeOutcome
 impl core::marker::Sync for vantadb::MergeOutcome
@@ -9469,6 +10675,111 @@ impl core::marker::Unpin for vantadb::RuntimeProfile
 impl core::marker::UnsafeUnpin for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::RuntimeProfile
 impl core::panic::unwind_safe::UnwindSafe for vantadb::RuntimeProfile
+#[non_exhaustive] pub enum vantadb::ScopeAuthority
+pub vantadb::ScopeAuthority::Owner
+pub vantadb::ScopeAuthority::Reader
+pub vantadb::ScopeAuthority::Writer
+impl core::clone::Clone for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeAuthority
+impl core::cmp::PartialEq for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeAuthority
+impl core::marker::StructuralPartialEq for vantadb::ScopeAuthority
+impl serde_core::ser::Serialize for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeAuthority
+pub fn vantadb::ScopeAuthority::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeAuthority
+impl core::marker::Send for vantadb::ScopeAuthority
+impl core::marker::Sync for vantadb::ScopeAuthority
+impl core::marker::Unpin for vantadb::ScopeAuthority
+impl core::marker::UnsafeUnpin for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeAuthority
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeAuthority
+#[non_exhaustive] pub enum vantadb::ScopeRetentionPolicy
+pub vantadb::ScopeRetentionPolicy::Archive
+pub vantadb::ScopeRetentionPolicy::Expire
+pub vantadb::ScopeRetentionPolicy::Keep
+impl core::clone::Clone for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeRetentionPolicy
+impl core::cmp::PartialEq for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeRetentionPolicy
+impl core::marker::StructuralPartialEq for vantadb::ScopeRetentionPolicy
+impl serde_core::ser::Serialize for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeRetentionPolicy
+pub fn vantadb::ScopeRetentionPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeRetentionPolicy
+impl core::marker::Send for vantadb::ScopeRetentionPolicy
+impl core::marker::Sync for vantadb::ScopeRetentionPolicy
+impl core::marker::Unpin for vantadb::ScopeRetentionPolicy
+impl core::marker::UnsafeUnpin for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeRetentionPolicy
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeRetentionPolicy
+#[non_exhaustive] pub enum vantadb::ScopeTrust
+pub vantadb::ScopeTrust::Authoritative
+pub vantadb::ScopeTrust::Unverified
+pub vantadb::ScopeTrust::Verified
+impl core::clone::Clone for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeTrust
+impl core::cmp::PartialEq for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeTrust
+impl core::marker::StructuralPartialEq for vantadb::ScopeTrust
+impl serde_core::ser::Serialize for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeTrust
+pub fn vantadb::ScopeTrust::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeTrust
+impl core::marker::Send for vantadb::ScopeTrust
+impl core::marker::Sync for vantadb::ScopeTrust
+impl core::marker::Unpin for vantadb::ScopeTrust
+impl core::marker::UnsafeUnpin for vantadb::ScopeTrust
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeTrust
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeTrust
+#[non_exhaustive] pub enum vantadb::ScopeVisibility
+pub vantadb::ScopeVisibility::Org
+pub vantadb::ScopeVisibility::Private
+pub vantadb::ScopeVisibility::Public
+pub vantadb::ScopeVisibility::Team
+impl core::clone::Clone for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::ScopeVisibility
+impl core::cmp::PartialEq for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::default() -> Self
+impl core::fmt::Debug for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for vantadb::ScopeVisibility
+impl core::marker::StructuralPartialEq for vantadb::ScopeVisibility
+impl serde_core::ser::Serialize for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::ScopeVisibility
+pub fn vantadb::ScopeVisibility::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::ScopeVisibility
+impl core::marker::Send for vantadb::ScopeVisibility
+impl core::marker::Sync for vantadb::ScopeVisibility
+impl core::marker::Unpin for vantadb::ScopeVisibility
+impl core::marker::UnsafeUnpin for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::ScopeVisibility
+impl core::panic::unwind_safe::UnwindSafe for vantadb::ScopeVisibility
 pub enum vantadb::StorageTier
 pub vantadb::StorageTier::Cold
 pub vantadb::StorageTier::Hot
@@ -9492,7 +10803,8 @@ impl core::marker::Unpin for vantadb::StorageTier
 impl core::marker::UnsafeUnpin for vantadb::StorageTier
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::StorageTier
 impl core::panic::unwind_safe::UnwindSafe for vantadb::StorageTier
-pub enum vantadb::Value
+#[non_exhaustive] pub enum vantadb::Value
+pub vantadb::Value::Array(alloc::vec::Vec<vantadb::Value>)
 pub vantadb::Value::Bool(bool)
 pub vantadb::Value::DateTime(jiff::timestamp::Timestamp)
 pub vantadb::Value::Float(f64)
@@ -9502,6 +10814,7 @@ pub vantadb::Value::ListDateTime(alloc::vec::Vec<jiff::timestamp::Timestamp>)
 pub vantadb::Value::ListFloat(alloc::vec::Vec<f64>)
 pub vantadb::Value::ListInt(alloc::vec::Vec<i64>)
 pub vantadb::Value::ListString(alloc::vec::Vec<alloc::string::String>)
+pub vantadb::Value::Map(alloc::collections::btree::map::BTreeMap<alloc::string::String, vantadb::Value>)
 pub vantadb::Value::Null
 pub vantadb::Value::String(alloc::string::String)
 impl vantadb::Value
@@ -9715,8 +11028,10 @@ pub vantadb::Config::max_blocking_threads: usize
 pub vantadb::Config::max_connections: usize
 pub vantadb::Config::max_namespace_bytes: core::option::Option<u64>
 pub vantadb::Config::max_namespace_records: core::option::Option<usize>
+pub vantadb::Config::max_quarantined_records: core::option::Option<usize>
 pub vantadb::Config::max_records_per_namespace: core::option::Option<u64>
 pub vantadb::Config::memory_default_ttl_ms: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
+pub vantadb::Config::memory_governance: vantadb::config::MemoryGovernanceCfg
 pub vantadb::Config::memory_limit: core::option::Option<u64>
 pub vantadb::Config::mmap_hnsw: bool
 pub vantadb::Config::openai_api_key: core::option::Option<alloc::string::String>
@@ -9746,6 +11061,7 @@ pub vantadb::Config::wal_shards: usize
 impl vantadb::config::Config
 pub fn vantadb::config::Config::eviction_cfg(&self) -> vantadb::config::EvictionCfg
 pub fn vantadb::config::Config::llm_cfg(&self) -> vantadb::config::LlmCfg
+pub fn vantadb::config::Config::memory_governance_cfg(&self) -> vantadb::config::MemoryGovernanceCfg
 pub fn vantadb::config::Config::pool_cfg(&self) -> vantadb::config::PoolCfg
 pub fn vantadb::config::Config::rbac_cfg(&self) -> vantadb::config::RbacCfg
 pub fn vantadb::config::Config::server_cfg(&self) -> vantadb::config::ServerCfg
@@ -9802,6 +11118,8 @@ impl core::convert::From<&vantadb::config::Config> for vantadb::config::Eviction
 pub fn vantadb::config::EvictionCfg::from(&vantadb::config::Config) -> Self
 impl core::convert::From<&vantadb::config::Config> for vantadb::config::LlmCfg
 pub fn vantadb::config::LlmCfg::from(&vantadb::config::Config) -> Self
+impl core::convert::From<&vantadb::config::Config> for vantadb::config::MemoryGovernanceCfg
+pub fn vantadb::config::MemoryGovernanceCfg::from(&vantadb::config::Config) -> Self
 impl core::convert::From<&vantadb::config::Config> for vantadb::config::PoolCfg
 pub fn vantadb::config::PoolCfg::from(&vantadb::config::Config) -> Self
 impl core::convert::From<&vantadb::config::Config> for vantadb::config::RbacCfg
@@ -9823,11 +11141,17 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantadb::config::Config
 impl core::panic::unwind_safe::UnwindSafe for vantadb::config::Config
 pub struct vantadb::Edge
 pub vantadb::Edge::created_at_ms: u64
+pub vantadb::Edge::invalid_at_ms: core::option::Option<u64>
 pub vantadb::Edge::label_id: u32
+pub vantadb::Edge::properties: vantadb::RelFields
 pub vantadb::Edge::reverse: bool
 pub vantadb::Edge::target: u128
+pub vantadb::Edge::valid_at_ms: u64
 pub vantadb::Edge::weight: f32
 impl vantadb::Edge
+pub fn vantadb::Edge::is_valid_at(&self, u64) -> bool
+pub fn vantadb::Edge::is_valid_in_range(&self, u64, u64) -> bool
+pub fn vantadb::Edge::mirror(&self, u128) -> vantadb::Edge
 pub fn vantadb::Edge::new(u128, u32) -> Self
 pub fn vantadb::Edge::reverse(u128, u32) -> Self
 pub fn vantadb::Edge::with_timestamp(u128, u32, u64) -> Self
@@ -9836,6 +11160,8 @@ impl core::clone::Clone for vantadb::Edge
 pub fn vantadb::Edge::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::Edge
 pub fn vantadb::Edge::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::Edge
+pub fn vantadb::Edge::default() -> Self
 impl core::fmt::Debug for vantadb::Edge
 pub fn vantadb::Edge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for vantadb::Edge
@@ -9852,14 +11178,19 @@ impl core::panic::unwind_safe::RefUnwindSafe for vantadb::Edge
 impl core::panic::unwind_safe::UnwindSafe for vantadb::Edge
 pub struct vantadb::EdgeRecord
 pub vantadb::EdgeRecord::created_at_ms: u64
+pub vantadb::EdgeRecord::invalid_at_ms: core::option::Option<u64>
 pub vantadb::EdgeRecord::label: alloc::string::String
+pub vantadb::EdgeRecord::properties: vantadb::Fields
 pub vantadb::EdgeRecord::reverse: bool
 pub vantadb::EdgeRecord::target: u128
+pub vantadb::EdgeRecord::valid_at_ms: u64
 pub vantadb::EdgeRecord::weight: f32
 impl core::clone::Clone for vantadb::EdgeRecord
 pub fn vantadb::EdgeRecord::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::EdgeRecord
 pub fn vantadb::EdgeRecord::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::EdgeRecord
+pub fn vantadb::EdgeRecord::default() -> Self
 impl core::fmt::Debug for vantadb::EdgeRecord
 pub fn vantadb::EdgeRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for vantadb::EdgeRecord
@@ -9879,11 +11210,14 @@ impl vantadb::Embedded
 pub fn vantadb::Embedded::add_edge(&self, u128, u128, &str, core::option::Option<f32>, core::option::Option<u64>) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::collect_graph_nodes(&self) -> vantadb::error::Result<alloc::vec::Vec<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::delete_node(&self, u128, &str) -> vantadb::error::Result<()>
+pub fn vantadb::Embedded::get_edge_evidence(&self, u128, u128, &str) -> vantadb::error::Result<core::option::Option<vantadb::sdk::EdgeEvidenceRecord>>
 pub fn vantadb::Embedded::get_node(&self, u128) -> vantadb::error::Result<core::option::Option<vantadb::NodeRecord>>
 pub fn vantadb::Embedded::insert_node(&self, vantadb::NodeInput) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::optimizer_config(&self) -> vantadb::storage::engine::SegmentOptimizerConfig
 pub fn vantadb::Embedded::pipeline(&self, vantadb::PipelineMode) -> vantadb::error::Result<vantadb::PipelineReport>
+pub fn vantadb::Embedded::put_edge_evidence(&self, u128, u128, &str, vantadb::sdk::EdgeEvidence) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::query(&self, &str) -> vantadb::error::Result<vantadb::QueryResult>
+pub fn vantadb::Embedded::reconcile_edge_evidence(&self) -> vantadb::error::Result<vantadb::sdk::EdgeEvidenceReport>
 pub fn vantadb::Embedded::remove_edge(&self, u128, u128, &str) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::restore_graph_nodes(&self, alloc::vec::Vec<vantadb::NodeRecord>) -> vantadb::error::Result<usize>
 pub fn vantadb::Embedded::set_optimizer_config(&mut self, vantadb::storage::engine::SegmentOptimizerConfig)
@@ -9916,6 +11250,7 @@ pub fn vantadb::Embedded::merge_record(&self, vantadb::MemoryRecord) -> vantadb:
 pub fn vantadb::Embedded::purge_expired(&self) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::put(&self, vantadb::MemoryInput) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::put_batch(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::put_batch_certified(&self, alloc::vec::Vec<vantadb::MemoryInput>) -> vantadb::error::Result<alloc::vec::Vec<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>>
 pub fn vantadb::Embedded::put_certified(&self, vantadb::MemoryInput) -> vantadb::error::Result<(vantadb::MemoryRecord, vantadb::attestation::WriteReceipt)>
 pub fn vantadb::Embedded::quarantine_apply(&self, &str, &str, core::option::Option<&str>) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::quarantine_promote(&self, &str, &str) -> vantadb::error::Result<vantadb::MemoryRecord>
@@ -9923,8 +11258,10 @@ pub fn vantadb::Embedded::quarantine_reject(&self, &str, &str) -> vantadb::error
 pub fn vantadb::Embedded::reinforce(&self, &str, &str, vantadb::ReinforceOutcome) -> vantadb::error::Result<vantadb::MemoryRecord>
 pub fn vantadb::Embedded::supersede(&self, &str, &str, &str) -> vantadb::error::Result<()>
 pub fn vantadb::Embedded::verify_purge_certificate(&self, &str) -> vantadb::error::Result<vantadb::attestation::PurgeCertificateVerification>
+pub fn vantadb::Embedded::verify_wal_chain(&self) -> vantadb::error::Result<vantadb::wal::WalChainReport>
 pub fn vantadb::Embedded::verify_write_receipt(&self, &str) -> vantadb::error::Result<vantadb::attestation::WriteReceiptVerification>
 pub fn vantadb::Embedded::versions(&self, &str, &str) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemoryRecord>>
+pub fn vantadb::Embedded::wal_records_written(&self) -> u64
 impl vantadb::Embedded
 pub fn vantadb::Embedded::capabilities(&self) -> vantadb::Capabilities
 pub fn vantadb::Embedded::compact_layout(&self) -> vantadb::error::Result<u64>
@@ -9957,9 +11294,12 @@ pub fn vantadb::Embedded::skill_store<'e>(&self, &'e vantadb::storage::StorageEn
 pub fn vantadb::Embedded::with_dedup_filter(self, alloc::rcs::arc::Arc<vantadb::utils::duplicate_prevention::DuplicatePreventionFilter>) -> Self
 impl vantadb::Embedded
 pub fn vantadb::Embedded::count(&self, &str, core::option::Option<vantadb::MemoryFilter>) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::count_with_filter_any(&self, &str, core::option::Option<vantadb::MemoryFilter>, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::delete_by_filter(&self, &str, vantadb::MemoryFilter) -> vantadb::error::Result<u64>
+pub fn vantadb::Embedded::delete_by_filter_with_any(&self, &str, vantadb::MemoryFilter, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<u64>
 pub fn vantadb::Embedded::list(&self, &str, vantadb::MemoryListOptions) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::list_namespaces(&self) -> vantadb::error::Result<alloc::vec::Vec<alloc::string::String>>
+pub fn vantadb::Embedded::list_with_filter_any(&self, &str, vantadb::MemoryListOptions, core::option::Option<vantadb::FilterAny>) -> vantadb::error::Result<vantadb::MemoryListPage>
 pub fn vantadb::Embedded::namespace_stats(&self, core::option::Option<u64>) -> vantadb::error::Result<vantadb::NamespaceStatsMap>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::ensure_indexes_current(&self) -> vantadb::error::Result<()>
@@ -9985,6 +11325,9 @@ pub fn vantadb::Embedded::graph_topological_sort(&self, &[u128]) -> vantadb::err
 impl vantadb::Embedded
 pub fn vantadb::Embedded::graph_degree_centrality(&self, &[u128]) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, (usize, usize)>>
 pub fn vantadb::Embedded::graph_page_rank(&self, &[u128], usize, f64, f64) -> vantadb::error::Result<std::collections::hash::map::HashMap<u128, f64>>
+impl vantadb::Embedded
+pub fn vantadb::Embedded::link_memory_to_code(&self, &str, &str, &str) -> vantadb::error::Result<core::option::Option<u128>>
+pub fn vantadb::Embedded::reconcile_code_links(&self, &str, &str) -> vantadb::error::Result<vantadb::sdk::CodeLinkReconcileReport>
 impl vantadb::Embedded
 pub fn vantadb::Embedded::search(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<alloc::vec::Vec<vantadb::MemorySearchHit>>
 pub fn vantadb::Embedded::search_page(&self, vantadb::MemorySearchRequest) -> vantadb::error::Result<vantadb::MemorySearchPage>
@@ -10209,12 +11552,15 @@ pub vantadb::MemoryInput::confidence: core::option::Option<f32>
 pub vantadb::MemoryInput::confidence_class: core::option::Option<vantadb::ConfidenceClass>
 pub vantadb::MemoryInput::dedup_policy: core::option::Option<vantadb::DedupPolicy>
 pub vantadb::MemoryInput::derived_from: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub vantadb::MemoryInput::expected_version: core::option::Option<u64>
 pub vantadb::MemoryInput::key: alloc::string::String
 pub vantadb::MemoryInput::merge_policy: core::option::Option<vantadb::sdk::MergePolicy>
 pub vantadb::MemoryInput::metadata: vantadb::MemoryMetadata
 pub vantadb::MemoryInput::namespace: alloc::string::String
 pub vantadb::MemoryInput::payload: alloc::string::String
 pub vantadb::MemoryInput::quarantine: bool
+pub vantadb::MemoryInput::quarantine_by: core::option::Option<alloc::string::String>
+pub vantadb::MemoryInput::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::MemoryInput::sparse_vector: core::option::Option<vantadb::SparseVector>
 pub vantadb::MemoryInput::ttl_ms: core::option::Option<u64>
 pub vantadb::MemoryInput::valid_at_ms: core::option::Option<u64>
@@ -10309,6 +11655,7 @@ pub vantadb::MemoryRecord::metadata: vantadb::MemoryMetadata
 pub vantadb::MemoryRecord::namespace: alloc::string::String
 pub vantadb::MemoryRecord::node_id: u128
 pub vantadb::MemoryRecord::payload: alloc::string::String
+pub vantadb::MemoryRecord::property_sources: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub vantadb::MemoryRecord::quarantine_reason: core::option::Option<alloc::string::String>
 pub vantadb::MemoryRecord::quarantine_review_due_ms: core::option::Option<u64>
 pub vantadb::MemoryRecord::quarantined_at_ms: core::option::Option<u64>
@@ -10322,11 +11669,16 @@ pub vantadb::MemoryRecord::vector: core::option::Option<alloc::vec::Vec<f32>>
 pub vantadb::MemoryRecord::version: u64
 impl vantadb::MemoryRecord
 pub fn vantadb::MemoryRecord::confidence_score(&self) -> core::option::Option<f32>
+pub fn vantadb::MemoryRecord::content_kind(&self) -> vantadb::ContentKind
 pub fn vantadb::MemoryRecord::is_ai_generated(&self) -> bool
 pub fn vantadb::MemoryRecord::is_valid_at(&self, u64) -> bool
+pub fn vantadb::MemoryRecord::origin(&self) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::prompt_hash(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::property_source(&self, &str) -> core::option::Option<&str>
 pub fn vantadb::MemoryRecord::synthesizer_model(&self) -> core::option::Option<&str>
+pub fn vantadb::MemoryRecord::track_property_source(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
 pub fn vantadb::MemoryRecord::validity_overlaps(&self, u64, u64) -> bool
+pub fn vantadb::MemoryRecord::with_property_source(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for vantadb::MemoryRecord
 pub fn vantadb::MemoryRecord::clone(&self) -> Self
 impl core::cmp::PartialEq for vantadb::MemoryRecord
@@ -10347,6 +11699,115 @@ impl core::marker::Unpin for vantadb::MemoryRecord
 impl core::marker::UnsafeUnpin for vantadb::MemoryRecord
 impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryRecord
 impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryRecord
+pub struct vantadb::MemoryScope
+pub vantadb::MemoryScope::agent: alloc::string::String
+pub vantadb::MemoryScope::authority: vantadb::ScopeAuthority
+pub vantadb::MemoryScope::org: alloc::string::String
+pub vantadb::MemoryScope::owner: alloc::string::String
+pub vantadb::MemoryScope::principal: alloc::string::String
+pub vantadb::MemoryScope::project: alloc::string::String
+pub vantadb::MemoryScope::provenance: vantadb::MemoryScopeProvenance
+pub vantadb::MemoryScope::retention: vantadb::MemoryScopeRetention
+pub vantadb::MemoryScope::session: alloc::string::String
+pub vantadb::MemoryScope::task: alloc::string::String
+pub vantadb::MemoryScope::tenant: alloc::string::String
+pub vantadb::MemoryScope::trust: vantadb::ScopeTrust
+pub vantadb::MemoryScope::validity: vantadb::MemoryScopeValidity
+pub vantadb::MemoryScope::visibility: vantadb::ScopeVisibility
+pub vantadb::MemoryScope::writer: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScope
+impl core::cmp::PartialEq for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScope
+impl serde_core::ser::Serialize for vantadb::MemoryScope
+pub fn vantadb::MemoryScope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScope where vantadb::MemoryScope: core::default::Default
+pub fn vantadb::MemoryScope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScope
+impl core::marker::Send for vantadb::MemoryScope
+impl core::marker::Sync for vantadb::MemoryScope
+impl core::marker::Unpin for vantadb::MemoryScope
+impl core::marker::UnsafeUnpin for vantadb::MemoryScope
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScope
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScope
+pub struct vantadb::MemoryScopeProvenance
+pub vantadb::MemoryScopeProvenance::derived_from: alloc::vec::Vec<alloc::string::String>
+pub vantadb::MemoryScopeProvenance::source: alloc::string::String
+impl core::clone::Clone for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeProvenance
+impl core::cmp::PartialEq for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeProvenance
+impl serde_core::ser::Serialize for vantadb::MemoryScopeProvenance
+pub fn vantadb::MemoryScopeProvenance::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeProvenance where vantadb::MemoryScopeProvenance: core::default::Default
+pub fn vantadb::MemoryScopeProvenance::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeProvenance
+impl core::marker::Send for vantadb::MemoryScopeProvenance
+impl core::marker::Sync for vantadb::MemoryScopeProvenance
+impl core::marker::Unpin for vantadb::MemoryScopeProvenance
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeProvenance
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeProvenance
+pub struct vantadb::MemoryScopeRetention
+pub vantadb::MemoryScopeRetention::policy: vantadb::ScopeRetentionPolicy
+pub vantadb::MemoryScopeRetention::ttl_ms: core::option::Option<u64>
+impl core::clone::Clone for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeRetention
+impl core::cmp::PartialEq for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeRetention
+impl serde_core::ser::Serialize for vantadb::MemoryScopeRetention
+pub fn vantadb::MemoryScopeRetention::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeRetention where vantadb::MemoryScopeRetention: core::default::Default
+pub fn vantadb::MemoryScopeRetention::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeRetention
+impl core::marker::Send for vantadb::MemoryScopeRetention
+impl core::marker::Sync for vantadb::MemoryScopeRetention
+impl core::marker::Unpin for vantadb::MemoryScopeRetention
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeRetention
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeRetention
+pub struct vantadb::MemoryScopeValidity
+pub vantadb::MemoryScopeValidity::invalid_at_ms: core::option::Option<u64>
+pub vantadb::MemoryScopeValidity::valid_at_ms: u64
+impl core::clone::Clone for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::clone(&self) -> Self
+impl core::cmp::Eq for vantadb::MemoryScopeValidity
+impl core::cmp::PartialEq for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::eq(&self, &Self) -> bool
+impl core::default::Default for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::default() -> Self
+impl core::fmt::Debug for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for vantadb::MemoryScopeValidity
+impl serde_core::ser::Serialize for vantadb::MemoryScopeValidity
+pub fn vantadb::MemoryScopeValidity::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MemoryScopeValidity where vantadb::MemoryScopeValidity: core::default::Default
+pub fn vantadb::MemoryScopeValidity::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for vantadb::MemoryScopeValidity
+impl core::marker::Send for vantadb::MemoryScopeValidity
+impl core::marker::Sync for vantadb::MemoryScopeValidity
+impl core::marker::Unpin for vantadb::MemoryScopeValidity
+impl core::marker::UnsafeUnpin for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::RefUnwindSafe for vantadb::MemoryScopeValidity
+impl core::panic::unwind_safe::UnwindSafe for vantadb::MemoryScopeValidity
 pub struct vantadb::MemorySearchHit
 pub vantadb::MemorySearchHit::explanation: core::option::Option<vantadb::SearchExplanationHit>
 pub vantadb::MemorySearchHit::record: vantadb::MemoryRecord
@@ -10466,6 +11927,10 @@ impl core::fmt::Debug for vantadb::MergeResult
 pub fn vantadb::MergeResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for vantadb::MergeResult
 impl core::marker::StructuralPartialEq for vantadb::MergeResult
+impl serde_core::ser::Serialize for vantadb::MergeResult
+pub fn vantadb::MergeResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for vantadb::MergeResult
+pub fn vantadb::MergeResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for vantadb::MergeResult
 impl core::marker::Send for vantadb::MergeResult
 impl core::marker::Sync for vantadb::MergeResult
@@ -10667,6 +12132,8 @@ pub vantadb::OperationalMetrics::planner_text_only_queries: u64
 pub vantadb::OperationalMetrics::planner_vector_only_queries: u64
 pub vantadb::OperationalMetrics::process_rss_bytes: u64
 pub vantadb::OperationalMetrics::process_virtual_bytes: u64
+pub vantadb::OperationalMetrics::quarantine_overdue_records: u64
+pub vantadb::OperationalMetrics::quarantined_records: u64
 pub vantadb::OperationalMetrics::recall_hit_count: u64
 pub vantadb::OperationalMetrics::recall_latency_ms: u64
 pub vantadb::OperationalMetrics::recall_strategy: u64
@@ -11179,7 +12646,7 @@ impl core::fmt::Debug for vantadb::UnifiedNode
 pub fn vantadb::UnifiedNode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for vantadb::UnifiedNode
 impl serde_core::ser::Serialize for vantadb::UnifiedNode
-pub fn vantadb::UnifiedNode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn vantadb::UnifiedNode::serialize<S>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error> where S: serde_core::ser::Serializer
 impl vantadb::node::AccessStats for vantadb::UnifiedNode
 pub fn vantadb::UnifiedNode::confidence_score(&self) -> f32
 pub fn vantadb::UnifiedNode::hits(&self) -> u32
@@ -11189,7 +12656,7 @@ pub fn vantadb::UnifiedNode::is_pinned(&self) -> bool
 pub fn vantadb::UnifiedNode::pin(&mut self)
 pub fn vantadb::UnifiedNode::unpin(&mut self)
 impl<'de> serde_core::de::Deserialize<'de> for vantadb::UnifiedNode
-pub fn vantadb::UnifiedNode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn vantadb::UnifiedNode::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for vantadb::UnifiedNode
 impl core::marker::Send for vantadb::UnifiedNode
 impl core::marker::Sync for vantadb::UnifiedNode
@@ -11267,6 +12734,8 @@ pub fn vantadb::wal::WalWriter::path(&self) -> &std::path::Path
 pub fn vantadb::wal::WalWriter::record_count(&self) -> u64
 pub fn vantadb::wal::WalWriter::rotate(self, vantadb::config::SyncMode) -> vantadb::error::Result<Self>
 pub fn vantadb::wal::WalWriter::sync(&mut self) -> vantadb::error::Result<()>
+impl core::ops::drop::Drop for vantadb::wal::WalWriter
+pub fn vantadb::wal::WalWriter::drop(&mut self)
 impl core::marker::Freeze for vantadb::wal::WalWriter
 impl core::marker::Send for vantadb::wal::WalWriter
 impl core::marker::Sync for vantadb::wal::WalWriter
@@ -11279,6 +12748,7 @@ pub const vantadb::IQL_VERSION: u32
 pub const vantadb::MAX_BATCH_SIZE: usize
 pub const vantadb::MAX_DERIVATION_DEPTH: usize
 pub const vantadb::MAX_F32_VEC_LEN: usize
+pub const vantadb::MAX_FILTER_ANY_BRANCHES: usize
 pub const vantadb::MAX_K: usize
 pub const vantadb::MAX_VEC_DIM: usize
 pub const vantadb::VECTOR_INDEX_VERSION: u16

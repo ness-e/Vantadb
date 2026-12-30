@@ -2,13 +2,13 @@
 title: Experimental Features and Product Boundary
 kind: runbook
 status: active
-description: This document classifies the current v0.9.0 repository surface. It is the operational reference for
+description: This document classifies the current repository surface (workspace 0.10.0; last published artifacts 0.9.0). It is the operational reference for
 tags: [vantadb, operations]
 ---
 
 # Experimental Features and Product Boundary
 
-This document classifies the current v0.9.0 repository surface. It is the operational reference for
+This document classifies the current repository surface: workspace **0.10.0** (`Cargo.toml`), while the last published artifacts are **0.9.0** (see [`ADR-0067`](../../dev/architecture/adr/ADR-0067-pre-1.0-minor-carries-breaking.md)). It is the operational reference for
 what is production-facing, optional, experimental, or deferred. Every row carries verification
 evidence (Cargo feature, `file:line`, or command). JavaScript/WASM bindings (`vantadb-ts`,
 `vantadb-node`, `vantadb-wasm`) and the provider packages are separate distribution surfaces
@@ -22,6 +22,8 @@ the consolidated scope inventory (core-promise vs labs) is defined in §Scope Bu
 > **Revision 2026-10-05 (WIRE-17):** scheduler-host promotion applied per ADR-0054 §Scope Budget — `vantadb-server` keeps **labs** but its scheduler-host role is promoted (scoped; no general thaw), and `vanta-memory` moves from "scheduler host pending" to host resolved (WIRE-16 wiring).
 >
 > **Revision 2026-10-29:** version stamp v0.7.0 → v0.9.0; MCP count 86 → 88 (`tools.rs:25`); Vanta Studio row rewritten (desktop tree removed from repo, dead `feature-freez/` paths dropped).
+>
+> **Revision 2026-12-15 (FIND-1049):** version stamp v0.9.0 → v0.10.0 for the repository surface; the published artifacts remain 0.9.0 until the `v0.10.0` tag (ADR-0067). No classification row changed.
 
 ## Scope Budget — core-promise vs labs
 
@@ -45,6 +47,8 @@ Every surface spends one of two budgets. **core-promise** surfaces spend the bud
 | WASM/TS/Node bindings (`vantadb-wasm`, `vantadb-ts`, `vantadb-node`) | **labs** | Freeze — published artifacts stay; no new feature budget. Promotion requires North Star evidence from JS runtimes or an ICP gate pulling them | research §3 (overrun); ICP-03 is Python/PyPI only (`VISION.md`); `vantadb-wasm` outside `default-members` (Cargo.toml, ADR-0031) |
 | LLM providers (`remote-inference`: Ollama/OpenAI/litellm) | **labs** | Freeze — external optional integration, alternative to `embed-local` | Experimental section below ("not core dependency") |
 | `vantadb-ffi-core` (FFI support leaf) | **core-promise** | Accelerate — dependency-only leaf (OpGate + ERR-022 clamp policy) shared by node/python/wasm transports; not a standalone surface | `vantadb-ffi-core/` (WIRE-07) |
+
+> Workspace member paths: `vantadb-code` (code-indexing library crate: symbol chunking, file-per-node records, graph edges; dependency-only leaf consumed by `vantadb-mcp` and `vantadb-python`) is **core-promise**/Accelerate with the MCP row; `vantadb/wasm` is the member directory of the `vantadb-wasm` package classified as **labs** above (ADR-0031).
 
 ### Inversion rule (admission → promotion → freeze)
 
@@ -76,7 +80,7 @@ Every surface spends one of two budgets. **core-promise** surfaces spend the bud
 
 | Surface | State until 1.0 | Change (owner 2026-10-01) |
 | --- | --- | --- |
-| `vanta-proxy` (LLM gateway) | Frozen; **not published until 1.0.0** — development resumes at 1.0.0 | publish deferred (DIST-18 re-scoped) |
+| `vanta-proxy` (LLM gateway) | Active (`EXPERIMENTAL`, `v0.10.0` publish prep) — owner decision A4 (2026-12-26) supersedes the 2026-10-01 freeze; `release = false` hold until first token publish | DIST-18 |
 | `vantadb-server` | Frozen except its scheduler-host role (ADR-0054 — **landed**) + embedder starter | + role |
 | Vanta Studio | Frozen; reduced to a minimal viewer | + viewer |
 | Web console | Frozen (separate repo, `ness-e/Vantadb-web`) | — |
@@ -104,7 +108,7 @@ HA/replication/clustering · plugins/marketplace · full RBAC/multi-tenancy/quot
 
 ## Production-Facing MVP
 
-The product boundary (v0.9.0) is an embedded local-first persistent memory engine:
+The product boundary at the repository head (workspace 0.10.0; last published artifacts 0.9.0) is an embedded local-first persistent memory engine:
 
 | Area | Status | Evidence |
 | --- | --- | --- |
@@ -136,11 +140,11 @@ The server and `embed-local` are optional wrappers around the same embedded core
 
 ## Experimental or Not MVP
 
-These surfaces represent exploratory or secondary components that are explicitly not part of the stable production-facing SLA for v0.9.0:
+These surfaces represent exploratory or secondary components that are explicitly not part of the stable production-facing SLA at the repository head (0.10.0; published 0.9.0):
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |
-| **vanta-proxy (LLM gateway)** | **Category: labs (Experimental)** — multi-stage request pipeline (auth → rate-limit → session → mem-commands → inject → redact → context trim → cache/translate → forward + failover → capture/writeback; stages numbered inline in `vanta-proxy/src/server.rs`). Frozen until 1.0.0. | `vanta-proxy/` · `docs/api/PROXY.md` |
+| **vanta-proxy (LLM gateway)** | **Category: labs (Experimental)** — multi-stage request pipeline (auth → rate-limit → session → mem-commands → inject → redact → context trim → cache/translate → forward + failover → capture/writeback; stages numbered inline in `vanta-proxy/src/server.rs`). Prepared for `v0.10.0` publication (owner decision A4, DIST-18). | `vanta-proxy/` · `docs/api/PROXY.md` |
 | **Unstructured data connectors & ingestors** | **Experimental** — third-party unstructured document ingestors and batch synchronizers. | `src/integrations/` |
 
 ## Extracted Utilities (Production-Ready)
@@ -167,7 +171,7 @@ Visible in-tree examples and docs must carry the same boundary:
 
 ## Deferred
 
-The following are explicitly outside the v0.9.0 MVP:
+The following are explicitly outside the MVP (workspace 0.10.0; last published artifacts 0.9.0):
 
 | Area | Boundary | Evidence |
 | --- | --- | --- |
@@ -175,7 +179,7 @@ The following are explicitly outside the v0.9.0 MVP:
 | Plugins and marketplace | Deferred | No surface in tree (`rg -li "plugin|marketplace" src` → 0 hits) |
 | RBAC, true multi-tenancy, quotas, and enterprise audit | Deferred — a basic `pub(crate)` token→role map already ships with the server (programmatic only, not env-configurable yet); true multi-tenancy, quotas, and enterprise audit remain deferred | `src/rbac.rs` · `src/server/state.rs` (`rbac`) |
 | HA, replication, clustering, and cloud managed service | Deferred — no HA/clustering/managed-service surface; an opt-in experimental WAL-shipping primitive exists (not in default features) | `feature:wal-shipping` (`src/wal_shipping.rs`) |
-| Production PyPI publication and signed installers | **Partially shipped** — `vantadb-py` (PyPI) and `vantadb` (npm) published with OIDC attestations; binary signatures (cosign/minisign) pending — P0 | `.github/workflows/release-wheels.yml` (`publish-pypi`) · `.github/workflows/release-npm-wasm.yml` |
+| Production PyPI publication and signed installers | **Partially shipped** — `vantadb-py` (PyPI) and `vantadb` (npm) published with OIDC attestations; binary signatures (cosign/minisign) pending — P0 | `.github/workflows/release-wheels.yml` (`publish-pypi`) · `.github/workflows/release-npm.yml` |
 | Advanced ranking, snippets, highlighting, Unicode folding, stopwords, stemming | Partial: **advanced tokenizer (stemming + stopwords + ASCII folding) is default** since 0.5.x; snippets/highlighting remain deferred | `feature:advanced-tokenizer` (default, `Cargo.toml:150`) · `src/text_index.rs` |
 | SQL, general OLTP, warehouse, and time-series workloads | Deferred | No surface in tree (`rg -li "warehouse|time.?series" src` → 0 hits) |
 

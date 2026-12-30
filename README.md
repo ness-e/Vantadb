@@ -157,7 +157,7 @@ Add a global `--db` to record the database path in the generated config.
 | Use the embedded CLI | [CLI Reference](#embedded-cli) |
 | Run as a local server | [Server Mode](#server-mode--self-healing-daemon) |
 | Follow a tutorial | [Tutorials](docs/user/tutorials/) |
-| Run runnable examples | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
+| Run runnable examples | [Demo + Colab](examples/README.md) · [TypeScript](vantadb/ts/examples/) |
 | Read the FAQ | [FAQ](docs/user/FAQ.md) |
 | Read architecture docs | [Documentation](#documentation) |
 | Contribute safely | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |
@@ -531,7 +531,7 @@ Measured baselines are published in [docs/user/operations/BENCHMARKS.md](docs/us
 | **Scaling** (10K → 50K) | 4.88x sub-linear (p50 6.1 ms @50K) |
 | **Recall@10** | 0.9560 @50K (Bloque 1) / 0.9980 @10K & @100K (scaling) |
 
-*Source: [BENCHMARKS.md §1](docs/user/operations/BENCHMARKS.md) — Stress Protocol on AVX2 CI hardware (Regla 11: bench file + environment versioned in-repo).* SDK-scope latencies (`put` p50 6.264 ms · lexical BM25 p50 112.334 ms · HNSW p50 1.877 ms · hybrid RRF p50 113.744 ms, at 2 000 × 128d, `vantadb-py` 0.9.0 — PyO3/GIL, single-thread) are published in [§2](docs/user/operations/BENCHMARKS.md) with their environment, commands and shapes; never compare or subtract across §1/§2 scopes. The hybrid row tracks the lexical leg, not the vector leg: at 2 000 records lexical search is the dominant cost of the hybrid path (see the §2 reading). Regenerate locally with `python benchmarks/vantadb_local_bench.py --size 2000 --dim 128 --queries 200 --seed 42` (output `metricas/benchmarks/vanta_benchmark_report.json` is gitignored — machine-local; published numbers live in §2 with their environment).
+*Source: [BENCHMARKS.md §1](docs/user/operations/BENCHMARKS.md) — Stress Protocol on AVX2 CI hardware (Regla 11: the harness and its command are versioned in-repo; the runner environment is not: GitHub-hosted `ubuntu-latest` with rotated hardware → these are run-scoped certification values, not a fixed-machine baseline — see the [§1 note](docs/user/operations/BENCHMARKS.md#-1-core-engine-certification-results-rust)).* SDK-scope latencies (`put` p50 6.264 ms · lexical BM25 p50 112.334 ms · HNSW p50 1.877 ms · hybrid RRF p50 113.744 ms, at 2 000 × 128d, `vantadb-py` 0.9.0 — PyO3/GIL, single-thread) are published in [§2](docs/user/operations/BENCHMARKS.md) with their environment, commands and shapes; never compare or subtract across §1/§2 scopes. The hybrid row tracks the lexical leg, not the vector leg: at 2 000 records lexical search is the dominant cost of the hybrid path (see the §2 reading). Regenerate locally with `python benchmarks/vantadb_local_bench.py --size 2000 --dim 128 --queries 200 --seed 42` (output `metricas/benchmarks/vanta_benchmark_report.json` is gitignored — machine-local; published numbers live in §2 with their environment).
 
 ### SIFT-1M Competitive Benchmarks (100K Subset Scale) — Phase 2
 
@@ -600,6 +600,7 @@ Results are printed to the console and written to `metricas/benchmarks/vanta_ben
 | [Mutation & Recovery Protocol](docs/dev/architecture/MUTATION_RECOVERY_PROTOCOL.md) | Canonical mutation order and WAL recovery behavior. |
 | [Text Index Design](docs/dev/architecture/TEXT_INDEX_DESIGN.md) | BM25, phrase positions, derived index repair, and Hybrid Retrieval v1 boundaries. |
 | [Operations & Configuration](docs/user/operations/CONFIGURATION.md) | Runtime parameters and server wrapper configuration. |
+| [Disaster Recovery Runbook](docs/user/operations/DISASTER_RECOVERY_RUNBOOK.md) | Incident response, severity levels, recovery procedures, escalation, and post-incident review. |
 | [Memory Telemetry](docs/user/operations/MEMORY_TELEMETRY.md) | Process-memory metrics contract and interpretation guidelines. |
 | [Python SDK Status](docs/api/PYTHON_SDK.md) | Stable boundary, current binding surface, and distribution policy. |
 | [Python Release Policy](docs/user/operations/PYTHON_RELEASE_POLICY.md) | TestPyPI, production publishing, signing, release assets, and rollback. |

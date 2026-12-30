@@ -1,6 +1,7 @@
 ---
 title: "FIND-550 — Re-inyectar `vantadb-node` en `optionalDependencies` en `release-npm-wasm.yml`"
 kind: task
+status: active
 description: "El step \"Rewrite dependency for publish\" del job publish-ts elimina vantadb-node"
 ---
 

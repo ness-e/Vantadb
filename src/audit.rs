@@ -1,15 +1,20 @@
 //! Append-only JSONL audit log of business operations.
 //!
 //! Records *operations* (put/delete/export/import) with an ISO 8601 timestamp,
-//! subject, target, and outcome — distinct from runtime `tracing` logs. Opt-in
-//! via [`Config::audit_log_path`](crate::config::Config::audit_log_path);
-//! when unset, `Embedded` operations skip audit entirely.
+//! subject, target, and outcome — distinct from runtime `tracing` logs.
+//! File-backed databases journal to [`Config::audit_log_path`](crate::config::Config::audit_log_path)
+//! when set, else to `<storage_path>/audit.jsonl`; `:memory:` databases use a
+//! process-lifetime in-memory sink that is **not durable** and creates no
+//! files. A sink that cannot be opened is stored as logger state (never a
+//! global): opening the database never fails, while required writes fail
+//! closed with `GovernanceUnavailable`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Default audit rotation threshold: rotate the JSONL once it reaches 10 MiB.
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -182,6 +187,39 @@ impl AuditEvent {
     }
 }
 
+/// Where [`AuditLogger`] appends events.
+#[derive(Debug)]
+enum AuditSink {
+    /// Durable JSONL file (size-rotated by the logger).
+    File(BufWriter<File>),
+    /// Process-lifetime buffer for `:memory:` databases: declared
+    /// **non-durable**, creates no files.
+    Memory(Vec<u8>),
+    /// The sink could not be opened (or an append failed): every write
+    /// returns this reason. Stored as logger state so `Embedded::open` stays
+    /// infallible while the admission gate can fail closed.
+    Unavailable(String),
+}
+
+impl AuditSink {
+    /// Append one already-serialized JSONL line.
+    fn append(&mut self, line: &[u8]) -> std::io::Result<()> {
+        match self {
+            AuditSink::File(writer) => {
+                writer.write_all(line)?;
+                writer.write_all(b"\n")?;
+                writer.flush()
+            }
+            AuditSink::Memory(buf) => {
+                buf.extend_from_slice(line);
+                buf.push(b'\n');
+                Ok(())
+            }
+            AuditSink::Unavailable(reason) => Err(std::io::Error::other(reason.clone())),
+        }
+    }
+}
+
 /// Append-only JSONL writer for audit events. One JSON object per line.
 ///
 /// Rotates by size (SRV-01): once the active file reaches `max_bytes` it is
@@ -190,8 +228,9 @@ impl AuditEvent {
 /// append, so the log is always consistent for readers.
 #[derive(Debug)]
 pub struct AuditLogger {
-    writer: Mutex<BufWriter<File>>,
-    path: PathBuf,
+    sink: Mutex<AuditSink>,
+    /// File backing the sink; `None` for the in-memory sink.
+    path: Option<PathBuf>,
     max_bytes: u64,
     max_files: u32,
     last_entry_hash: Mutex<String>,
@@ -213,6 +252,43 @@ fn read_last_entry_hash(path: &Path) -> String {
         }
     }
     GENESIS_HASH.to_string()
+}
+
+/// Process-wide registry of file-backed audit loggers, keyed by canonical
+/// audit path (FIND-1034).
+///
+/// Two `Embedded` wrappers over the same engine used to build one
+/// [`AuditLogger`] each over the same file; every logger keeps its own Merkle
+/// head (`last_entry_hash`), so the writers interleaved entries whose
+/// `prev_entry_hash` chains diverged and `verify_merkle_trail` failed. One
+/// logger per path gives the file a single head and one sink mutex.
+///
+/// Values are `Weak`: the logger lives exactly as long as some handle holds
+/// it, and a later reopen recovers the head from the file
+/// ([`read_last_entry_hash`]).
+fn audit_loggers() -> &'static Mutex<HashMap<PathBuf, Weak<AuditLogger>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<AuditLogger>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Canonical registry key for an audit path: the resolved file when it exists
+/// (symlinks and case differences collapse), else the resolved parent directory
+/// plus the file name (the audit file need not exist yet).
+fn registry_key(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    match std::fs::canonicalize(parent) {
+        Ok(dir) => match path.file_name() {
+            Some(name) => dir.join(name),
+            None => dir,
+        },
+        Err(_) => path.to_path_buf(),
+    }
 }
 
 impl AuditLogger {
@@ -240,25 +316,107 @@ impl AuditLogger {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         let initial_hash = read_last_entry_hash(path);
         Ok(Self {
-            writer: Mutex::new(BufWriter::new(file)),
-            path: path.to_path_buf(),
+            sink: Mutex::new(AuditSink::File(BufWriter::new(file))),
+            path: Some(path.to_path_buf()),
             max_bytes: max_bytes.max(1),
             max_files: max_files.max(1),
             last_entry_hash: Mutex::new(initial_hash),
         })
     }
 
+    /// Open (or reuse) the process-wide logger for `path` (FIND-1034).
+    ///
+    /// Every handle over the same audit file shares ONE logger: the Merkle
+    /// chain has a single head and appends are serialized by one sink mutex.
+    /// The registry holds `Weak` entries, so the logger closes with the last
+    /// handle and a reopen recovers the head from the file. The first opener
+    /// wins the rotation settings: rotation belongs to the file, not to the
+    /// handle.
+    ///
+    /// Sharing has two declared consequences. A failed append poisons the
+    /// shared sink: every handle on the path reports unavailable (fail closed)
+    /// until they all drop. And the cached logger keeps its file handle:
+    /// never delete or replace the audit file under a running process.
+    pub(crate) fn shared_with_rotation(
+        path: impl AsRef<Path>,
+        max_bytes: u64,
+        max_files: u32,
+    ) -> std::io::Result<Arc<Self>> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let key = registry_key(path);
+        // Held across the open: releasing it between "not found" and "insert"
+        // would let two threads create a logger each and split the head again.
+        let mut registry = audit_loggers().lock().unwrap_or_else(|e| e.into_inner());
+        // Opens are rare: prune entries whose logger already closed.
+        registry.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = registry.get(&key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        let logger = Arc::new(Self::with_rotation(&key, max_bytes, max_files)?);
+        registry.insert(key, Arc::downgrade(&logger));
+        Ok(logger)
+    }
+
+    /// Process-lifetime in-memory sink for `:memory:` databases (§6.2.3 of the
+    /// proof-of-write plan): **not durable** (the journal dies with the
+    /// process) and it creates no files. Events keep the same JSONL shape and
+    /// Merkle chain as the file sink.
+    ///
+    /// ponytail: unbounded buffer for the process lifetime - cap or rotate if a
+    /// long-lived `:memory:` database ever makes the journal size matter.
+    pub(crate) fn in_memory() -> Self {
+        Self {
+            sink: Mutex::new(AuditSink::Memory(Vec::new())),
+            path: None,
+            max_bytes: DEFAULT_AUDIT_MAX_BYTES,
+            max_files: DEFAULT_AUDIT_MAX_FILES,
+            last_entry_hash: Mutex::new(GENESIS_HASH.to_string()),
+        }
+    }
+
+    /// A logger whose sink could not be opened: every append fails with
+    /// `reason` and [`Self::is_available`] is `false`. Lets `Embedded::open`
+    /// stay infallible (§6.5) while the admission gate fails required writes
+    /// closed.
+    pub(crate) fn unavailable(path: impl AsRef<Path>, reason: impl Into<String>) -> Self {
+        Self {
+            sink: Mutex::new(AuditSink::Unavailable(reason.into())),
+            path: Some(path.as_ref().to_path_buf()),
+            max_bytes: DEFAULT_AUDIT_MAX_BYTES,
+            max_files: DEFAULT_AUDIT_MAX_FILES,
+            last_entry_hash: Mutex::new(GENESIS_HASH.to_string()),
+        }
+    }
+
+    /// Whether the sink can currently accept appends. `false` once the open
+    /// failed or an append error poisoned it; the admission gate maps this to
+    /// `audit_available`.
+    pub(crate) fn is_available(&self) -> bool {
+        !matches!(
+            *self.sink.lock().unwrap_or_else(|e| e.into_inner()),
+            AuditSink::Unavailable(_)
+        )
+    }
+
+    /// The file backing the sink, or `None` for the in-memory sink.
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     /// Append one event as a JSON line and flush (best-effort durability).
+    ///
+    /// An append error marks the sink unavailable: every later write fails
+    /// instead of silently dropping the journal.
     pub fn record(&self, event: &AuditEvent) -> crate::error::Result<()> {
-        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         let mut hash_guard = self
             .last_entry_hash
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if self.should_rotate(&guard) {
-            self.rotate_locked(&mut guard)?;
-            *hash_guard = GENESIS_HASH.to_string();
-        }
 
         let mut entry = event.clone();
         if entry.timestamp_ms == 0 {
@@ -266,6 +424,21 @@ impl AuditLogger {
         }
         if entry.operation.is_none() {
             entry.operation = Some(entry.op.clone());
+        }
+
+        // FIND-1096: rotate BEFORE chaining. The previous order computed
+        // `prev_entry_hash` (and hashed the entry) against the tail of the
+        // segment about to be archived, then reset the guard to GENESIS
+        // after the entry was already sealed — so the first line of the new
+        // file cited a predecessor that lives in the archived segment and
+        // `verify_merkle_trail` reported a broken chain at line 1.
+        // Rotating first (under the same locks) makes the chain head the
+        // GENESIS of the fresh segment this entry actually lands in.
+        if let AuditSink::File(writer) = &mut *sink {
+            if self.should_rotate(writer) {
+                self.rotate_locked(writer)?;
+                *hash_guard = GENESIS_HASH.to_string();
+            }
         }
 
         entry.prev_entry_hash = hash_guard.clone();
@@ -282,9 +455,13 @@ impl AuditLogger {
         entry.entry_hash = digest.clone();
         *hash_guard = digest;
 
-        serde_json::to_writer(&mut *guard, &entry).map_err(crate::error::Error::serialization)?;
-        guard.write_all(b"\n")?;
-        guard.flush()?;
+        // Serialize once; a failed append must not leave a torn line behind.
+        let line = serde_json::to_vec(&entry).map_err(crate::error::Error::serialization)?;
+
+        if let Err(e) = sink.append(&line) {
+            *sink = AuditSink::Unavailable(e.to_string());
+            return Err(e.into());
+        }
         Ok(())
     }
 
@@ -301,7 +478,10 @@ impl AuditLogger {
     /// (`.N` → `.N+1`), move the active file to `.1`, and reopen a fresh one.
     fn rotate_locked(&self, writer: &mut BufWriter<File>) -> std::io::Result<()> {
         writer.flush()?;
-        let base = &self.path;
+        let base = self
+            .path
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("rotation requires a file-backed audit sink"))?;
         let archive = |i: u32| PathBuf::from(format!("{}.{}", base.display(), i));
         // Drop the oldest archive beyond the retention cap.
         let oldest = archive(self.max_files);
@@ -597,6 +777,27 @@ mod tests {
     }
 
     #[test]
+    fn audit_required_memory_sink_records_without_a_file() {
+        let logger = AuditLogger::in_memory();
+        assert!(logger.is_available());
+        assert!(logger.path().is_none(), "the memory sink has no file");
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        logger.record(&event).expect("memory record 1");
+        logger.record(&event).expect("memory record 2");
+        assert!(logger.is_available(), "recording keeps the sink available");
+    }
+
+    #[test]
+    fn audit_required_unavailable_sink_fails_every_record() {
+        let logger = AuditLogger::unavailable("audit.jsonl", "is a directory");
+        assert!(!logger.is_available());
+        assert!(logger.path().is_some());
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        assert!(logger.record(&event).is_err(), "a failed sink must error");
+        assert!(logger.record(&event).is_err(), "and keep erroring");
+    }
+
+    #[test]
     fn test_rotation_creates_archives_and_respects_cap() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.jsonl");
@@ -654,6 +855,49 @@ mod tests {
     }
 
     #[test]
+    fn test_merkle_chain_survives_rotation() {
+        // FIND-1096: every retained segment must start at GENESIS and chain
+        // internally. Before the fix the head was read (and the entry sealed)
+        // BEFORE rotating, so the first line of the new file cited the
+        // previous segment's head and verification failed at its line 1;
+        // after the fix rotation happens first, under the same locks.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let logger = AuditLogger::with_rotation(&path, 600, 5).unwrap();
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        for _ in 0..10 {
+            logger.record(&event).unwrap();
+        }
+
+        let mut segments: Vec<std::path::PathBuf> = Vec::new();
+        for i in (1..=5u32).rev() {
+            let p = dir.path().join(format!("audit.jsonl.{i}"));
+            if p.exists() {
+                let report = verify_merkle_trail(&p)
+                    .unwrap_or_else(|e| panic!("segment {p:?} must verify on its own: {e:?}"));
+                assert!(report.events_verified > 0, "segment {p:?} has entries");
+                segments.push(p);
+            }
+        }
+        segments.push(path.clone());
+
+        // Segments are archived newest-first on disk (`.5` is the oldest
+        // retained); the trail reads oldest → active. Each segment starts
+        // its own chain at GENESIS (the rotation boundary) and the boundary
+        // itself is the only discontinuity: `verify_merkle_trail` accepts
+        // it by restarting at GENESIS whenever a line cites GENESIS. So
+        // "the whole trail verifies" is checked segment by segment, which
+        // is exactly the property the per-file verifier promises.
+        let mut total = 0usize;
+        for seg in &segments {
+            total += verify_merkle_trail(seg)
+                .unwrap_or_else(|e| panic!("segment {seg:?} must verify: {e:?}"))
+                .events_verified;
+        }
+        assert_eq!(total, 10, "every retained event verifies");
+    }
+
+    #[test]
     fn test_merkle_trail_verification_and_tamper_detection() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.jsonl");
@@ -693,5 +937,43 @@ mod tests {
             verify_merkle_trail(&tampered_path).expect_err("tampered file must fail verification");
         assert_eq!(err.line_number, 42);
         assert!(err.reason.contains("tampering"));
+    }
+
+    #[test]
+    fn test_shared_logger_is_one_per_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let event = AuditEvent::new("put", "ns", "k", "ok", None);
+        let first = AuditLogger::shared_with_rotation(&path, DEFAULT_AUDIT_MAX_BYTES, 2).unwrap();
+        first.record(&event).unwrap();
+        // A different spelling of the same file resolves to the same logger.
+        let alias = dir.path().join(".").join("audit.jsonl");
+        let second = AuditLogger::shared_with_rotation(alias, DEFAULT_AUDIT_MAX_BYTES, 2).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "same file → same logger");
+        second.record(&event).unwrap();
+
+        // A different file gets its own logger.
+        let other = AuditLogger::shared_with_rotation(
+            dir.path().join("other.jsonl"),
+            DEFAULT_AUDIT_MAX_BYTES,
+            2,
+        )
+        .unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &other),
+            "different files → different loggers"
+        );
+
+        // Last handle gone → the weak entry is dead: the reopen recovers the
+        // Merkle head from the FILE and continues the chain, not from genesis.
+        drop(first);
+        drop(second);
+        drop(other);
+        let reopened =
+            AuditLogger::shared_with_rotation(&path, DEFAULT_AUDIT_MAX_BYTES, 2).unwrap();
+        reopened.record(&event).unwrap();
+        let report = verify_merkle_trail(&path).expect("chain must continue across reopen");
+        assert_eq!(report.events_verified, 3);
+        assert_eq!(report.head_hash, read_last_entry_hash(&path));
     }
 }

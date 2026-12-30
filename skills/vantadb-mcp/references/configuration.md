@@ -128,13 +128,13 @@ Tool surface profile for clients with tool caps (e.g. Cursor ~40 tools). Read on
 
 | Profile | Listed tools | Shape |
 |---------|--------------|-------|
-| `brain` (**default**) | 15 | cognitive memory surface incl. `vanta_dispatch` — measured on 0.9.0 |
-| `full` | 84 | complete engine surface — measured on 0.9.0 |
-| `agent` | 39 | memory + threads + scenes + context engine + wiki read |
-| `dev` | 38 | memory + graph + collections + maintenance + axioms |
-| `memory` | 22 | core memory CRUD + search + IQL + collections |
+| `brain` (**default**) | 16 | cognitive memory surface incl. `vanta_dispatch` (`vanta-cli >= 0.10.0`) |
+| `full` | 90 | complete engine surface (opt-in) |
+| `agent` | 42 | memory + threads + scenes + context engine + wiki read |
+| `dev` | 41 | memory + graph + collections + maintenance + axioms |
+| `memory` | 25 | core memory CRUD + search + IQL + collections |
 
-The default is `brain` (PRD-01): lists 15 tools while `vanta_dispatch` can route calls not in the listed surface. The `full` surface (84 tools) is opt-in; tool counts and schemas are build-dependent and reported through `tools/list`.
+The default is `brain` (PRD-01): lists 16 tools while `vanta_dispatch` can route calls not in the listed surface. The `full` surface (90 tools) is opt-in; tool counts and schemas are build-dependent and reported through `tools/list`.
 
 ```bash
 export VANTADB_MCP_PROFILE=dev

@@ -611,6 +611,139 @@ fn bench_wire06_paired_ab(c: &mut Criterion) {
     group.finish();
 }
 
+// ─── FIND-1039: anatomía del hold de insert_lock ────────────────────
+//
+// El hold del guard en `insert_with_frame` cubre WAL + `apply_insert`
+// (serialize, vstore, HNSW, KV, cache). Estas celdas togglean UN segmento cada
+// una con knobs públicos y miden el costo total por nodo (atribución por
+// resta, no un timer dentro del guard):
+//   insert_direct        engine.insert por nodo (camino completo, sync default)
+//   insert_direct_never  idem con Never* (sin fsync WAL: solo lock+apply)
+//   b1_full              batch 1 nodo, HNSW ON, WAL ON
+//   b1_no_hnsw           idem, InsertMode::Rebuild (Δ = push+drain HNSW)
+//   b1_no_wal            idem, skip_wal=true (Δ = fase WAL completa del frame)
+//   b1_no_hnsw_no_wal    ambos OFF (piso: vstore + KV + cache + lock)
+//   b32_full             batch 32 nodos (palanca de amortización)
+//
+// Reproduce (Regla 11):
+//   cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- "find1039_hold"
+fn bench_find1039_hold(c: &mut Criterion) {
+    #[derive(Clone, Copy)]
+    enum Cell {
+        Insert { never: bool },
+        Batch { n: usize, hnsw: bool, wal: bool },
+    }
+
+    let mut group = c.benchmark_group("find1039_hold");
+    group.sample_size(10);
+
+    eprintln!();
+    eprintln!("--- FIND-1039: HOLD DE insert_lock POR SEGMENTO (BATCH={BATCH}, DIM={DIM}) ---");
+    eprintln!("{:<20} | {:<14}", "cell", "Throughput (ops/s)");
+    eprintln!("{}", "-".repeat(40));
+
+    let cells: [(&str, Cell); 7] = [
+        ("insert_direct", Cell::Insert { never: false }),
+        ("insert_direct_never", Cell::Insert { never: true }),
+        (
+            "b1_full",
+            Cell::Batch {
+                n: 1,
+                hnsw: true,
+                wal: true,
+            },
+        ),
+        (
+            "b1_no_hnsw",
+            Cell::Batch {
+                n: 1,
+                hnsw: false,
+                wal: true,
+            },
+        ),
+        (
+            "b1_no_wal",
+            Cell::Batch {
+                n: 1,
+                hnsw: true,
+                wal: false,
+            },
+        ),
+        (
+            "b1_no_hnsw_no_wal",
+            Cell::Batch {
+                n: 1,
+                hnsw: false,
+                wal: false,
+            },
+        ),
+        (
+            "b32_full",
+            Cell::Batch {
+                n: 32,
+                hnsw: true,
+                wal: true,
+            },
+        ),
+    ];
+
+    let nodes: Vec<UnifiedNode> = (0..BATCH).map(|i| task_to_node(&make_task(i))).collect();
+
+    for (label, cell) in cells {
+        group.bench_function(label, |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                let mut last = Duration::ZERO;
+                for _ in 0..iters {
+                    let dir = tempdir().unwrap();
+                    let mut cfg = Config::default();
+                    if let Cell::Insert { never: true } = cell {
+                        cfg = cfg
+                            .with_sync_mode(SyncMode::Never)
+                            .with_flush_threshold(FIND61_NEVER_THRESHOLD);
+                    }
+                    let engine = Arc::new(
+                        StorageEngine::open_with_config(dir.path().to_str().unwrap(), Some(cfg))
+                            .unwrap(),
+                    );
+                    let start = Instant::now();
+                    match cell {
+                        Cell::Insert { .. } => {
+                            for n in &nodes {
+                                engine.insert(n).unwrap();
+                            }
+                        }
+                        Cell::Batch { n, hnsw, wal } => {
+                            let opts = BatchInsertOptions {
+                                skip_existing_check: true,
+                                skip_wal: !wal,
+                                insert_mode: if hnsw {
+                                    InsertMode::Incremental
+                                } else {
+                                    InsertMode::Rebuild
+                                },
+                                ..Default::default()
+                            };
+                            for chunk in nodes.chunks(n) {
+                                engine.batch_insert_with_opts(chunk, opts.clone()).unwrap();
+                            }
+                        }
+                    }
+                    let elapsed = start.elapsed();
+                    total += elapsed;
+                    last = elapsed;
+                }
+                let ops_s = BATCH as f64 / last.as_secs_f64();
+                eprintln!("{:<20} | {:>14.0}", label, ops_s);
+                std::hint::black_box(ops_s);
+                total
+            })
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_ingestion_concurrent,
@@ -618,6 +751,7 @@ criterion_group!(
     bench_find61_batch,
     bench_wire06_group_commit,
     bench_wire06_paired_ab,
-    bench_wire06_attribution
+    bench_wire06_attribution,
+    bench_find1039_hold
 );
 criterion_main!(benches);

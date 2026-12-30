@@ -5,6 +5,8 @@ status: proposed
 description: "Análisis estático de extracción, comunidades, contexto y actualización de GraphRAG con deltas acotados para VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\graphrag` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `microsoft/graphrag` en esa ruta (rama `main`, SHA `34b2b67ae4601ad0b47bcd179fbe3f2a23aa0857`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Microsoft GraphRAG: comunidades jerárquicas y recuperación global, local y DRIFT
 

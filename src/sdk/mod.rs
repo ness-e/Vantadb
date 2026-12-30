@@ -13,6 +13,10 @@ pub(crate) mod serialization;
 pub(crate) mod types;
 pub(crate) mod version_history;
 
+pub use api::graph::{
+    CodeLinkReconcileReport, EdgeEvidence, EdgeEvidenceRecord, EdgeEvidenceReport,
+    EdgeEvidenceStatus, EvidenceCandidate, EvidenceOrigin, EvidenceSpan,
+};
 pub use api::memory::{ForgetMode, ForgetReport, ForgetTarget};
 pub use api::sharing::{
     AccessQuery, Action, GrantInput, PermDecision, ShareAssetInput, SharedOutcome, Subject,
@@ -36,16 +40,18 @@ pub use serialization::{
 };
 pub use types::{
     default_confidence, AbstentionReason, Bm25TermContribution, Capabilities, ConfidenceClass,
-    DedupPolicy, EdgeRecord, EntityBoost, EntityBoostProvenance, EntityBoostReport,
+    ContentKind, DedupPolicy, EdgeRecord, EntityBoost, EntityBoostProvenance, EntityBoostReport,
     EntityBoostedSearch, ExportIntegrityVerification, ExportManifest, ExportReport, Fields,
-    FilterOp, GroupByConfig, HybridFusionReport, ImportReport, IndexRebuildReport,
+    FilterAny, FilterOp, GroupByConfig, HybridFusionReport, ImportReport, IndexRebuildReport,
     MemoryExportLine, MemoryFilter, MemoryFilterItem, MemoryInput, MemoryListOptions,
-    MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit, MemorySearchPage,
+    MemoryListPage, MemoryMetadata, MemoryRecord, MemoryScope, MemoryScopeProvenance,
+    MemoryScopeRetention, MemoryScopeValidity, MemorySearchHit, MemorySearchPage,
     MemorySearchRequest, MmrConfig, NamespaceStats, NamespaceStatsMap, NodeInput, NodeRecord,
-    OperationalMetrics, QueryResult, RangeFilter, ReinforceOutcome, RuntimeProfile,
-    SearchExplanation, SearchExplanationHit, SearchHit, SearchProfileConfig, SearchProfileMode,
-    SkillCreateInput, SkillListOptions, SkillListPage, SkillPatchInput, SkillRecord,
-    SkillUpdateInput, SkillWriteResult, StorageTier, TextIndexAuditReport, TextIndexRepairReport,
-    ValidWindow, Value, DERIVATION_DISCOUNT, EXPORT_MANIFEST_FORMAT,
-    EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH,
+    OperationalMetrics, QueryResult, RangeFilter, ReinforceOutcome, RuntimeProfile, ScopeAuthority,
+    ScopeRetentionPolicy, ScopeTrust, ScopeVisibility, SearchExplanation, SearchExplanationHit,
+    SearchHit, SearchProfileConfig, SearchProfileMode, SkillCreateInput, SkillListOptions,
+    SkillListPage, SkillPatchInput, SkillRecord, SkillUpdateInput, SkillWriteResult, StorageTier,
+    TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value, DERIVATION_DISCOUNT,
+    EXPORT_MANIFEST_FORMAT, EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH,
+    MAX_FILTER_ANY_BRANCHES,
 };

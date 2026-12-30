@@ -1,6 +1,7 @@
 ---
 title: "FIND-264: Recitation blocks break MD007 — fix the format at the source and drop the gate exclusion"
 kind: task
+status: active
 description: "Fence the machine-appended recitation block in updateRecitation so plans stop emitting MD007, and remove the master-plan carve-out from docs-lint-regression"
 ---
 

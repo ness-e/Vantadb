@@ -724,6 +724,7 @@ fn test_insert_overwrite_removes_old_edges() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     engine.insert(&node1).expect("first insert");
 
@@ -735,6 +736,7 @@ fn test_insert_overwrite_removes_old_edges() {
         weight: 1.0,
         reverse: false,
         created_at_ms: 1,
+        ..Default::default()
     });
     engine.insert(&node2).expect("overwrite");
 
@@ -1534,7 +1536,7 @@ fn d1a_serialize_batch_nodes_fills_vecs() {
 #[test]
 fn d1a_stage_one_node_returns_offset_and_put() {
     let engine = in_memory_engine();
-    let mut guard = engine.vector_store[0].write();
+    let mut guard = engine.persistence.vector_store[0].write();
     let (off, op) = engine
         .stage_one_node(&mut guard, &sample_node(101), 7, 42)
         .expect("stage");
@@ -1561,7 +1563,7 @@ fn d1a_tombstone_offset_flags_header() {
         )
         .expect("serialize");
     let (_, local) = unpack_offset(bufs.vstore_offsets[0]);
-    let mut guard = engine.vector_store[0].write();
+    let mut guard = engine.persistence.vector_store[0].write();
     let before = guard.read_header(local).expect("header").flags;
     let err = crate::error::Error::generic_error("boom".to_string());
     tombstone_offset(&mut guard, bufs.vstore_offsets[0], &err);
@@ -1600,7 +1602,7 @@ fn d1a_insert_hnsw_leveled_indexes() {
         VectorRepresentations::Full(vec![0.1, 0.2, 0.3]),
         0u64,
     )];
-    engine.insert_hnsw_leveled(&entries).expect("index");
+    engine.insert_hnsw_leveled(entries).expect("index");
     assert!(
         engine.lookup_index_offset(97).is_some(),
         "leveled insert must index the id"
@@ -1617,7 +1619,7 @@ fn d1a_insert_hnsw_leveled_indexes() {
             )
         })
         .collect();
-    engine.insert_hnsw_leveled(&bulk).expect("bulk index");
+    engine.insert_hnsw_leveled(bulk).expect("bulk index");
     let index = engine.vec_index();
     let mut distinct = std::collections::HashSet::new();
     for id in 1000..1200u128 {
@@ -1708,4 +1710,88 @@ fn d1a_bump_val_map_caps_new_key() {
     assert!(!m.contains_key("new"), "at cap → new key ignored");
     bump_val_map(&mut m, "k0".to_string());
     assert_eq!(m["k0"], 2, "at cap → existing key still increments");
+}
+
+/// FIND-1179: concurrent readers using `search_nearest_with_access` +
+/// `LockedVectorStore` alongside a writer doing `insert`/`delete`/`flush`
+/// must complete without AB-BA deadlock or errors.
+#[test]
+fn find1179_concurrent_search_with_access_and_writes_no_deadlock() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let engine = Arc::new(StorageEngine::open(tmp.path().to_str().unwrap()).expect("open"));
+    let dim = 16usize;
+    for i in 0..64u128 {
+        let mut node = UnifiedNode::new(i);
+        node.vector = VectorRepresentations::Full(
+            (0..dim)
+                .map(|d| ((i as usize * 7 + d) % 19 + 1) as f32 / 19.0)
+                .collect(),
+        );
+        engine.insert(&node).expect("seed insert");
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let completed_queries = Arc::new(AtomicUsize::new(0));
+    let mut readers = Vec::new();
+    for t in 0..4usize {
+        let engine = Arc::clone(&engine);
+        let stop = Arc::clone(&stop);
+        let completed_queries = Arc::clone(&completed_queries);
+        readers.push(thread::spawn(move || {
+            let query: Vec<f32> = (0..dim)
+                .map(|d| ((t * 5 + d) % 17 + 1) as f32 / 17.0)
+                .collect();
+            let all = crate::node::FilterBitset::all_set();
+            while !stop.load(Ordering::Relaxed) {
+                let hnsw = engine.vec_index();
+                let access = engine.vector_store_access(0);
+                let metric = hnsw.distance_metric();
+                let res = hnsw.search_nearest_with_access(
+                    &query,
+                    None,
+                    None,
+                    &all,
+                    5,
+                    Some(&access),
+                    metric,
+                );
+                assert!(!res.is_empty(), "search returned no hits while nodes exist");
+                completed_queries.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    }
+
+    // Writer alternates inserts, deletes, and flushes while readers traverse.
+    for i in 64..160u128 {
+        let mut node = UnifiedNode::new(i);
+        node.vector = VectorRepresentations::Full(
+            (0..dim)
+                .map(|d| ((i as usize * 11 + d) % 23 + 1) as f32 / 23.0)
+                .collect(),
+        );
+        engine.insert(&node).expect("concurrent insert");
+        if i % 8 == 0 {
+            let _ = engine.delete(i - 4, "find1179");
+        }
+        if i % 24 == 0 {
+            engine.flush().expect("concurrent flush");
+        }
+        if i == 120 {
+            // Exercise L0 rewrite/compaction concurrently with scoped readers
+            // to validate stale `storage_offset` guard (FIND-1179 R1).
+            let _ = engine.compact_layout_bfs();
+        }
+    }
+    stop.store(true, Ordering::Release);
+    for h in readers {
+        h.join().expect("reader thread panicked");
+    }
+    assert!(
+        completed_queries.load(Ordering::Relaxed) > 0,
+        "readers did not execute any queries"
+    );
 }

@@ -2,17 +2,17 @@
 title: VantaDB IQL Reference
 kind: reference
 status: active
-description: The parser implements IQL version 4 (adds the AS OF valid-time clause, LIMIT/OFFSET pagination, and COUNT/SUM/GROUP BY aggregation). The version is exposed as IQL_VERSION
+description: The parser implements IQL version 5 (AS OF valid-time clause, LIMIT/OFFSET pagination, COUNT/SUM/GROUP BY aggregation, and the memory-record view filters valid_window/min_confidence/quarantine/supersession). The version is exposed as IQL_VERSION
 tags: [vantadb, api, iql]
 ---
 
 # VantaDB IQL Reference
 
-> IQL (Interactive Query Language) is VantaDB's query language for CRUD operations, graph traversal, vector search, and hybrid queries. It is parsed by the Nom-based parser at `src/parser/mod.rs`.
+> IQL (Interactive Query Language) is VantaDB's query language for CRUD operations, graph traversal, vector search, and hybrid queries. It is parsed by the Nom-based parser in `src/parser/` (grammar in `src/parser/grammar.rs`, lexer in `src/parser/lexer.rs`, re-exported with `IQL_VERSION` and unit tests in `src/parser/mod.rs`).
 
 ## Language Version
 
-The parser implements **IQL version 4**. The version is exposed as `IQL_VERSION`
+The parser implements **IQL version 5**. The version is exposed as `IQL_VERSION`
 (`vantadb::IQL_VERSION`, re-exported at the crate root); version-gated syntax
 documents its minimum version and can be feature-detected from Rust with
 `vantadb::parser::iql_supports(min_version)` — a clause is guaranteed to parse
@@ -24,15 +24,19 @@ when `iql_supports(<clause minimum>)` is true at the reported version.
 | 2 | Adds the optional `AS OF <unix-ms>` valid-time clause on top-level `FROM`/`MATCH`/`SELECT` (minimum: `IQL_VERSION_MIN_AS_OF`). Version 1 statements keep parsing unchanged |
 | 3 | Adds the optional `LIMIT <n>` / `OFFSET <m>` pagination clauses on top-level `FROM`/`MATCH`/`SELECT` (minimum: `IQL_VERSION_MIN_PAGINATION`). Versions 1–2 statements keep parsing unchanged |
 | 4 | Adds aggregation in `SELECT`: `COUNT(*)` / `COUNT(field)` / `SUM(field)` projection functions plus the optional `GROUP BY <field>` clause (minimum: `IQL_VERSION_MIN_AGGREGATION`). Versions 1–3 statements keep parsing unchanged |
+| 5 | Adds the memory-record view filters `VALID FROM <a> TO <b>`, `MIN CONFIDENCE <c>`, `KEEP\|HIDE QUARANTINED` and `KEEP\|HIDE SUPERSEDED` on top-level `FROM`/`MATCH`/`SELECT` (minimum: `IQL_VERSION_MIN_MEMORY_FILTERS`). Versions 1–4 statements keep parsing unchanged |
 
 A clause documented in this file is guaranteed to parse at the reported version.
 Wire consumers (MCP `query_iql`, HTTP `/api/v2/query`, bindings `query()`)
-feature-detect by statement shape: `AS OF`, `LIMIT`/`OFFSET` and aggregation are
-opt-in, so a version-4 parser still accepts every version-1/2/3 statement — new
-syntax fails loudly with a parse error on older parsers instead of being
-silently ignored. Exception: `GROUP` joined the reserved keywords in version 4,
-so an uppercase `GROUP` can no longer be used as an alias or field name
-(lowercase `group` is unaffected) — see [Aggregations](#aggregations-count--sum--group-by).
+feature-detect by statement shape: `AS OF`, `LIMIT`/`OFFSET`, aggregation and the
+memory filters are opt-in, so a version-5 parser still accepts every
+version-1..4 statement — new syntax fails loudly with a parse error on older
+parsers instead of being silently ignored. Exception: `GROUP` joined the reserved
+keywords in version 4 and `VALID`/`CONFIDENCE`/`KEEP`/`HIDE` in version 5, so an
+uppercase `GROUP`/`VALID`/`CONFIDENCE`/`KEEP`/`HIDE` can no longer be used as an
+alias or field name (lowercase is unaffected) — see
+[Aggregations](#aggregations-count--sum--avg--min--max--group-by--having) and
+[Memory-Record View Filters](#memory-record-view-filters-sdk-parity).
 
 ## Statements
 
@@ -98,6 +102,8 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
   WITH TEMPERATURE <float>
   ROLE "<role>"
   PROFILE keyword|vector|hybrid [rrf_k <n>] [candidate_k <n>]
+  [VALID FROM <a> TO <b>] [MIN CONFIDENCE <c>]
+  [KEEP|HIDE QUARANTINED] [KEEP|HIDE SUPERSEDED]
   LIMIT <n> [OFFSET <m>]
   AS OF <unix-ms>
 ```
@@ -113,11 +119,12 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
 | `<alias>` | Target alias for result nodes (defaults to `"target"`). |
 | `AS OF <unix-ms>` | Valid-time point (SCH-03, ADR-0046 §D3, minimum `IQL_VERSION_MIN_AS_OF` = 2): keep only records valid at that instant (`valid_at_ms <= T < invalid_at_ms`). Accepted after the table spec, before pagination, and at the end of the statement; repeating the clause is a parse error (`AS OF specified more than once`). Graph nodes without validity metadata are never excluded by it. |
 | `WHERE <cond> AND <cond>...` | Filter conditions (see [Conditions](#conditions)). |
-| `FETCH <field1>, <field2>` | Projection: return these fields. The **system metadata** the engine filters on (`__vanta_valid_at_ms`, `__vanta_invalid_at_ms`, `__vanta_created_at_ms`, `type`, `_owner_role`) is kept: it is what `AS OF`, the confidence filter and `ROLE` read, so dropping it would silently disable those filters. |
+| `FETCH <field1>, <field2>` | Projection: return these fields. The **system metadata** the engine filters on (`__vanta_valid_at_ms`, `__vanta_invalid_at_ms`, `__vanta_created_at_ms`, `__vanta_namespace`, `__vanta_quarantined_at_ms`, `__vanta_superseded_by`, `type`, `_owner_role`) is kept: it is what `AS OF`, the memory-record view filters, the confidence filter and `ROLE` read, so dropping it would silently disable those filters. |
 | `RANK BY <field> [DESC]` | Sort results by a field (applied before `LIMIT`/`OFFSET`). |
-| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8`, and `Traverse` has no physical operator — the clause is parsed and kept on the plan for forward compatibility, and the engine logs a debug diagnostic when it could not apply it (FIND-569). |
+| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8` (`src/governor.rs`), and `Traverse` has no physical operator (`src/planner.rs`). Even with `SIGUE`, the compiled plan does not consume the cap — the clause is parsed and kept on the plan for forward compatibility, and for any `temperature > 0.0` the engine logs a debug diagnostic (`op = "iql_temperature"`, `src/executor.rs`, FIND-569). |
 | `ROLE "<role>"` | RBAC owner role filter. The record must carry an `_owner_role` field equal to the role. A record **without** that field is **pruned**: the filter is **fail-closed**, so it never widens the visible set. A database whose records were never tagged with a role therefore returns **no rows** for any `ROLE` clause except `"admin"` — this is the intended behaviour, not an error. When the clause prunes **every** scanned record, the engine emits a diagnostic naming the missing `_owner_role` field; tag the records (it is part of the record's `metadata`) or drop the clause. The field survives `FETCH` projection. |
 | `PROFILE keyword\|vector\|hybrid [rrf_k <n>] [candidate_k <n>]` | Search profile (MEM-01). `rrf_k` feeds RRF fusion when both arms run (default `RRF_K` = 60). `candidate_k` is the ANN candidate window of the vector arm (FIND-527): it is what the index is asked for, so a larger value trades latency for recall. When omitted the window is derived from `LIMIT` (×4, clamped to `[16, 4096]`) and defaults to 64 without `LIMIT`. An explicit `candidate_k` is raised to `LIMIT` (a window smaller than the page would starve it) and capped at 4096. It has **no effect** when a relational `WHERE` filter forces the exhaustive scan path (the ANN is not used there). |
+| `VALID FROM <a> TO <b>` · `MIN CONFIDENCE <c>` · `KEEP\|HIDE QUARANTINED` · `KEEP\|HIDE SUPERSEDED` | Memory-record view filters (minimum `IQL_VERSION_MIN_MEMORY_FILTERS` = 5, FIND-1133): the IQL spelling of the SDK `valid_window` / `min_confidence` / `include_quarantined` / `exclude_superseded` request fields, with the same predicates. See [Memory-Record View Filters](#memory-record-view-filters-sdk-parity). |
 | `LIMIT <n>` | Result cap (minimum `IQL_VERSION_MIN_PAGINATION` = 3): keep at most `n` rows after filters/ranking. `LIMIT 0` returns an empty result. See [Pagination](#pagination-limit--offset). |
 | `OFFSET <m>` | Skip the first `m` rows of the result (minimum `IQL_VERSION_MIN_PAGINATION` = 3). Must follow `LIMIT` when both are present — the reversed order (`OFFSET` then `LIMIT`) is a parse error. See [Pagination](#pagination-limit--offset). |
 
@@ -140,21 +147,25 @@ FROM <entity> [SIGUE <min>..<max> "<label>" [TYPE <type>] [AS <alias>]] [<alias>
 SELECT <field>, ... | <aggregate>, ... | * FROM <entity> [<alias>] [AS OF <unix-ms>]
   [JOIN <entity> <alias> ON <left_field> = <right_field>] ...
   [WHERE <item> AND <item> ...]
-  [GROUP BY <field>]
+  [GROUP BY <field>[, <field>...]] [HAVING <field> <op> <literal> [AND ...]]
   [WITH TEMPERATURE <float>]
+  [VALID FROM <a> TO <b>] [MIN CONFIDENCE <c>]
+  [KEEP|HIDE QUARANTINED] [KEEP|HIDE SUPERSEDED]
   [LIMIT <n> [OFFSET <m>]]
   [AS OF <unix-ms>]
 ```
 
 | Clause | Description |
 |--------|-------------|
-| `SELECT <field>, ...` / `SELECT *` | Projection: named fields, or `*` for all fields (empty projection = no narrowing). Aggregate function calls (`COUNT`/`SUM`) switch the query to aggregation — see [Aggregations](#aggregations-count--sum--group-by). |
-| `GROUP BY <field>` | Single group key for aggregation (minimum `IQL_VERSION_MIN_AGGREGATION` = 4): one output row per distinct value, first-seen order. Requires at least one aggregate in the projection. |
+| `SELECT <field>, ...` / `SELECT *` | Projection: named fields, or `*` for all fields (empty projection = no narrowing). Aggregate function calls (`COUNT`/`SUM`) switch the query to aggregation — see [Aggregations](#aggregations-count--sum--avg--min--max--group-by--having). |
+| `GROUP BY <field>[, <field>...]` | Group key(s) for aggregation (minimum `IQL_VERSION_MIN_AGGREGATION` = 4; composite keys since FIND-316): one output row per distinct value combination, first-seen order. Requires at least one aggregate in the projection. |
+| `HAVING <field> <op> <literal> [AND ...]` | Post-aggregation filter (FIND-316) over aggregate output names or group fields, applied after grouping and before `LIMIT`/`OFFSET`. `AND` only; three-valued NULL logic like `WHERE` (a `null` aggregate output never matches, not even `!=`). Unknown fields are a parse error. |
 | `FROM <entity> [<alias>]` | Same scan surface as `FROM`/`MATCH`; alias defaults to `target`. |
 | `AS OF <unix-ms>` | Valid-time point (SCH-03): same semantics as in `FROM`/`MATCH`. A subquery containing `AS OF` is a parse error — the clause is top-level only (no silent scoping). |
+| `VALID FROM/TO`, `MIN CONFIDENCE`, `KEEP\|HIDE QUARANTINED\|SUPERSEDED` | Memory-record view filters (FIND-1133): same semantics as in `FROM`/`MATCH`; rejected with aggregation and inside subqueries. |
 | `JOIN <entity> <alias> ON <left> = <right>` | Chained joins; `ON` fields are alias-qualified (`p.addr_id = a.id`). Field merge on a name collision: the **left** field wins under the bare name, and the losing right-side field stays reachable under the qualified key `<alias>.<field>` (`a.name` — the qualifier is the prefix of the `ON` right field; FIND-657). A genuinely stored dotted key still wins over the synthesized alias. |
 | `WHERE` | Mixes regular conditions and scalar subqueries: `<field> <op> (SELECT ...)`. |
-| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8`, and `Traverse` has no physical operator — the clause is parsed and kept on the plan for forward compatibility, and the engine logs a debug diagnostic when it could not apply it (FIND-569). |
+| `WITH TEMPERATURE <float>` | Query temperature (`0.0` = deterministic/exhaustive). **Currently a no-op**: the resource governor only caps `Traverse.max_depth` when the value is above `0.8` (`src/governor.rs`), and `Traverse` has no physical operator (`src/planner.rs`). Even with `SIGUE`, the compiled plan does not consume the cap — the clause is parsed and kept on the plan for forward compatibility, and for any `temperature > 0.0` the engine logs a debug diagnostic (`op = "iql_temperature"`, `src/executor.rs`, FIND-569). |
 | `LIMIT <n> [OFFSET <m>]` | Pagination: same semantics as in `FROM`/`MATCH` (see [Pagination](#pagination-limit--offset)). |
 
 Example:
@@ -168,7 +179,7 @@ SELECT name, age FROM Person p
 
 ---
 
-## Aggregations (`COUNT` / `SUM` / `GROUP BY`)
+## Aggregations (`COUNT` / `SUM` / `AVG` / `MIN` / `MAX` / `GROUP BY` / `HAVING`)
 
 > Added in IQL version 4 (WIRE-13). Aggregation is a `SELECT` surface: the
 > projection list may contain aggregate function calls, and the optional
@@ -189,6 +200,9 @@ Functions (case-sensitive UPPERCASE):
 | `COUNT(*)` | `count` | Number of rows in the group. |
 | `COUNT(field)` | `count_<field>` | Rows where `field` is present and not `null`. |
 | `SUM(field)` | `sum_<field>` | Sum of numeric `field` values. |
+| `AVG(field)` | `avg_<field>` | Mean of numeric `field` values, always `Float`; `null` with no numeric contribution. |
+| `MIN(field)` | `min_<field>` | Smallest comparable scalar (`string`/`int`/`float`/`bool`); `null` when none. |
+| `MAX(field)` | `max_<field>` | Largest comparable scalar; `null` when none. |
 
 Semantics:
 
@@ -198,35 +212,55 @@ Semantics:
   result names above. A consumer must not re-insert such a row as a real node.
 - **Group order** is first-seen order (the order rows arrive from the scan),
   the same contract as the `dedup` operator.
-- **`GROUP BY <field>`** accepts a single field. Rows missing the field and rows
-  with an explicit `null` group together (SQL NULL grouping). Field names are
-  matched exactly as stored — no alias-qualified resolution (`GROUP BY a.city`
-  groups by the literal field name, matching plain-field projections and
-  `WHERE`). The group field must not collide with an aggregate output name
-  (`GROUP BY count` + `COUNT(*)` is a parse error — the output row would
-  otherwise overwrite the key).
+- **`GROUP BY <field>[, <field>...]`** accepts one or more fields (composite
+  key, FIND-316). Rows missing a field and rows with an explicit `null` group
+  together per position (SQL NULL grouping). Field names are matched exactly
+  as stored — no alias-qualified resolution (`GROUP BY a.city` groups by the
+  literal field name, matching plain-field projections and `WHERE`). No group
+  field may collide with an aggregate output name or repeat within the key
+  list (`GROUP BY count` + `COUNT(*)` is a parse error — the output row would
+  otherwise overwrite the key). Float keys canonicalize `-0.0` to `0.0`, and a
+  `NaN` key component groups with `null`.
+- **`HAVING`** filters output groups after aggregation (before pagination):
+  each condition compares an aggregate output name (`count`, `sum_amount`, …)
+  or a group field against a literal; conditions combine with `AND`. A `null`
+  aggregate output makes every comparison UNKNOWN, so the group is excluded
+  for every operator, `!=` included. Without `GROUP BY`, `HAVING` filters the
+  single global row (result: 0 or 1 rows).
+- **`LIMIT`/`OFFSET` with aggregation paginate the output groups** in
+  first-seen order (FIND-316) — they never cap the aggregated input.
 - **Without `GROUP BY`** the result is exactly one row — even over an empty
-  input: `COUNT` is `0` and `SUM` is `null` (SQL semantics). With `GROUP BY`
-  over an empty input there are zero rows.
+  input: `COUNT` is `0` and `SUM`/`AVG`/`MIN`/`MAX` are `null` (SQL semantics).
+  With `GROUP BY` over an empty input there are zero rows.
 - **`SUM` types:** all-`Int` contributions sum to `Int` (saturating); a mixed
   `Int`/`Float` group promotes to `Float`; a group with no numeric contribution
   is `null`. Non-numeric values (`string`/`bool`/`null`/missing) are ignored —
   no coercion, consistent with the type-strict comparison rules above.
+- **`AVG` types:** mean of numeric contributions only, always `Float`, `null`
+  when there are none (never a division by zero).
+- **`MIN`/`MAX` types:** comparable scalars only (`string`/`int`/`float`/`bool`;
+  `int`↔`float` compare in the real domain). The first comparable kind seen in
+  a group wins; values of other kinds (and `null`/missing/lists and non-finite
+  floats `NaN`/`±inf`) are ignored in any arrival order. A group with no
+  comparable contribution is `null`.
 - **`WHERE` applies before aggregation** (`... WHERE total > 0 GROUP BY c`).
 - **`ROLE`** does not exist on the `SELECT` surface, so RBAC pruning cannot
   interact with aggregate rows.
 
-Restrictions (loud parse errors, never silent drops — deferred to a later
-version, tracked as FIND-316):
+Restrictions (loud parse errors, never silent drops):
 
 - Mixing plain fields and aggregates in the same `SELECT` list (group keys come
   from `GROUP BY` and are always included in each output row).
-- `GROUP BY` without at least one aggregate function.
-- Multi-field `GROUP BY a, b` (single field only in this version).
-- `LIMIT`/`OFFSET` with aggregation (pagination of groups is deferred).
+- `GROUP BY` or `HAVING` without at least one aggregate function; `HAVING` on
+  a field that is neither an aggregate output name nor a group field;
+  `GROUP BY` with a repeated field or one colliding with an output name.
 - `AS OF` with aggregation (the valid-time filter runs after plan execution and
-  would be a silent no-op over synthetic rows).
+  would be a silent no-op over synthetic rows; valid-time-aware
+  pre-aggregation remains deferred, FIND-316d).
+- Memory-record view filters with aggregation (`... HIDE QUARANTINED`): same
+  reason, they run post-plan over synthetic rows (FIND-1133).
 - `GROUP BY` on the `FROM`/`MATCH` surface — aggregation is a `SELECT` surface.
+- **No expressions or `DISTINCT` inside aggregate arguments:** every aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`) accepts only a single field identifier — plus `*` for `COUNT` — in `src/parser/grammar.rs`. Expressions such as `SUM(price * qty)` or `AVG(a + b)` and forms like `COUNT(DISTINCT field)` are parse errors.
 - Any clause placed after the aggregation surface (`... GROUP BY c WHERE ...`,
   `... GROUP BY c ORDER BY ...`) — a non-empty remainder is a parse error, the
   same strictness as pagination (WIRE-12); a trailing statement terminator
@@ -313,10 +347,29 @@ clause — they are not interchangeable:
 ```
 
 **With `min = <score>`** the condition is an embedding-based vector search:
-the query text is embedded and matched by cosine similarity against the
-field's stored vectors. `min` must be a finite float in `[0, 1]` —
-non-finite (`nan`, `inf`, `1e400`) or out-of-range literals are a **parse
-error** (FIND-522), never a silent zero-hit query.
+the query text is embedded and compared by **cosine similarity** against the
+field's stored vectors, and `min` is the floor. `min` must be a finite float
+in `[0, 1]` — non-finite (`nan`, `inf`, `1e400`) or out-of-range literals are a
+**parse error** (FIND-522), never a silent zero-hit query.
+
+The floor means the same thing on every branch: the ANN search (first `~`) and
+the brute-force refine operators (later `~` predicates, or **every** `~` when a
+relational filter is present) all compare against cosine similarity. The
+index's configured distance metric (cosine by default, or Euclidean) only
+selects and ranks the ANN candidates; with a non-cosine metric the candidates
+are re-scored with cosine before `min` is applied, so a threshold tuned on one
+branch keeps its meaning on the others (FIND-1131). A candidate whose stored
+vector cannot be compared (no vector, dimension mismatch) never satisfies
+`min`.
+
+The embedded query vector is validated before it reaches the index
+(FIND-1132): every component must be finite and, once the index holds vectors,
+the vector must have the index's dimension. A query that violates either fails
+with a typed error (`InvalidInput` for non-finite components,
+`DimensionMismatch` carrying expected and received length) instead of the
+silent zero-hit result the ANN used to produce. A **zero-norm** vector is not a
+validation error: it is finite and dimension-compatible, cosine is simply
+undefined for it, so the index warns and returns no rows (AUDREP-55).
 
 **Without `min`** the condition is a **lexical** match (`PhysicalTextFilter`,
 `text_contains_query`): no embedding is computed and the field's stored
@@ -338,7 +391,9 @@ semantics; that path uses no ANN candidate window, FIND-521/FIND-527.) A
 **failed** embedding is a query error, not 0
 hits (FIND-413); only a build compiled without any embedding feature passes
 `~` rows through unfiltered, with a loud one-shot notice. `PROFILE keyword`
-drops the vector arm entirely; `PROFILE vector` drops the lexical arm.
+drops the vector arm entirely and `PROFILE vector` drops the lexical arm; when
+either profile actually discards one or more `WHERE` clauses from the dropped
+arm, the planner emits a runtime `WARN` diagnostic (`op = "iql_profile"`).
 
 ---
 
@@ -352,21 +407,25 @@ read it before mixing the two in one application (FIND-565).
 | SDK search filter | IQL equivalent | Effect of the difference |
 |---|---|---|
 | `as_of_ms` | `AS OF <unix-ms>` | Equivalent when `valid_at_ms` is set. Caveat: with no `valid_at_ms` the SDK treats the record as valid from epoch, while IQL falls back to `__vanta_created_at_ms` — an `AS OF` earlier than the creation time discards the row. |
-| `valid_window` (range) | none (point-in-time only) | IQL cannot express interval **overlap** with a window. Two `AS OF` probes are **not** equivalent: a record whose validity falls strictly between the probes is missed by both. Filter in the client. |
-| `confidence_threshold` (config) | none | The configurable abstention bar is **not** applied by IQL. The only confidence rule is the fixed `0.4` drop of `SemanticSummary` records — and only on the `FROM`/`MATCH` spelling; `SELECT` applies no confidence rule at all. |
-| `min_confidence` | none | No requested confidence threshold is applied. If you also use `FROM`/`MATCH`, the fixed `0.4` `SemanticSummary` drop above still applies; `SELECT` has no confidence rule. |
-| `include_quarantined` (default `false` → exclude) | none | **IQL does not know about quarantine**: a record in quarantine is returned by `db.query()` while `db.list()`/`db.search()` hide it. |
-| `exclude_superseded` (default `false` → keep) | none | Superseded records are returned by IQL exactly like the SDK default. The SDK hides them **only when the flag is on**; IQL has no such switch. |
+| `valid_window` (range) | `VALID FROM <a> TO <b>` (v5) | Equivalent: both are interval **overlap**. Two `AS OF` probes are **not** equivalent (a record whose validity falls strictly between the probes is missed by both) — use the window clause. |
+| `confidence_threshold` (config) | none | The configurable abstention bar is **not** applied by IQL. The only confidence rule is the fixed `0.4` interception of `SemanticSummary` records, applied identically on every read spelling (`SELECT` and `FROM`/`MATCH`) — an intercepted record is dropped with a warning. |
+| `min_confidence` | `MIN CONFIDENCE <c>` (v5) | Equivalent per-request floor. It does not replace the fixed `0.4` `SemanticSummary` interception above, which still applies on both spellings. |
+| `include_quarantined` (default `false` → exclude) | `KEEP`/`HIDE QUARANTINED` (v5) | Equivalent **when written**: `HIDE` reproduces the SDK default, `KEEP` the opt-in. With no clause IQL applies no filter (the SDK always applies its default), so a quarantined record is returned. |
+| `exclude_superseded` (default `false` → keep) | `KEEP`/`HIDE SUPERSEDED` (v5) | Same shape: `HIDE` reproduces the SDK opt-in (drops superseded and ended windows), `KEEP` the SDK default; with no clause IQL applies no filter. |
 | `group_by` (max N per metadata value) | `GROUP BY <field>` (aggregation only) | Same word, different operation: IQL groups rows into aggregate output, it does not cap hits per group. |
 | `range` (score band) | none (floor only via `~ …, min = <score>`) | No **max**-score bound on the IQL surface; the `min` clause covers the floor. |
 | cursor (resumable page) | `LIMIT` / `OFFSET` only | IQL paging is positional; a write between pages shifts it. |
 | `mmr` | none | No diversity re-ranking on the IQL surface. |
 
-Practical consequence: `SELECT * FROM <namespace>` returns rows that the
-memory search surface would hide (quarantined, or beyond the configured
-confidence bar), and it applies no confidence rule at all. Do not treat an IQL
-scan as a memory recall — if you need the SDK's contract, use `db.list()` /
-`db.search()`.
+Practical consequence: with no filter clause, `SELECT * FROM <namespace>` returns
+rows that the memory search surface would hide by default (quarantined,
+superseded/ended, beyond the configured confidence bar) and ignores the
+configured abstention threshold; the only confidence rule it applies is the
+fixed `0.4` `SemanticSummary` interception shared with `FROM`/`MATCH`. Write the
+filters explicitly (`HIDE QUARANTINED`, `HIDE SUPERSEDED`, `MIN CONFIDENCE <c>`,
+`VALID FROM … TO …`) to reproduce the SDK view. Do not treat an IQL scan as a
+memory recall — if you need the SDK's full contract (ranking, cursor, MMR,
+group-by), use `db.list()` / `db.search()`.
 
 ---
 
@@ -380,11 +439,20 @@ INSERT NODE#<id> TYPE <type> { <field>: <value>, ... } [VECTOR [x, y, z, ...]]
 
 Creates a new node with the given type, fields, and optional embedding vector.
 
+The `VECTOR` payload (explicit or auto-embedded) is validated before the write
+(FIND-1132): every component must be finite and, once the index holds vectors,
+the vector must have the index's dimension — the first indexed vector
+establishes it. A rejected vector writes nothing (`InvalidInput` /
+`DimensionMismatch`).
+
 **Auto-embedding.** Without `VECTOR`, a non-empty `text` field is embedded with
 the provider selected by `VANTADB_EMBEDDING_PROVIDER` (requires the
-`remote-inference` feature). The insert **never fails** because of the provider:
-it degrades. A degraded node is stored *without* a vector and carries the
-relational field `__vanta_embed_status`:
+`remote-inference` feature). The insert **never fails** because of a provider
+*error*: it degrades. A provider that *returns* an invalid vector (non-finite
+components or the wrong dimension) is the other case: the vector is rejected as
+described above, because persisting it would corrupt the index. A degraded node
+is stored *without* a vector and carries the relational field
+`__vanta_embed_status`:
 
 | Value | Meaning |
 |-------|---------|
@@ -430,6 +498,9 @@ UPDATE NODE#<id> SET VECTOR [x, y, z, ...]
 ```
 
 Updates fields or the embedding vector of an existing node.
+
+`SET VECTOR` follows the same validation as `INSERT` (FIND-1132): finite
+components and the index's dimension, checked before the node is rewritten.
 
 Applying an explicit vector **clears** `__vanta_embed_status` (FIND-711): the
 node now has a real vector, so a stale `failed`/`synthetic` mark would make the
@@ -528,9 +599,10 @@ Route selection (text-only, vector-only, hybrid) is automatic based on the reque
 ## Valid-Time Queries (`AS OF`)
 
 > Added in IQL version 2 (SCH-03, ADR-0046 §D3). The equivalent request param is
-> `as_of_ms` on `search`/`list`; `valid_window` has **no** IQL clause — see
-> [Contract Differences vs the SDK Search API](#contract-differences-vs-the-sdk-search-api)
-> (see [`EMBEDDED_SDK.md`](EMBEDDED_SDK.md) and the SDK pages).
+> `as_of_ms` on `search`/`list`; the valid-time **window** has its own spelling
+> since IQL version 5 (`VALID FROM <a> TO <b>`, see
+> [Memory-Record View Filters](#memory-record-view-filters-sdk-parity)) —
+> never two `AS OF` probes.
 
 ```sql
 -- What did the record say was true at a given instant?
@@ -551,6 +623,55 @@ fewer records than `limit`/`top_k` is the last page — clients stop when
 short page may surface sooner than the raw data end; that short page is the
 end of the walk for that filter (search grows its fetch window to fill
 `top_k`; `list` returns the short page as final).
+
+## Memory-Record View Filters (SDK parity)
+
+> Added in IQL version 5 (FIND-1133). The four filters of the SDK search/list
+> request (`valid_window`, `min_confidence`, `include_quarantined`,
+> `exclude_superseded`) have an IQL spelling mapped to the **same predicates**
+> (`src/sdk/search/page.rs` for search, `src/sdk/api/namespaces.rs` for list).
+> An absent clause is no filter: a statement without them behaves exactly as
+> before.
+
+```sql
+FROM ns VALID FROM 1788000000000 TO 1788200000000  -- valid_window (overlap)
+FROM ns MIN CONFIDENCE 0.6                         -- min_confidence
+FROM ns HIDE QUARANTINED                           -- include_quarantined = false
+FROM ns KEEP QUARANTINED                           -- include_quarantined = true
+FROM ns HIDE SUPERSEDED                            -- exclude_superseded = true
+FROM ns KEEP SUPERSEDED                            -- exclude_superseded = false
+```
+
+The sub-clauses are optional, single-use, and live in the tail of the statement
+(after `WHERE`/`GROUP BY`/`HAVING`/`PROFILE` and the late `AS OF`, before
+`LIMIT`/`OFFSET`), on `FROM`/`MATCH` and `SELECT` alike.
+
+| IQL | SDK request field | Semantics (identical to the SDK) |
+|-----|-------------------|----------------------------------|
+| `VALID FROM <a> TO <b>` | `valid_window: { from_ms, to_ms }` | Interval **overlap**: keep records whose `[valid_at_ms, invalid_at_ms)` intersects `[a, b)`. `a < b` is required (parse error otherwise). |
+| `MIN CONFIDENCE <c>` | `min_confidence` | Keep records whose stored `confidence >= c`; `c` must be finite in `[0, 1]`. It does **not** replace the fixed `0.4` `SemanticSummary` interception, which runs first. |
+| `HIDE QUARANTINED` / `KEEP QUARANTINED` | `include_quarantined: false` / `true` | The SDK field is a double negative: its **default `false` means exclude**, so `HIDE` is the SDK default and `KEEP` is the opt-in. |
+| `HIDE SUPERSEDED` / `KEEP SUPERSEDED` | `exclude_superseded: true` / `false` | `HIDE` drops superseded records **and** records whose validity window ended (`invalid_at_ms <= now`). The SDK default is `false` = `KEEP`. |
+
+Rules:
+
+- **`VALID FROM a TO b` is not two `AS OF` probes.** A record valid on
+  `[1200, 1300)` is missed by `AS OF 1100` and `AS OF 1400`, but matched by
+  `VALID FROM 1100 TO 1400`.
+- **The fixed `0.4` interception is separate.** `SemanticSummary` records below
+  `0.4` confidence are dropped with a warning on every read spelling, before
+  these filters: `MIN CONFIDENCE 0.05` cannot bring one back. The configured
+  abstention bar (`confidence_threshold`) is not applied by IQL.
+- **Malformed is loud.** A missing value, an inverted window, a confidence
+  outside `[0, 1]`, a repeated sub-clause or one after `LIMIT`/`OFFSET` is a
+  parse error — never a silently dropped filter.
+- **Rejected with aggregation** (`SELECT COUNT(*) ... HIDE QUARANTINED`) **and
+  inside subqueries**: the filters run after the plan, over synthetic aggregate
+  rows (silent no-op) or without a memory view (sub-plans), so the combination
+  fails loudly instead.
+- **Non-memory nodes pass.** A node that is not a memory record (a plain graph
+  node) has no quarantine/supersession/validity state, so these filters never
+  exclude it — the same rule `AS OF` documents.
 
 ## AST JSON
 
@@ -609,6 +730,11 @@ Example — `FROM Person p WHERE edad == 28 FETCH name`:
 `LIMIT`/`OFFSET` serialize as `limit`/`offset` (`null` when absent), e.g.
 `FROM Doc LIMIT 5 OFFSET 2` → `"limit": 5, "offset": 2`.
 
+The memory-record view filters serialize as `memory_filters` (FIND-1133) and
+are **omitted when empty**, so the examples above are unchanged:
+`FROM Doc VALID FROM 1 TO 2 HIDE QUARANTINED` →
+`"memory_filters": {"valid_window": {"from_ms": 1, "to_ms": 2}, "include_quarantined": false}`.
+
 Example — ids travel as decimal strings (ADR-0062), for
 `INSERT NODE#123456789012345678901234 TYPE Person { name: "Ada" }`:
 
@@ -629,7 +755,10 @@ Example — ids travel as decimal strings (ADR-0062), for
 Aggregation fields serialize additively on `SELECT`
 (`SELECT COUNT(*), SUM(amount) FROM Invoice GROUP BY category` →
 `"aggregates": ["Count", {"Sum": "amount"}], "group_by": "category"`;
-`"aggregates": []` and `"group_by": null` when absent).
+`"aggregates": []` and `"group_by": null` when absent). FIND-316 adds
+`"Avg"`/`"Min"`/`"Max"` aggregate variants, `"group_by_fields"` (composite
+keys; empty for single-field/legacy queries) and `"having"` (relational
+conditions, empty when absent).
 
 ## Error Handling
 
@@ -691,16 +820,19 @@ zero planner/executor match edits), and it has a real IQL producer: `OFFSET`
 composes with the built-in `Limit` as skip-then-take (the emitted `Limit`
 window is widened by the offset so the post-chain `Offset` trims the front).
 
-`LogicalOperator::Aggregate { funcs, group_by }` (WIRE-13) is the third shipped
+`LogicalOperator::Aggregate { funcs, group_by, having }` (WIRE-13; composite
+keys + `having` since FIND-316) is the third shipped
 extension — same pattern (variant + `src/physical_plan/aggregate.rs` + one
 `register` line, zero planner/executor match edits), with a real IQL producer:
-`COUNT`/`SUM`/`GROUP BY` in `SELECT`. It drains its child and emits one
-synthetic row per group (`id = u128::MAX`, the reserved synthetic id — FIND-570);
-without `GROUP BY`, exactly one row.
+`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`GROUP BY`/`HAVING` in `SELECT`. It drains its
+child and emits one synthetic row per group (`id = u128::MAX`, the reserved
+synthetic id — FIND-570); without `GROUP BY`, exactly one row.
 
 ## Related
 
 - [`HTTP_API.md`](HTTP_API.md) — REST API endpoints that accept IQL queries
-- [`src/parser/mod.rs`](../../src/parser/mod.rs) — IQL parser implementation (Nom-based)
+- [`src/parser/grammar.rs`](../../src/parser/grammar.rs) — IQL parser grammar (Nom-based)
+- [`src/parser/lexer.rs`](../../src/parser/lexer.rs) — IQL lexer, keywords, and literals
+- [`src/parser/mod.rs`](../../src/parser/mod.rs) — Parser re-exports, `IQL_VERSION` constants, and unit tests
 - [`src/query.rs`](../../src/query.rs) — Query AST and logical plan types
 - [`src/executor.rs`](../../src/executor.rs) — Hybrid IQL execution engine

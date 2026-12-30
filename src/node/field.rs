@@ -15,7 +15,7 @@ pub enum FieldValue {
     Bool(bool),
     /// A UTC date-time value (RFC 3339 instant). FIND-652: `jiff::Timestamp`
     /// replaces `chrono::DateTime<Utc>`; serde bytes unchanged (`tsfmt`).
-    DateTime(#[serde(serialize_with = "crate::sdk::serialization::tsfmt::ser_ts")] jiff::Timestamp),
+    DateTime(#[serde(serialize_with = "crate::node::tsfmt::ser_ts")] jiff::Timestamp),
     /// A list of UTF-8 string values.
     ListString(Vec<String>),
     /// A list of 64-bit signed integer values.
@@ -25,12 +25,14 @@ pub enum FieldValue {
     /// A list of boolean values.
     ListBool(Vec<bool>),
     /// A list of UTC date-time values (RFC 3339 instants).
-    ListDateTime(
-        #[serde(serialize_with = "crate::sdk::serialization::tsfmt::ser_ts_vec")]
-        Vec<jiff::Timestamp>,
-    ),
+    ListDateTime(#[serde(serialize_with = "crate::node::tsfmt::ser_ts_vec")] Vec<jiff::Timestamp>),
     /// Absent / null value.
     Null,
+    /// Nested string-keyed map (EGO-10). Appended after `Null` so existing
+    /// postcard variant indexes never move.
+    Map(BTreeMap<String, FieldValue>),
+    /// Nested array of arbitrary values (EGO-10). Appended after `Null`.
+    Array(Vec<FieldValue>),
 }
 
 impl Eq for FieldValue {}
@@ -85,6 +87,17 @@ impl Hash for FieldValue {
             FieldValue::Null => {
                 10u8.hash(state);
             }
+            FieldValue::Map(map) => {
+                11u8.hash(state);
+                for (key, value) in map {
+                    key.hash(state);
+                    value.hash(state);
+                }
+            }
+            FieldValue::Array(items) => {
+                12u8.hash(state);
+                items.hash(state);
+            }
         }
     }
 }
@@ -120,16 +133,21 @@ impl FieldValue {
             FieldValue::Int(i) => vec![i.to_string()],
             FieldValue::Float(f) => vec![f.to_string()],
             FieldValue::Bool(b) => vec![b.to_string()],
-            FieldValue::DateTime(dt) => vec![crate::sdk::serialization::tsfmt::to_rfc3339(*dt)],
+            FieldValue::DateTime(dt) => vec![crate::node::tsfmt::to_rfc3339(*dt)],
             FieldValue::ListString(vec) => vec.clone(),
             FieldValue::ListInt(vec) => vec.iter().map(|i| i.to_string()).collect(),
             FieldValue::ListFloat(vec) => vec.iter().map(|f| f.to_string()).collect(),
             FieldValue::ListBool(vec) => vec.iter().map(|b| b.to_string()).collect(),
             FieldValue::ListDateTime(vec) => vec
                 .iter()
-                .map(|dt| crate::sdk::serialization::tsfmt::to_rfc3339(*dt))
+                .map(|dt| crate::node::tsfmt::to_rfc3339(*dt))
                 .collect(),
             FieldValue::Null => vec!["null".to_string()],
+            // EGO-10: one canonical JSON string per composite (a composite is
+            // one value for cardinality purposes, not a list of sub-values).
+            FieldValue::Map(_) | FieldValue::Array(_) => {
+                vec![serde_json::to_string(self).unwrap_or_else(|_| format!("{self:?}"))]
+            }
         }
     }
 }
@@ -200,5 +218,28 @@ mod tests {
         assert!(set.contains(&FieldValue::Bool(true)));
         set.insert(FieldValue::Null);
         assert!(set.contains(&FieldValue::Null));
+    }
+
+    /// EGO-10: the node payload persists `FieldValue` with postcard, so the
+    /// same append-only pin as `Value`'s applies: existing indexes never move.
+    #[test]
+    fn test_field_value_postcard_variant_indexes_are_append_only() {
+        assert_eq!(
+            postcard::to_stdvec(&FieldValue::Null).expect("encode"),
+            vec![10]
+        );
+        assert_eq!(
+            postcard::to_stdvec(&FieldValue::Map(std::collections::BTreeMap::new()))
+                .expect("encode"),
+            vec![11, 0]
+        );
+        assert_eq!(
+            postcard::to_stdvec(&FieldValue::Array(Vec::new())).expect("encode"),
+            vec![12, 0]
+        );
+        assert!(
+            postcard::from_bytes::<FieldValue>(&[13]).is_err(),
+            "unknown variant index must be rejected"
+        );
     }
 }

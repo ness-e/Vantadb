@@ -10,14 +10,22 @@ use crate::error::{Error, Result};
 use crate::tokenizer::{tokenize_advanced, AdvancedTokenizerConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Schema version with advanced tokenizer support.
+///
+/// v6 (`FIND-283`): the payload is projected to its declared content before
+/// tokenizing (`indexable_text`), so the indexed text of a record changed.
+/// Every index written by an older build is stale: BM25 refuses to read it
+/// (`ensure_text_index_query_ready`) until a writable open rebuilds it
+/// (`ensure_text_index_current_with`) or `rebuild_index` runs.
 #[cfg(feature = "advanced-tokenizer")]
-pub(crate) const TEXT_INDEX_SCHEMA_VERSION: u32 = 5;
-/// Schema version with basic tokenizer support.
+pub(crate) const TEXT_INDEX_SCHEMA_VERSION: u32 = 6;
+/// Schema version with basic tokenizer support (v5, `FIND-283` — see the
+/// advanced variant for the rebuild contract).
 #[cfg(not(feature = "advanced-tokenizer"))]
-pub(crate) const TEXT_INDEX_SCHEMA_VERSION: u32 = 4;
+pub(crate) const TEXT_INDEX_SCHEMA_VERSION: u32 = 5;
 /// Name of the built-in tokenizer.
 pub(crate) const TOKENIZER_NAME: &str = "lowercase-alnum";
 /// Version of the built-in tokenizer (v2: Unicode alphanumeric, EGO-04).
@@ -486,6 +494,10 @@ pub(crate) fn tokenize_with_spec(spec: &TextTokenizerSpec, text: &str) -> Vec<St
 }
 
 /// Tokenize text and return counts per unique token.
+///
+/// `FIND-283`: the text is first projected by [`indexable_text`] (a JSON
+/// object payload contributes only its declared content). This is the
+/// record-index side; query callers use [`query_plan`].
 pub(crate) fn token_counts(text: &str) -> BTreeMap<String, u32> {
     token_counts_with_config(text, None)
 }
@@ -496,11 +508,13 @@ pub(crate) fn token_counts_with_config(
     text: &str,
     config: Option<&AdvancedTokenizerConfig>,
 ) -> BTreeMap<String, u32> {
+    // FIND-283: same projection as `record_terms_with_config`.
+    let text = indexable_text(text);
     let mut counts = BTreeMap::new();
     let tokens = if let Some(cfg) = config {
-        tokenize_advanced(text, cfg)
+        tokenize_advanced(text.as_ref(), cfg)
     } else {
-        crate::tokenizer::tokenize_advanced_default(text)
+        crate::tokenizer::tokenize_advanced_default(text.as_ref())
     };
 
     for token in tokens {
@@ -517,7 +531,7 @@ pub(crate) fn token_counts_with_config(
 pub(crate) fn token_counts_with_config(text: &str, _config: Option<&()>) -> BTreeMap<String, u32> {
     // Simple token counting without advanced tokenizer support
     let mut counts = BTreeMap::new();
-    let tokens = tokenize(text);
+    let tokens = tokenize(indexable_text(text).as_ref());
 
     for token in tokens {
         counts
@@ -526,6 +540,43 @@ pub(crate) fn token_counts_with_config(text: &str, _config: Option<&()>) -> BTre
             .or_insert(1);
     }
     counts
+}
+
+/// Top-level JSON field that declares a payload's indexable content.
+///
+/// `FIND-283`: the memory layer stores each record as a JSON envelope
+/// (`MemoryRecord`) whose text lives under `content`. Tokenizing the whole
+/// envelope indexed keys, ids, timestamps and `null`s: structural tokens
+/// became searchable postings and the extra length diluted the content terms
+/// in BM25's length normalisation.
+const CONTENT_FIELD: &str = "content";
+
+/// The text `payload` contributes to the text index (`FIND-283`).
+///
+/// - Not a JSON object, no `content` field, or a `content` that is not a
+///   non-empty string → the payload verbatim. That is the historical
+///   behaviour, so every existing base and every plain-text payload indexes
+///   byte-identically.
+/// - A JSON object with a non-empty string `content` → that content only.
+///
+/// Pure by construction: the put side ([`record_terms`]) and the delete side
+/// ([`unique_tokens`], via [`token_counts`]) derive the same tokens from the
+/// stored payload, so no posting is ever orphaned. It decides only *what is
+/// indexed*: the payload stays the record's read source, and
+/// [`text_contains_query`] keeps matching the raw payload.
+fn indexable_text(payload: &str) -> Cow<'_, str> {
+    if !payload.trim_start().starts_with('{') {
+        return Cow::Borrowed(payload);
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return Cow::Borrowed(payload);
+    };
+    match value.get(CONTENT_FIELD) {
+        Some(serde_json::Value::String(content)) if !content.trim().is_empty() => {
+            Cow::Owned(content.clone())
+        }
+        _ => Cow::Borrowed(payload),
+    }
 }
 
 /// Extract token counts, positions and doc length from a payload string.
@@ -539,10 +590,12 @@ pub(crate) fn record_terms_with_config(
     payload: &str,
     config: Option<&AdvancedTokenizerConfig>,
 ) -> TextRecordTerms {
+    // FIND-283: the index sees the declared content, never the whole envelope.
+    let payload = indexable_text(payload);
     let tokens = if let Some(cfg) = config {
-        tokenize_advanced(payload, cfg)
+        tokenize_advanced(payload.as_ref(), cfg)
     } else {
-        crate::tokenizer::tokenize_advanced_default(payload)
+        crate::tokenizer::tokenize_advanced_default(payload.as_ref())
     };
     let doc_len = tokens.len().min(u32::MAX as usize) as u32;
     let mut token_counts = BTreeMap::new();
@@ -575,7 +628,10 @@ pub(crate) fn record_terms_with_analyzer(
     analyzer: &mut crate::tokenizer::TextAnalyzer,
     payload: &str,
 ) -> TextRecordTerms {
-    let tokens = crate::tokenizer::tokenize_with_analyzer(analyzer, payload);
+    // FIND-283: same projection as `record_terms_with_config` (the analyzer
+    // is only a reuse optimisation; the indexed text must not diverge).
+    let payload = indexable_text(payload);
+    let tokens = crate::tokenizer::tokenize_with_analyzer(analyzer, payload.as_ref());
     let doc_len = tokens.len().min(u32::MAX as usize) as u32;
     let mut token_counts = BTreeMap::new();
     let mut token_positions: BTreeMap<String, Vec<u32>> = BTreeMap::new();
@@ -598,7 +654,7 @@ pub(crate) fn record_terms_with_analyzer(
 #[cfg(not(feature = "advanced-tokenizer"))]
 pub(crate) fn record_terms_with_config(payload: &str, _config: Option<&()>) -> TextRecordTerms {
     // Simple record terms without advanced tokenizer support
-    let tokens = tokenize(payload);
+    let tokens = tokenize(indexable_text(payload).as_ref());
     let mut token_counts = BTreeMap::new();
     let mut token_positions = BTreeMap::new();
 
@@ -1007,11 +1063,29 @@ pub(crate) fn posting_count(payload: &str) -> u64 {
     token_counts(payload).len() as u64
 }
 
+/// Upper bound for a serialized text-index entry read from the KV store.
+///
+/// Mirrors the 128 MiB cap enforced on persisted payloads elsewhere in the
+/// engine without introducing a cross-layer dependency on `storage::ops`.
+/// Rejects oversized buffers before `postcard::from_bytes` can act on an
+/// untrusted length prefix.
+pub(crate) const MAX_TEXT_INDEX_ENTRY_BYTES: usize = 128 * 1024 * 1024;
+
 fn serialize<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     postcard::to_allocvec(value).map_err(Error::serialization)
 }
 
 fn deserialize<T: for<'de> Deserialize<'de>>(bytes: &[u8], label: &str) -> Result<T> {
+    if bytes.len() > MAX_TEXT_INDEX_ENTRY_BYTES {
+        return Err(Error::serialization(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{label} payload of {} bytes exceeds {} byte cap",
+                bytes.len(),
+                MAX_TEXT_INDEX_ENTRY_BYTES
+            ),
+        )));
+    }
     let val: T = postcard::from_bytes(bytes).map_err(|err| {
         Error::Serialization(Box::new(crate::error::SerdeMsgError::new(
             format!("{label} decode error: {err}"),
@@ -1367,6 +1441,142 @@ mod tests {
         assert_eq!(posting_count("Alpha alpha beta"), 2);
     }
 
+    // ─── FIND-283: el text index indexa el contenido, no el ruido JSON ───
+
+    /// The record envelope as the memory layer stores it (`MemoryRecord`
+    /// JSON): the content under `content` plus structural fields that carry
+    /// no recall signal. `noise` is a raw JSON value for `metadata`.
+    fn record_payload(content: &str, noise: &str) -> String {
+        format!(
+            r#"{{"id":"m_1","content":"{content}","memory_type":"persona","priority":80,"scene_name":"ui-setup","metadata":{noise},"created_at":"2026-08-20T10:00:00Z","updated_at":"2026-08-20T10:00:00Z","version":1,"session_key":"sess-1","session_id":"","task_id":null,"team_id":null,"user_id":null,"agent_id":null,"vector":null,"heat":0,"superseded_by":null}}"#
+        )
+    }
+
+    /// RED (FIND-283): the same content in a longer envelope must yield the
+    /// same indexed terms. Today the whole JSON is tokenized, so every extra
+    /// structural field changes `doc_len` (BM25 length normalisation) and so
+    /// the score of the content terms, and structural tokens become
+    /// searchable postings.
+    #[test]
+    fn f283_structural_noise_does_not_change_indexed_terms() {
+        let quiet = record_payload("user prefers dark mode for the editor", "null");
+        let noisy = record_payload(
+            "user prefers dark mode for the editor",
+            &format!(
+                r#"{{"note":"{}","tags":["a","b"],"seen":12345}}"#,
+                "lorem ipsum ".repeat(200)
+            ),
+        );
+        assert_ne!(quiet, noisy, "the envelopes must differ in noise");
+        assert_eq!(record_terms(&quiet), record_terms(&noisy));
+        assert_eq!(unique_tokens(&quiet), unique_tokens(&noisy));
+        assert_eq!(posting_count(&quiet), posting_count(&noisy));
+    }
+
+    /// RED (FIND-283): when the payload declares its content, only that
+    /// content is indexed; the JSON keys and structural values are not.
+    #[test]
+    fn f283_content_field_is_the_indexed_text() {
+        let payload = record_payload("dark mode", "null");
+        let terms = record_terms(&payload);
+        assert!(terms.token_counts.contains_key("dark"));
+        assert!(terms.token_counts.contains_key("mode"));
+        for structural in ["content", "session", "key", "null", "persona", "2026"] {
+            assert!(
+                !terms.token_counts.contains_key(structural),
+                "structural token `{structural}` indexed: {:?}",
+                terms.token_counts.keys().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(terms.doc_len, 2);
+    }
+
+    /// Guard (FIND-283): a payload that is not a JSON object keeps indexing
+    /// verbatim — plain text is not touched by the projection.
+    #[test]
+    fn f283_plain_text_payload_is_unchanged() {
+        let payload = "hello world content";
+        let terms = record_terms(payload);
+        assert_eq!(terms.doc_len, 3);
+        assert_eq!(terms.token_counts.len(), 3);
+        assert!(terms.token_counts.contains_key("content"));
+    }
+
+    /// Guard (FIND-283): a JSON object without a `content` field keeps
+    /// indexing verbatim (keys included) — the compat default.
+    #[test]
+    fn f283_json_without_content_is_unchanged() {
+        let terms = record_terms(r#"{"session_key":"s1","status":"ok"}"#);
+        assert!(terms.token_counts.contains_key("session"));
+        assert!(terms.token_counts.contains_key("ok"));
+    }
+
+    /// Guard (FIND-283): a `content` that is not a non-empty string falls
+    /// back to the whole payload (D38: the text arm never drops a record).
+    #[test]
+    fn f283_unusable_content_falls_back_to_the_payload() {
+        for payload in [
+            r#"{"content":{"nested":"value"},"session_key":"s1"}"#,
+            r#"{"content":"   ","session_key":"s1"}"#,
+            r#"{"content":null,"session_key":"s1"}"#,
+        ] {
+            let terms = record_terms(payload);
+            assert!(
+                terms.token_counts.contains_key("session"),
+                "fallback lost the payload for {payload}"
+            );
+        }
+    }
+
+    /// Guard (FIND-283): the delete side derives exactly the postings the put
+    /// side wrote — the same pure projection on both sides, so an update can
+    /// never leave an orphan posting behind.
+    #[test]
+    fn f283_delete_removes_exactly_the_put_postings() {
+        let tk = unkeyed();
+        let payload = record_payload("dark mode", "null");
+        let put_keys: BTreeSet<Vec<u8>> = posting_put_ops(&tk, "ns", "k", &payload, 1)
+            .expect("posting ops")
+            .into_iter()
+            .filter_map(|op| match op {
+                BackendWriteOp::Put { key, .. } => Some(key),
+                BackendWriteOp::Delete { .. } => None,
+            })
+            .collect();
+        let delete_keys: BTreeSet<Vec<u8>> = posting_delete_ops(&tk, "ns", "k", &payload)
+            .into_iter()
+            .filter_map(|op| match op {
+                BackendWriteOp::Delete { key, .. } => Some(key),
+                BackendWriteOp::Put { .. } => None,
+            })
+            .collect();
+        assert!(!put_keys.is_empty());
+        assert_eq!(put_keys, delete_keys);
+    }
+
+    /// Guard (FIND-283): `content` is indexed **decoded** (its string value),
+    /// never as the escaped JSON sequence.
+    #[test]
+    fn f283_content_is_indexed_decoded() {
+        let payload = r#"{"content":"caf\u00e9 \"x\"","session_key":"s1"}"#;
+        let terms = record_terms(payload);
+        // The decoded value is "café"; whether the tokenizer folds diacritics
+        // depends on the feature set (the audit build folds to "cafe", the
+        // default build keeps "café"), so the guard is the decoded prefix, not
+        // the exact form.
+        assert!(
+            terms.token_counts.keys().any(|t| t.starts_with("caf")),
+            "got: {:?}",
+            terms.token_counts.keys().collect::<Vec<_>>()
+        );
+        assert!(terms.token_counts.contains_key("x"));
+        assert!(
+            !terms.token_counts.keys().any(|t| t.contains("u00e9")),
+            "escaped sequence indexed: {:?}",
+            terms.token_counts.keys().collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn posting_value_stores_node_id_tf_and_positions() {
         let value = posting_value(42, 3, &[0, 2, 4]).expect("encode posting");
@@ -1374,6 +1584,33 @@ mod tests {
         assert_eq!(posting.node_id, 42);
         assert_eq!(posting.tf, 3);
         assert_eq!(posting.positions, vec![0, 2, 4]);
+    }
+
+    #[test]
+    fn decode_posting_rejects_oversized_payload_before_postcard() {
+        let oversized = vec![0u8; MAX_TEXT_INDEX_ENTRY_BYTES + 1];
+        let err = decode_posting(&oversized).unwrap_err();
+        assert!(
+            matches!(err, Error::Serialization(_)),
+            "expected Serialization error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("exceeds"),
+            "error should mention the byte cap, got: {err}"
+        );
+    }
+
+    #[test]
+    fn decode_posting_rejects_crafted_varint_length_prefix() {
+        // Postcard varint-encodes u128/u32/usize: node_id=0 (1B), tf=1 (1B),
+        // then a 10-byte oversized varint claiming a huge `positions` Vec.
+        let mut crafted = vec![0u8, 1u8];
+        crafted.extend_from_slice(&[0xFF; 10]);
+        let err = decode_posting(&crafted).unwrap_err();
+        assert!(
+            matches!(err, Error::Serialization(_)),
+            "expected Serialization error, got {err:?}"
+        );
     }
 
     #[test]
@@ -1535,13 +1772,13 @@ mod tests {
         let spec = TextIndexSpec::default();
         #[cfg(feature = "advanced-tokenizer")]
         {
-            assert_eq!(spec.schema_version, 5);
+            assert_eq!(spec.schema_version, 6);
             assert_eq!(spec.tokenizer.name, "tantivy-multilingual");
             assert_eq!(spec.tokenizer.version, 1);
         }
         #[cfg(not(feature = "advanced-tokenizer"))]
         {
-            assert_eq!(spec.schema_version, 4);
+            assert_eq!(spec.schema_version, 5);
             assert_eq!(spec.tokenizer.name, "lowercase-alnum");
             assert_eq!(spec.tokenizer.version, 2);
         }

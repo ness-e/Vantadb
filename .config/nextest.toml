@@ -22,12 +22,33 @@
 # because an excluded guard is the defect; if the budget has to be honoured, the
 # alternative is a dedicated profile selected explicitly, not re-excluding it
 # (see docs/dev/operations/CI_POLICY.md §"Structural exclusions").
+#
+# ── Coverage contract for every exclusion below (FIND-1036) ─────────────────
+# An exclusion CLAIMS the binary runs elsewhere. The claim is only true if a
+# named lane executes it: full binary -> lane -> cadence table in
+# docs/dev/operations/CI_POLICY.md §"Structural exclusions". A new exclusion
+# lands WITH its lane in the same change (the `mcp_tests` defect: excluded and
+# run nowhere, removed 2026-11-30).
+#   certification.yml (weekly Sun 03:00 UTC + dispatch) / nightly.yml (daily),
+#   storage-persistence: backend_tests, storage, durability_recovery,
+#   derived_index_recovery, index_reconstruction, fjall_cold_copy_restore,
+#   property_durability, file_locking_stress, schema_evolution, gc, mmap_index,
+#   mutations, antilocality_layout, tombstone_ann_vstore, multi_process_lock,
+#   operational_metrics, prefetch_benchmark, regression_certification
+#   same workflows, failpoint-tests: chaos_integrity, wal_resilience,
+#   crash_injection · text-index: text_index_recovery
+#   ci-rust.yml required lane: chaos_migration (chaos profile step) ·
+#   concurrency_primitives (promoted 2026-12-15: 6 tests, 0.18-0.20 s
+#   execution, ~1.9 s wall, 3 runs 6/6 passed - under the ~3 min ceiling)
+# The rest are heavy/benchmark suites of certification.yml (other-heavy, hnsw,
+# stress, sift/competitive dispatch-gated) + snapshot-certification.yml; every
+# one is a row of the CI_POLICY table. The `Nextest exclusions are covered by
+# a lane` step in ci-rust.yml checks the textual half mechanically.
 default-filter = """\
 not (package(vantadb) and binary(benchmark_internal)) \
 and not (package(vantadb) and binary(benchmark_datasets)) \
 and not (package(vantadb) and binary(cli_tests)) \
 and not (package(vantadb) and binary(concurrency_parity)) \
-and not (package(vantadb) and binary(concurrency_primitives)) \
 and not (package(vantadb) and binary(derived_index_recovery)) \
 and not (package(vantadb) and binary(durability_recovery)) \
 and not (package(vantadb) and binary(edge_cases)) \
@@ -100,6 +121,9 @@ fail-fast = false
 # `global-timeout` es el techo propio de nextest (>= 0.9.100; CI instala
 # 0.9.133). `retries = 1` separa FLAKY de rojo real: el junit sigue marcando el
 # intento que fallo, asi que un flake no se esconde, solo deja de bloquear.
+# FIND-1063 (2026-12-20) lo CONSERVA: el retry es trazable solo porque este
+# perfil declara `[profile.audit.junit]`; `[profile.chaos]` no lo tiene y por
+# eso no reintenta.
 global-timeout = "30m"
 retries = 1
 # R3 (2026-11-27, auditoria de recursos): 12 hilos (nº de logicos) dejaban el
@@ -133,8 +157,24 @@ store-failure-output = true
 filter = 'test(public_api_snapshot_matches_committed_file)'
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# FIND-1097 (2026-12-12): `self_index_end_to_end` indexes the whole `src/`
+# tree (294 files, ~8.8k symbols) and takes 365-820 s in debug (measured
+# locally). The profile ceiling above (60s x 3 = 180 s) killed it on every
+# run, so the indexer E2E never validated in CI — and the package was not
+# even in the lane's `-p` list. Ceiling: 240 s x 5 = 1200 s (the job allows
+# 60 min; the profile global-timeout is 30 min). `vantadb-code` joined the
+# Linux audit lane's package list in the same change.
+[[profile.audit.overrides]]
+filter = 'test(self_index_end_to_end)'
+slow-timeout = { period = "240s", terminate-after = 5 }
+
 [profile.experimental]
-default-filter = "test(integration) or test(parser) or test(executor) or test(governor) or test(columnar) or test(mcp_integration) or test(structured_api_v2) or test(graph)"
+# FIND-952: `test(parser)` seleccionaba 1 test cuando el binario `parser` existía;
+# al consolidarse en `logic_suite` los tests pasan a llamarse `parser::<name>` y
+# el prefijo habría seleccionado los 5. Se fija el nombre del test para conservar
+# la selección original (mismo criterio para executor/governor/graph/integration:
+# sus nombres ya contenían la palabra y no cambian).
+default-filter = "test(integration) or test(dql_parser_certification) or test(executor) or test(governor) or test(columnar) or test(mcp_integration) or test(structured_api_v2) or test(graph)"
 fail-fast = false
 failure-output = "immediate-final"
 success-output = "never"
@@ -160,13 +200,15 @@ leak-timeout = { period = "500ms", result = "fail" }
 # con otra suite necesita `--ignore-default-filter` y repetir los patrones en el
 # `-E` (lo hace `FIND-1006` en el mismo step).
 #
-# `retries = 1` (review R3, 2026-12-06): `certification.yml:1233` documenta que
-# esta suite salio de los PRs por "flaky-prone". Ahora que un push a `develop`
-# la ejecuta en una lane required, un flake no puede bloquear un merge: el
-# reintento separa FLAKY de rojo real y el JUnit sigue marcando el intento que
-# fallo (mismo criterio y mismo remedio que `[profile.audit]`, `FIND-968`).
+# SIN `retries` (FIND-1063, decision del owner 2026-12-20): este perfil NO
+# declara bloque `junit`, asi que el intento fallido de un reintento no queda
+# en ningun artefacto: un retry verde esconde la carrera en lugar de
+# reportarla. Una carrera de concurrencia es un hallazgo, no ruido a
+# reintentar. `[profile.audit]` SI conserva `retries = 1` porque su
+# `[profile.audit.junit]` registra el intento que fallo: ahi el retry separa
+# flaky de rojo real sin esconderlo (FIND-968). Costo declarado: los flakes
+# pre-existentes de esta suite se vuelven rojos VISIBLES en la lane required.
 default-filter = "test(chaos_integrity_failpoints) or test(chaos_migration)"
-retries = 1
 fail-fast = false
 failure-output = "immediate-final"
 test-threads = 1

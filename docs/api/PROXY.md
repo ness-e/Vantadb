@@ -17,30 +17,30 @@ with its source. It is **not** a tutorial — for the config file itself, read
 the TOML; for the code, follow the cited paths.
 
 Router source of truth: [`vanta-proxy/src/server.rs`](../../vanta-proxy/src/server.rs)
-(`router`, lines 788-823). Config source of truth:
+(`router`, lines 899-940). Config source of truth:
 [`vanta-proxy/src/config.rs`](../../vanta-proxy/src/config.rs) (decision D31:
 TOML + serde, line 1).
 
 ## Endpoints
 
-All routes are registered in `router()` (`server.rs:788-823`): 11 route
+All routes are registered in `router()` (`server.rs:899-940`): 11 route
 registrations covering **8 logical endpoints** (`/v1/models`,
 `/v1/messages/count_tokens` and `/v1/responses` each have a plain and an
-`{agent}/{space_id}`-prefixed shape, `server.rs:801-821`).
+`{agent}/{space_id}`-prefixed shape, `server.rs:912-932`).
 
 | Method | Path | Handler | Source |
 |--------|------|---------|--------|
-| GET | `/health` | returns `{"status":"ok"}` | `server.rs:790,825` |
-| GET | `/snapshot` | live ops snapshot: recent turn reports, active sessions, write-back queue, rate-limit telemetry, cost snapshot + budget/enforce flags, envelope mode (VER-03); **requires auth (API-05)**, no loopback bypass | `server.rs:791,871` |
-| POST | `/sessions/advance` | explicit session-stage trigger; body `{ "target": "team"\|"agent"\|"task", "entity_id": "<id>" }`; requires auth (401), bad target/key → 400 | `server.rs:792,834` |
-| POST | `/{agent}/{space_id}/v1/chat/completions` | OpenAI chat completions (forward) | `server.rs:793-796` |
-| POST | `/{agent}/{space_id}/v1/messages` | Anthropic messages (forward) | `server.rs:797-800` |
-| POST | `/v1/responses`, `/{agent}/{space_id}/v1/responses` | Responses API (forward); the prefixed shape keys limiter/reports by `space_id` (API-05 parity) | `server.rs:801-804` |
-| GET | `/v1/models`, `/{agent}/{space_id}/v1/models` | model discovery (Claude Code picker); IDs come **only** from `upstream.models` in config — empty (default) → `{"object":"list","data":[]}` | `server.rs:809-813`, `config.rs:324-327` |
-| POST | `/v1/messages/count_tokens`, `/{agent}/{space_id}/v1/messages/count_tokens` | token counting | `server.rs:814-821` |
+| GET | `/health` | returns `{"status":"ok"}` | `server.rs:901,942` |
+| GET | `/snapshot` | live ops snapshot: recent turn reports, active sessions, write-back queue, rate-limit telemetry, cost snapshot + budget/enforce flags, envelope mode (VER-03); **requires auth (API-05)**, no loopback bypass | `server.rs:902,988` |
+| POST | `/sessions/advance` | explicit session-stage trigger; body `{ "target": "team"\|"agent"\|"task", "entity_id": "<id>" }`; requires auth (401), bad target/key → 400 | `server.rs:903,951` |
+| POST | `/{agent}/{space_id}/v1/chat/completions` | OpenAI chat completions (forward) | `server.rs:904-907` |
+| POST | `/{agent}/{space_id}/v1/messages` | Anthropic messages (forward) | `server.rs:908-911` |
+| POST | `/v1/responses`, `/{agent}/{space_id}/v1/responses` | Responses API (forward); the prefixed shape keys limiter/reports by `space_id` (API-05 parity) | `server.rs:912-916` |
+| GET | `/v1/models`, `/{agent}/{space_id}/v1/models` | model discovery (Claude Code picker); IDs come **only** from `upstream.models` in config — empty (default) → `{"object":"list","data":[]}` | `server.rs:920-924`, `config.rs:464` |
+| POST | `/v1/messages/count_tokens`, `/{agent}/{space_id}/v1/messages/count_tokens` | token counting | `server.rs:925-932` |
 
 Wire paths (`/v1/...`) are appended to the upstream base URL as received from
-the client (`config.rs:316-318`).
+the client (`config.rs:451-455`).
 
 ### Authentication (API-05)
 
@@ -75,9 +75,9 @@ Related but **not** opt-in (documented here to avoid confusion):
 | Section | Behavior | Source |
 |---------|----------|--------|
 | `[cost]` | **tracking ON, enforcement OFF** by default (`enabled = true`, `default_budget_usd = None`, `enforce = false` — log-first: over budget warns + allows unless `enforce = true` → 429) | `config.rs:157-184` |
-| `[auth]` | local VantaDB store path for auth/sessions; every route (incl. `/snapshot`) resolves `x-vanta-user-key` against its `user` collection | `db_path = "vantadb_data"` (`config.rs:298-310`) |
-| `[writeback]` | L0 write-back crash-audit file | `persist_path = "vanta-proxy-writeback-pending.json"` (`config.rs:88-103`) |
-| `[[upstreams]]` | PRX-02 failover list, tried in order after `upstream`; empty (default) → legacy single-upstream behavior | `config.rs:22-25,66-75` |
+| `[auth]` | local VantaDB store path for auth/sessions; every route (incl. `/snapshot`) resolves `x-vanta-user-key` against its `user` collection | `db_path = "vantadb_data"` (`config.rs:434-446`) |
+| `[writeback]` | L0 write-back crash-audit file | `persist_path = "vanta-proxy-writeback-pending.json"` (`config.rs:154-166`) |
+| `[[upstreams]]` | PRX-02 failover list, tried in order (replaces `upstream` when non-empty); empty (default) → legacy single-upstream behavior. **Retry safety (FIND-1165 + A3):** HTTP `429`/`5xx` and transport errors retry for idempotent methods (`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`) and for `POST`/`PATCH` carrying **exactly one** valid `Idempotency-Key` header (UTF-8, non-empty, non-whitespace-only, no control chars; fail-closed if duplicated or invalid). Without `Idempotency-Key`, `POST`/`PATCH` retry on pre-send `is_connect()` failures and, only when `retry_post_on_429 = true` (default `false`, evaluated **per upstream** on the upstream `i` that returned `429`), exclusively on HTTP `429` (never `5xx` or post-send errors). On retried `429` responses, RFC 9110 §10.2.3 `Retry-After` delta-seconds overrides the jittered backoff (`FAILOVER_BASE_BACKOFF_MS = 100`, `FAILOVER_MAX_BACKOFF_MS = 2000`), capped to `min(FAILOVER_MAX_RETRY_AFTER_SECS, forward_timeout_secs.max(1))` (`FAILOVER_MAX_RETRY_AFTER_SECS = 30`). | `config.rs:23-32,81-87,451-475`, `forward.rs:16-95` |
 | `[injection]` | `<vanta-memory>` block budget is **on by default** (`max_tokens = 2000`, `0` disables injection); the VER-04 ACL + audit sub-keys are opt-in — see § Injection governance | `config.rs` (`InjectionConfig`) |
 
 ## Redaction-on-write & encrypted namespaces (VER-03)
@@ -268,27 +268,33 @@ These are the only two sections present in the shipped
 
 | Key | Default | Source |
 |-----|---------|--------|
-| `server.host` | `"0.0.0.0"` | `config.rs:219-231` |
-| `server.port` | `8096` (`DEFAULT_PORT`) | `config.rs:11-12,219-231` |
-| `server.rate_limit_per_minute` | `60` (single enforcement point: the in-process sliding window in `process_inner` step 2; `/snapshot` only reports telemetry) | `config.rs:222`, `config.toml:9` |
-| `upstream.url` | `""` — **no default**: `validate_startup` refuses to start without an explicit URL (API-05; the old default self-looped into this proxy). Shipped TOML sets `"https://api.anthropic.com"` | `config.rs:253,358-370`, `config.toml:14` |
-| `upstream.api_key` | `""` (empty → incoming `Authorization` header passes through verbatim) | `config.rs:319-321` |
-| `upstream.forward_timeout_secs` | `600` (`DEFAULT_FORWARD_TIMEOUT_SECS`, TDAM parity) | `config.rs:9-10,322-323` |
-| `upstream.models` | `[]` (empty → `GET /v1/models` returns `{"object":"list","data":[]}`) | `config.rs:324-327` |
+| `server.host` | `"0.0.0.0"` | `config.rs:255-272` |
+| `server.port` | `8096` (`DEFAULT_PORT`) | `config.rs:18,257` |
+| `server.rate_limit_per_minute` | `60` (single enforcement point: the in-process sliding window in `process_inner` step 2; `/snapshot` only reports telemetry) | `config.rs:261`, `config.toml:9` |
+| Request body cap | `16 MiB` (`DEFAULT_MAX_REQUEST_BODY_BYTES`, explicit axum `DefaultBodyLimit` layer — replaces axum 0.8's 2 MiB default; does not affect SSE response streaming). Note: `[redact]` and `[context]` still cap scans at `2 MiB` (fail open above cap). | `config.rs:16`, `server.rs:936` |
+| `upstream.url` | `""` — **no default**: `validate_startup` refuses to start without an explicit URL (API-05; the old default self-looped into this proxy). Shipped TOML sets `"https://api.anthropic.com"`. Non-`https://` remote URLs (loopback exempt) emit a `tracing::warn!` at startup (userinfo, query and fragment redacted). | `config.rs:289-390,522`, `config.toml:14` |
+| `upstream.api_key` | `""` (empty → incoming `Authorization` header passes through verbatim) | `config.rs:457` |
+| `upstream.forward_timeout_secs` | `600` (`DEFAULT_FORWARD_TIMEOUT_SECS`, TDAM parity) — applied as per-read idle `read_timeout` (not total request timeout) so active long SSE streams are not terminated mid-generation. | `config.rs:11,460`, `forward.rs:248-258` |
+| Upstream connect timeout | `10 s` (`DEFAULT_CONNECT_TIMEOUT_SECS`, clamped to `forward_timeout_secs.max(1)`) — separated from `read_timeout` so dead hosts fail fast. | `config.rs:13`, `forward.rs:249-252` |
+| `upstream.models` | `[]` (empty → `GET /v1/models` returns `{"object":"list","data":[]}`) | `config.rs:464` |
+| `upstream.retry_post_on_429` | `false` — opt-in (A3), evaluated per upstream, to retry `POST`/`PATCH` without `Idempotency-Key` exclusively on HTTP `429` (never `5xx` or post-send errors) | `config.rs:469` |
 
 > Note: the code default `upstream.url` is empty and refuses to start
-> (`validate_startup`, `config.rs:253`); an explicit URL pointing back at the
-> proxy's own port is refused by `points_at_self` (`config.rs:334-340`).
+> (`validate_startup`, `config.rs:289-321`); **every** resolved upstream
+> (`[[upstreams]]` when set, else `upstream`) pointing back at the proxy's own
+> listen port (including `0.0.0.0`, `::`, IPv4-mapped loopback, trailing `.`,
+> and implicit `80`/`443`) is refused by `points_at_self` (`config.rs:472-514`,
+> checked in `server.rs:132-141` with `redact_url_for_log`).
 
 ### Feature tuning defaults
 
 | Key | Default | Source |
 |-----|---------|--------|
-| `cache.max_entries` | `128` | `config.rs:137-166` |
-| `cache.ttl_secs` | `0` — caching is active only when `enabled` **and** `ttl_secs > 0`; 0 (default) means no TTL configured → cache disabled (API-05 X5: the old "never expires" convention was inverted) | `config.rs:137-166` |
-| `cache.semantic_enabled` | `false` | `config.rs:137-166` |
-| `cache.similarity_threshold` | `0.90` (`DEFAULT_SIMILARITY_THRESHOLD`) | `cache.rs:32` |
-| `cache` body cap | `4 MiB` (`MAX_CACHEABLE_BODY_BYTES` — larger bodies not cached) | `cache.rs:29` |
+| `cache.max_entries` | `128` | `config.rs:168-200` |
+| `cache.ttl_secs` | `0` — caching is active only when `enabled` **and** `ttl_secs > 0`; 0 (default) means no TTL configured → cache disabled (API-05 X5: the old "never expires" convention was inverted) | `config.rs:168-200` |
+| `cache.semantic_enabled` | `false` | `config.rs:168-200` |
+| `cache.similarity_threshold` | `0.90` (`DEFAULT_SIMILARITY_THRESHOLD`) | `cache.rs:35` |
+| `cache` body cap | `4 MiB` (`MAX_CACHEABLE_BODY_BYTES` — larger bodies not cached) | `cache.rs:32` |
 | `redact.max_scan_bytes` | `2 MiB` (larger bodies fail open) | `redact.rs:17-20,54-63` |
 | `context.max_input_tokens` | `8000` | `context.rs:25-28,74-84` |
 | `context.max_scan_bytes` | `2 MiB` (larger bodies fail open) | `context.rs:30-33,74-84` |
@@ -318,18 +324,20 @@ guardrails, not billing (`cost.rs:86-90`; ±30% vs real tokenizers by design).
 
 ## Environment variables
 
-The only `std::env::var` reads in `vanta-proxy/src` (plus the tracing filter):
+Environment variables read by `vanta-proxy` (directly via `std::env::var`, via
+`vantadb::crypto::Cipher::from_env`, or by the tracing subscriber):
 
 | Variable | Effect | Default when unset | Source |
 |----------|--------|-------------------|--------|
-| `VANTA_PROXY_CONFIG` | config file path (CLI arg takes precedence) | `"config.toml"` | `main.rs:18-22` |
-| `VANTA_EMBED_BASE_URL` | Ollama endpoint for semantic-cache embeddings | `"http://localhost:11434"` | `cache.rs:599-606` |
-| `VANTA_EMBED_MODEL` | embedding model for semantic-cache | `"nomic-embed-text"` | `cache.rs:602-604` |
-| `RUST_LOG` | log filter (tracing `EnvFilter`; not proxy config) | `"info"` | `main.rs:11-16` |
+| `VANTA_PROXY_CONFIG` | config file path (CLI arg takes precedence) | `"config.toml"` | `main.rs:28-30` |
+| `VANTADB_ENCRYPTION_KEY` | 32-byte hex master key for `[envelope]` per-namespace AEAD sealing of captured pre-redaction originals (VER-03); missing/invalid/passphrase explicitly disarms `[envelope]` (redacted-only + startup warning) | unset (`envelope` disarmed when enabled) | `envelope.rs:119-145` |
+| `VANTA_EMBED_BASE_URL` | Ollama endpoint for semantic-cache embeddings | `"http://localhost:11434"` | `cache.rs:648-650` |
+| `VANTA_EMBED_MODEL` | embedding model for semantic-cache | `"nomic-embed-text"` | `cache.rs:651` |
+| `RUST_LOG` | log filter (tracing `EnvFilter`; not proxy config) | `"info"` | `main.rs:13-14` |
 
-Usage: `vanta-proxy [path/to/config.toml]` (`config.toml:2`, `main.rs:18`).
+Usage: `vanta-proxy [path/to/config.toml]` (`config.toml:2`, `main.rs:20`).
 On shutdown the proxy drains pending L0 writes (10 s grace) before exiting
-(`main.rs:44-49`).
+(`main.rs:56`).
 
 ## Keeping this page in sync
 
@@ -338,5 +346,7 @@ Full checklist in `docs/dev/tasks/FIND-68.md` (task file eliminado en la limpiez
 (§ Checklist anti-drift); the mechanical check is:
 
 ```powershell
-rg -c "\.route\(" vanta-proxy/src/server.rs   # must equal 11 registrations
+(Get-Content vanta-proxy/src/server.rs)[898..939] | rg -c "\.route\("   # must equal 11 registrations in router()
 ```
+
+*(Full-file `rg -c "\.route\(" vanta-proxy/src/server.rs` returns `12`: 11 production routes plus 1 mock upstream route in `#[cfg(test)]` `body_limit_accepts_over_2mib_and_rejects_over_cap_with_413`.)*

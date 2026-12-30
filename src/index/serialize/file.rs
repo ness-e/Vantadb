@@ -12,18 +12,22 @@ use tracing::{info, warn};
 
 use crate::index::graph::{CPIndex, IndexBackend};
 
-/// The format version declared by the image at `path`.
+/// The `(format_version, schema_version)` declared by the image at `path`.
 ///
 /// `None` when the file is missing or too short to hold a header. The
 /// version is the **mode marker** of the image (ADR-0057 D1): the reader
 /// decides by the bytes on disk, never by the configuration.
-fn image_version(path: &Path) -> Option<u16> {
+fn image_header_versions(path: &Path) -> Option<(u16, u16)> {
     use std::io::Read;
     let mut file = File::open(path).ok()?;
     let mut head = [0u8; crate::binary_header::Header::SIZE];
     file.read_exact(&mut head).ok()?;
     let header = crate::binary_header::Header::deserialize(&head).ok()?;
-    (header.magic == *b"VNDX").then_some(header.format_version)
+    (header.magic == *b"VNDX").then_some((header.format_version, header.schema_version))
+}
+
+fn image_version(path: &Path) -> Option<u16> {
+    image_header_versions(path).map(|(fmt, _)| fmt)
 }
 
 /// Map a crate error onto an `io::Error` (the index file API is `io`-shaped).
@@ -210,16 +214,29 @@ impl CPIndex {
 
         // The ciphertext is released before the index is built: the peak is
         // the ciphertext plus the decrypted payload, never the three.
-        let payload = {
+        // Parse `schema_version` directly from the header bytes already read
+        // (avoids re-opening `path` / TOCTOU and never masks a bad header).
+        let (schema_version, payload) = {
             let bytes = std::fs::read(path)?;
-            let body = &bytes[crate::binary_header::Header::SIZE..];
-            crypto.open_image(body)?
-        };
-        let index = Self::deserialize_payload(&payload, crate::index::graph::VECTOR_INDEX_VERSION)
+            let header = crate::binary_header::Header::deserialize(
+                &bytes[..crate::binary_header::Header::SIZE],
+            )
             .map_err(|e| crate::error::Error::EncryptionCorrupt {
                 artifact: icrypto::ARTIFACT.to_string(),
-                detail: e.to_string(),
+                detail: format!("invalid VNDX header: {e}"),
             })?;
+            let body = &bytes[crate::binary_header::Header::SIZE..];
+            (header.schema_version, crypto.open_image(body)?)
+        };
+        let index = Self::deserialize_payload_with_schema(
+            &payload,
+            crate::index::graph::VECTOR_INDEX_VERSION,
+            schema_version,
+        )
+        .map_err(|e| crate::error::Error::EncryptionCorrupt {
+            artifact: icrypto::ARTIFACT.to_string(),
+            detail: e.to_string(),
+        })?;
         // The image keeps the `MMapFile` backend (without a live mapping): the
         // write path then goes through the atomic tmp+rename, and the file
         // it maps is the **ciphertext** — the plaintext lives in the index.
@@ -291,16 +308,27 @@ impl CPIndex {
 
         let new_index = match &payload {
             // The encrypted image: the payload was decrypted in RAM.
-            Some(payload) => {
-                Self::deserialize_payload(payload, crate::index::graph::VECTOR_INDEX_VERSION)?
-            }
+            Some(payload) => Self::deserialize_payload_with_schema(
+                payload,
+                crate::index::graph::VECTOR_INDEX_VERSION,
+                crate::index::graph::VECTOR_INDEX_COMPACT_SCHEMA,
+            )?,
             // The plaintext image: the bytes are the file's own.
             None => Self::deserialize_from_bytes(&data, false)?,
         };
         self.nodes = new_index.nodes;
         self.entry_point = new_index.entry_point;
+        // FIND-494: keep the dimension restored from the persisted field —
+        // the live index must not lose it (or revert to a 0 that persists
+        // an unresolved dimension on the next flush).
+        self.vector_dim = new_index.vector_dim;
 
         let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        // SAFETY: `path` was just rewritten atomically at `:290` (tmp + rename),
+        // so the file is complete (`data.len()` bytes) and is reopened read+write
+        // here; `map_mut` validates the length internally. The fresh mapping
+        // replaces the previous one at `:315`, so no other writable mapping of
+        // the same region stays alive, and `file` outlives the mapping it backs.
         let new_mmap = unsafe { MmapMut::map_mut(&file)? };
         if let IndexBackend::MMapFile { ref mut mmap, .. } = self.backend {
             *mmap = Some(new_mmap);
@@ -416,7 +444,7 @@ fn encrypted_header() -> crate::binary_header::Header {
     crate::binary_header::Header::new(
         *b"VNDX",
         crate::index::graph::VECTOR_INDEX_ENCRYPTED_VERSION,
-        0,
+        crate::index::graph::VECTOR_INDEX_COMPACT_SCHEMA,
     )
 }
 
@@ -476,6 +504,84 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), old_image);
         assert!(!crate::utils::fs::tmp_path_for(&path).exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn persist_and_load_restores_vector_dimension() {
+        // FIND-494: reopening a persisted base must restore the dimension
+        // from the format — no O(N) sweep on the first vector_dimension().
+        use crate::node::FilterBitset;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        let index = CPIndex::new();
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.5; 6]),
+                0,
+            )
+            .unwrap();
+        index
+            .add(
+                2,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.25; 6]),
+                0,
+            )
+            .unwrap();
+
+        index.persist_to_file(&path).unwrap();
+        let loaded = CPIndex::load_from_file(&path, false).expect("load should succeed");
+        assert_eq!(
+            loaded.vector_dim.load(Ordering::Relaxed),
+            6,
+            "dimension must be restored into the atomic before any call"
+        );
+        assert_eq!(loaded.vector_dimension(), Some(6));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sync_to_mmap_restores_live_vector_dimension() {
+        // FIND-494: the live atomic must carry the restored dimension after
+        // a sync — deleting the copy in sync_to_mmap must break this test.
+        // The stale-0 setup is the meaningful case: serializing persists 0
+        // and the rebuilt index heals it from the parsed nodes.
+        use crate::node::FilterBitset;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.bin");
+        let mut index = CPIndex::new();
+        index
+            .add(
+                1,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.5; 6]),
+                0,
+            )
+            .unwrap();
+        index
+            .add(
+                2,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![0.25; 6]),
+                0,
+            )
+            .unwrap();
+        index.vector_dim.store(0, Ordering::Relaxed);
+        index.backend = IndexBackend::new_mmap(path.clone());
+
+        index.sync_to_mmap().unwrap();
+        assert_eq!(
+            index.vector_dim.load(Ordering::Relaxed),
+            6,
+            "sync_to_mmap must restore the live dimension from the rebuilt index"
+        );
     }
 
     #[test]
@@ -599,6 +705,13 @@ mod encryption_tests {
             .expect("the image opens")
             .expect("the image exists");
         assert_eq!(loaded.nodes.len(), index.nodes.len());
+        // FIND-494: the dimension must be restored through the encrypted
+        // path too (the trailing field travels inside the AEAD envelope).
+        assert_eq!(
+            loaded.vector_dim.load(std::sync::atomic::Ordering::Relaxed),
+            3,
+            "dimension must be restored after decrypting the image"
+        );
         for id in 1..=4u128 {
             let node = loaded.nodes.get(&id).expect("node");
             match &node.vec_data {
@@ -702,9 +815,15 @@ mod encryption_tests {
         assert_eq!(version_of(&image), VECTOR_INDEX_VERSION);
     }
 
-    /// ADR-0057 W5 / D1 rule 1: without a key the image is **byte-identical**
-    /// to the layout before this change — the same 16-byte cleartext header
-    /// (v8) followed by the same payload.
+    /// ADR-0057 W5 / D1 rule 1: without a key the image carries the same
+    /// 16-byte cleartext header (v8) followed by the payload — no envelope,
+    /// no marker change.
+    ///
+    /// FIND-494 scope note: this pins same-build consistency (file bytes ==
+    /// `serialize_to_bytes()`), NOT golden-stability against a pre-change
+    /// layout — the v8 payload gained a trailing 8-byte `vector_dim` field
+    /// (the `graph/types.rs` version doc now states the trailing-append
+    /// rule for frozen versions).
     #[serial_test::serial]
     #[test]
     fn hnsw_plaintext_path_is_byte_identical_without_key() {

@@ -170,13 +170,22 @@ pub const SUPPORTED_CLIENTS: &[&str] = &["claude-code", "cursor", "windsurf", "o
 /// Resolves the default configuration file path for a supported IDE or coding client.
 ///
 /// Clients whose config lives in the home directory (`claude-code`, `cursor`,
-/// `windsurf`) return an error when neither `HOME` nor `USERPROFILE` carries a
-/// value, telling the caller to pass `--config` explicitly. A CWD-relative
+/// `windsurf`, `opencode`) return an error when neither `HOME` nor `USERPROFILE`
+/// carries a value, telling the caller to pass `--config` explicitly. A CWD-relative
 /// fallback used to be resolved here, and `mcp init` would write the client's
 /// config into whatever directory it was launched from and report success
-/// (FIND-751).
+/// (FIND-751). `opencode` had the same defect in project form: it resolved
+/// `.opencode/opencode.json` relative to the CWD, but OpenCode reads the user
+/// config at `$XDG_CONFIG_HOME/opencode/opencode.json` (or
+/// `~/.config/opencode/opencode.json`) — a project file must be an explicit
+/// `--config` choice, never the silent default (FIND-944).
 pub fn resolve_default_config_path(client: &str) -> Result<PathBuf> {
-    resolve_default_config_path_from(client, home_env(), Path::new(LOCAL_MCP_CONFIG).exists())
+    resolve_default_config_path_from(
+        client,
+        home_env(),
+        xdg_config_env(),
+        Path::new(LOCAL_MCP_CONFIG).exists(),
+    )
 }
 
 /// Project-scoped Claude Code config; when present it wins over the home one.
@@ -188,6 +197,11 @@ fn home_env() -> Option<OsString> {
     crate::utils::env_chain(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
 
+/// `XDG_CONFIG_HOME` (OpenCode's config root on Linux/macOS/Windows alike).
+fn xdg_config_env() -> Option<OsString> {
+    crate::utils::env_chain(std::env::var_os("XDG_CONFIG_HOME"), None)
+}
+
 /// Takes the home value and the local-config probe instead of reading the
 /// environment/filesystem so both branches are testable without `set_var` (racy
 /// under nextest) or a CWD-dependent test. Filters again on purpose: the test
@@ -195,9 +209,11 @@ fn home_env() -> Option<OsString> {
 fn resolve_default_config_path_from(
     client: &str,
     home: Option<OsString>,
+    xdg_config_home: Option<OsString>,
     local_mcp_exists: bool,
 ) -> Result<PathBuf> {
     let home = crate::utils::env_value(home).map(PathBuf::from);
+    let xdg_config_home = crate::utils::env_value(xdg_config_home).map(PathBuf::from);
 
     match client {
         "claude-code" => {
@@ -212,7 +228,14 @@ fn resolve_default_config_path_from(
             .join(".codeium")
             .join("windsurf")
             .join("mcp_config.json")),
-        "opencode" => Ok(PathBuf::from(".opencode").join("opencode.json")),
+        // FIND-944: the real user config dir, never a CWD-relative project file.
+        "opencode" => {
+            let config_root = match xdg_config_home {
+                Some(xdg) => xdg,
+                None => require_home(client, home)?.join(".config"),
+            };
+            Ok(config_root.join("opencode").join("opencode.json"))
+        }
         other => Err(Error::InvalidInput(format!(
             "Unsupported client '{other}'. Supported clients: {}",
             SUPPORTED_CLIENTS.join(", ")
@@ -443,10 +466,267 @@ fn cmd_mcp_init_with_binary(
     Ok(warning)
 }
 
+/// Container key holding the MCP server entries for `client` (FIND-629:
+/// mirrors the key `inject_mcp_config` writes — `opencode` uses `mcp`,
+/// every other supported client uses `mcpServers`).
+fn mcp_container_key(client: &str) -> &'static str {
+    if client == "opencode" {
+        "mcp"
+    } else {
+        "mcpServers"
+    }
+}
+
+fn unsupported_client_error(client: &str) -> Error {
+    Error::InvalidInput(format!(
+        "Unsupported client '{client}'. Supported clients: {}",
+        SUPPORTED_CLIENTS.join(", ")
+    ))
+}
+
+/// Resolves the config path a `mcp remove`/`mcp list` handler operates on:
+/// the explicit `--config` when given, else the client's default OS path
+/// (same resolution `mcp init` uses).
+fn resolve_mcp_target(client: &str, config_path: Option<&Path>) -> Result<PathBuf> {
+    if !SUPPORTED_CLIENTS.contains(&client) {
+        return Err(unsupported_client_error(client));
+    }
+    match config_path {
+        Some(p) => Ok(p.to_path_buf()),
+        None => resolve_default_config_path(client),
+    }
+}
+
+fn read_existing_config(target_path: &Path) -> Result<Option<String>> {
+    if target_path.exists() {
+        std::fs::read_to_string(target_path).map(Some).map_err(|e| {
+            Error::Cli(ChainedError::msg(format!(
+                "Failed to read existing config at '{}': {e}",
+                target_path.display()
+            )))
+        })
+    } else {
+        Ok(None)
+    }
+}
+
+fn parse_config_document(existing_json: Option<&str>) -> Result<Value> {
+    match existing_json {
+        Some(content) if !content.trim().is_empty() => serde_json::from_str(content)
+            .map_err(|e| Error::InvalidInput(format!("Failed to parse existing JSON config: {e}"))),
+        _ => Ok(Value::Object(Map::new())),
+    }
+}
+
+/// Removes the injected `vantadb` entry from a client config document
+/// (FIND-629), preserving every other top-level key and MCP server.
+/// Returns the updated document and whether an entry was actually removed.
+///
+/// ponytail: serde_json without `preserve_order` — the rewritten document
+/// gets sorted keys and normalized indentation. Same ceiling as `mcp init`;
+/// enable the `preserve_order` feature if key-order fidelity ever matters.
+fn remove_mcp_config(client: &str, existing_json: Option<&str>) -> Result<(Value, bool)> {
+    let mut root = parse_config_document(existing_json)?;
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| Error::InvalidInput("Config root must be a JSON object".to_string()))?;
+    let removed = root_obj
+        .get_mut(mcp_container_key(client))
+        .and_then(|v| v.as_object_mut())
+        .map(|servers| servers.remove("vantadb").is_some())
+        .unwrap_or(false);
+    Ok((root, removed))
+}
+
+/// Returns the injected `vantadb` entry of a client config document, if
+/// present (FIND-629) — the read side `mcp list` audits.
+fn inspect_mcp_config(client: &str, existing_json: Option<&str>) -> Result<Option<Value>> {
+    let root = parse_config_document(existing_json)?;
+    let root_obj = root
+        .as_object()
+        .ok_or_else(|| Error::InvalidInput("Config root must be a JSON object".to_string()))?;
+    Ok(root_obj
+        .get(mcp_container_key(client))
+        .and_then(|v| v.as_object())
+        .and_then(|servers| servers.get("vantadb").cloned()))
+}
+
+fn serialize_config(updated_json: &Value) -> Result<String> {
+    serde_json::to_string_pretty(updated_json).map_err(|e| {
+        Error::Cli(ChainedError::msg(format!(
+            "Failed to serialize JSON config: {e}"
+        )))
+    })
+}
+
+/// CLI handler for `vanta-cli mcp remove` (FIND-629): detaches the VantaDB
+/// MCP entry previously injected by `mcp init`. Idempotent — a missing file
+/// or absent entry is reported, never created or reformatted. `--client` is
+/// REQUIRED (review FIND-629, Optional 1): a destructive op must not guess
+/// a default target the way the additive `init` safely does.
+pub fn cmd_mcp_remove(
+    client: Option<&str>,
+    config_path: Option<&Path>,
+    dry_run: bool,
+    json_output: bool,
+) -> Result<()> {
+    let Some(client) = client else {
+        return Err(Error::InvalidInput(
+            "--client is required for `mcp remove`".to_string(),
+        ));
+    };
+    let target_path = resolve_mcp_target(client, config_path)?;
+    let existing_content = read_existing_config(&target_path)?;
+    let (updated_json, removed) = remove_mcp_config(client, existing_content.as_deref())?;
+
+    if dry_run {
+        if json_output {
+            print_json(&json!({
+                "dry_run": true,
+                "client": client,
+                "path": target_path.to_string_lossy(),
+                "removed": removed,
+                "config": updated_json,
+            }))?;
+        } else {
+            println!("{}", serialize_config(&updated_json)?);
+        }
+        return Ok(());
+    }
+
+    // Only touch the file when something was actually removed: `remove` on
+    // an untouched config must not reformat (or create) the user's file.
+    if removed {
+        std::fs::write(&target_path, serialize_config(&updated_json)?).map_err(|e| {
+            Error::Cli(ChainedError::msg(format!(
+                "Failed to write config to '{}': {e}",
+                target_path.display()
+            )))
+        })?;
+    }
+
+    if json_output {
+        print_json(&json!({
+            "success": true,
+            "client": client,
+            "path": target_path.to_string_lossy(),
+            "removed": removed,
+        }))?;
+    } else if removed {
+        print_success(&format!(
+            "VantaDB MCP configuration removed from '{}' (client: {})",
+            target_path.display(),
+            client
+        ));
+    } else {
+        println!(
+            "No VantaDB MCP configuration found in '{}' (client: {})",
+            target_path.display(),
+            client
+        );
+    }
+    Ok(())
+}
+
+/// CLI handler for `vanta-cli mcp list` (FIND-629): audits every supported
+/// client's config (or one `--client`) for an injected `vantadb` entry.
+/// A client whose default path cannot be resolved (no HOME) — or whose
+/// config cannot be read/parsed — is reported in place instead of failing
+/// the whole listing: corrupted configs are exactly what an audit exists
+/// to surface (review FIND-629, R2).
+pub fn cmd_mcp_list(
+    client: Option<&str>,
+    config_path: Option<&Path>,
+    json_output: bool,
+) -> Result<()> {
+    if config_path.is_some() && client.is_none() {
+        return Err(Error::InvalidInput(
+            "--config-path requires --client".to_string(),
+        ));
+    }
+    if let Some(c) = client {
+        if !SUPPORTED_CLIENTS.contains(&c) {
+            return Err(unsupported_client_error(c));
+        }
+    }
+    let clients: Vec<&str> = match client {
+        Some(c) => vec![c],
+        None => SUPPORTED_CLIENTS.to_vec(),
+    };
+
+    let mut configs = Vec::new();
+    for client in clients {
+        let target_path = match resolve_mcp_target(client, config_path) {
+            Ok(p) => p,
+            Err(e) => {
+                configs.push(json!({
+                    "client": client,
+                    "path": null,
+                    "present": false,
+                    "error": e.to_string(),
+                }));
+                continue;
+            }
+        };
+        // Read/parse failures degrade to a per-client error row (same
+        // pattern as resolution failures above), never abort the audit.
+        let entry = match read_existing_config(&target_path)
+            .and_then(|existing| inspect_mcp_config(client, existing.as_deref()))
+        {
+            Ok(entry) => entry,
+            Err(e) => {
+                configs.push(json!({
+                    "client": client,
+                    "path": target_path.to_string_lossy(),
+                    "present": false,
+                    "error": e.to_string(),
+                }));
+                continue;
+            }
+        };
+        let mut item = json!({
+            "client": client,
+            "path": target_path.to_string_lossy(),
+            "present": entry.is_some(),
+        });
+        if let Some(entry) = entry {
+            item["entry"] = entry;
+        }
+        configs.push(item);
+    }
+
+    if json_output {
+        print_json(&json!({ "configs": configs }))?;
+    } else {
+        for item in &configs {
+            println!("{}", list_row(item));
+        }
+    }
+    Ok(())
+}
+
+/// Renders one `mcp list` row. Review FIND-629 round 2: an error row must
+/// never read as a clean "not injected" in text mode — the error branch is
+/// checked first, ahead of the path/present match.
+fn list_row(item: &Value) -> String {
+    let client = item["client"].as_str().unwrap_or("?");
+    if let Some(err) = item["error"].as_str() {
+        return match item["path"].as_str() {
+            Some(path) => format!("{client}: error ({path}): {err}"),
+            None => format!("{client}: unavailable ({err})"),
+        };
+    }
+    match (item["path"].as_str(), item["present"].as_bool()) {
+        (Some(path), Some(true)) => format!("{client}: injected ({path})"),
+        (Some(path), _) => format!("{client}: not injected ({path})"),
+        _ => format!("{client}: unavailable (unknown error)"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::{Cli, Commands};
+    use crate::cli::{Cli, Commands, McpCommand};
     use clap::Parser;
 
     /// Absolute, platform-shaped database path: no filesystem access, so the
@@ -542,14 +822,15 @@ mod tests {
     // success is reported.
     #[test]
     fn test_empty_home_never_resolves_a_cwd_relative_config() {
-        for client in ["cursor", "windsurf"] {
-            let absent = resolve_default_config_path_from(client, None, false);
+        for client in ["cursor", "windsurf", "opencode"] {
+            let absent = resolve_default_config_path_from(client, None, None, false);
             assert!(
                 absent.is_err(),
                 "{client}: an unset HOME must not resolve a config path"
             );
 
-            let empty = resolve_default_config_path_from(client, Some(OsString::new()), false);
+            let empty =
+                resolve_default_config_path_from(client, Some(OsString::new()), None, false);
             let msg = empty
                 .expect_err("an empty HOME must not resolve a CWD-relative config")
                 .to_string();
@@ -562,15 +843,16 @@ mod tests {
         // `claude-code` keeps its project-scoped `.mcp.json` branch, so it only
         // needs a home when no local config exists.
         assert!(
-            resolve_default_config_path_from("claude-code", None, false).is_err(),
+            resolve_default_config_path_from("claude-code", None, None, false).is_err(),
             "claude-code: an unset HOME must not resolve a CWD-relative config"
         );
         assert!(
-            resolve_default_config_path_from("claude-code", Some(OsString::new()), false).is_err(),
+            resolve_default_config_path_from("claude-code", Some(OsString::new()), None, false)
+                .is_err(),
             "claude-code: an empty HOME must not resolve a CWD-relative config"
         );
         assert_eq!(
-            resolve_default_config_path_from("claude-code", None, true).unwrap(),
+            resolve_default_config_path_from("claude-code", None, None, true).unwrap(),
             PathBuf::from(".mcp.json"),
             "the project-scoped config still wins without a home"
         );
@@ -585,14 +867,20 @@ mod tests {
         };
 
         assert_eq!(
-            resolve_default_config_path_from("cursor", Some(home.clone().into_os_string()), false)
-                .unwrap(),
+            resolve_default_config_path_from(
+                "cursor",
+                Some(home.clone().into_os_string()),
+                None,
+                false
+            )
+            .unwrap(),
             home.join(".cursor").join("mcp.json")
         );
         assert_eq!(
             resolve_default_config_path_from(
                 "windsurf",
                 Some(home.clone().into_os_string()),
+                None,
                 false
             )
             .unwrap(),
@@ -604,23 +892,76 @@ mod tests {
             resolve_default_config_path_from(
                 "claude-code",
                 Some(home.clone().into_os_string()),
+                None,
                 false
             )
             .unwrap(),
             home.join(".claude.json")
         );
+        assert_eq!(
+            resolve_default_config_path_from(
+                "opencode",
+                Some(home.clone().into_os_string()),
+                None,
+                false
+            )
+            .unwrap(),
+            home.join(".config").join("opencode").join("opencode.json")
+        );
     }
 
     #[test]
-    fn test_opencode_config_is_project_scoped_regardless_of_home() {
-        let expected = PathBuf::from(".opencode").join("opencode.json");
+    fn test_opencode_config_resolves_the_real_user_config_dir() {
+        // FIND-944: the default is the USER config OpenCode actually reads
+        // ($XDG_CONFIG_HOME/opencode/opencode.json, else ~/.config/opencode/),
+        // never a CWD-relative project file. A project config stays available
+        // only as an explicit --config choice.
+        let home = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\tester")
+        } else {
+            PathBuf::from("/home/tester")
+        };
         assert_eq!(
-            resolve_default_config_path_from("opencode", None, false).unwrap(),
-            expected
+            resolve_default_config_path_from(
+                "opencode",
+                Some(home.clone().into_os_string()),
+                None,
+                false
+            )
+            .unwrap(),
+            home.join(".config").join("opencode").join("opencode.json")
         );
+
+        let xdg = if cfg!(windows) {
+            PathBuf::from(r"C:\xdg")
+        } else {
+            PathBuf::from("/xdg")
+        };
         assert_eq!(
-            resolve_default_config_path_from("opencode", Some(OsString::new()), false).unwrap(),
-            expected
+            resolve_default_config_path_from(
+                "opencode",
+                None,
+                Some(xdg.clone().into_os_string()),
+                false
+            )
+            .unwrap(),
+            xdg.join("opencode").join("opencode.json"),
+            "XDG_CONFIG_HOME wins over HOME and needs no home at all"
+        );
+
+        assert!(
+            resolve_default_config_path_from("opencode", None, None, false).is_err(),
+            "no HOME and no XDG_CONFIG_HOME must not resolve a CWD-relative path"
+        );
+        assert!(
+            resolve_default_config_path_from(
+                "opencode",
+                Some(OsString::new()),
+                Some(OsString::new()),
+                false
+            )
+            .is_err(),
+            "empty HOME/XDG_CONFIG_HOME must not resolve a CWD-relative path"
         );
     }
 
@@ -875,6 +1216,215 @@ mod tests {
 
         cmd_mcp_init(test_db(), "cursor", "brain", Some(&target), true, false).unwrap();
         assert!(!target.exists(), "Dry run must not create the target file");
+    }
+
+    // ── FIND-629: mcp remove / mcp list ──
+
+    #[test]
+    fn test_remove_mcp_config_removes_only_the_vantadb_entry() {
+        let existing = json!({
+            "theme": "dark",
+            "mcpServers": {
+                "vantadb": { "command": "vanta-cli" },
+                "other": { "command": "other-server" },
+            },
+        })
+        .to_string();
+        let (updated, removed) = remove_mcp_config("cursor", Some(&existing)).unwrap();
+        assert!(removed, "the injected entry must be reported removed");
+        assert!(
+            updated["mcpServers"].get("vantadb").is_none(),
+            "vantadb entry gone: {updated}"
+        );
+        assert_eq!(
+            updated["mcpServers"]["other"]["command"], "other-server",
+            "sibling servers survive the removal: {updated}"
+        );
+        assert_eq!(updated["theme"], "dark", "unrelated top-level keys survive");
+
+        // opencode keeps its entries under `mcp`, not `mcpServers`.
+        let (updated, removed) =
+            remove_mcp_config("opencode", Some(r#"{"mcp":{"vantadb":{}}}"#)).unwrap();
+        assert!(removed);
+        assert!(updated["mcp"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_remove_and_inspect_absent_entry_report_nothing() {
+        let existing = r#"{"mcpServers":{"other":{}}}"#;
+        let (_updated, removed) = remove_mcp_config("cursor", Some(existing)).unwrap();
+        assert!(!removed, "no vantadb entry → nothing removed");
+        assert!(
+            inspect_mcp_config("cursor", Some(existing))
+                .unwrap()
+                .is_none(),
+            "no vantadb entry → inspect finds none"
+        );
+        assert!(
+            inspect_mcp_config("cursor", None).unwrap().is_none(),
+            "missing file content → inspect finds none"
+        );
+    }
+
+    #[test]
+    fn test_inspect_returns_the_injected_entry() {
+        let config = inject_mcp_config("cursor", "brain", Path::new(test_db()), None).unwrap();
+        let entry = inspect_mcp_config("cursor", Some(&config.to_string()))
+            .unwrap()
+            .expect("the injected entry must be found");
+        assert_eq!(entry["command"], "vanta-cli");
+        assert_eq!(entry["env"]["VANTADB_MCP_PROFILE"], "brain");
+        assert!(
+            inspect_mcp_config("opencode", Some(&config.to_string()))
+                .unwrap()
+                .is_none(),
+            "opencode reads the `mcp` container: a cursor document has no entry there"
+        );
+    }
+
+    #[test]
+    fn test_cmd_remove_detaches_what_init_injected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("mcp.json");
+        std::fs::write(
+            &target,
+            r#"{"mcpServers":{"other":{"command":"other-server"}}}"#,
+        )
+        .unwrap();
+
+        cmd_mcp_init(test_db(), "cursor", "brain", Some(&target), false, false).unwrap();
+        let after_init: Value =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(after_init["mcpServers"]["vantadb"]["command"], "vanta-cli");
+
+        cmd_mcp_remove(Some("cursor"), Some(&target), false, false).unwrap();
+        let after_remove: Value =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert!(
+            after_remove["mcpServers"].get("vantadb").is_none(),
+            "remove must detach the injected entry: {after_remove}"
+        );
+        assert_eq!(
+            after_remove["mcpServers"]["other"]["command"], "other-server",
+            "pre-existing servers survive an init+remove round-trip"
+        );
+
+        // Idempotent: a second remove reports nothing but still succeeds,
+        // and a remove against a missing file must not create one.
+        cmd_mcp_remove(Some("cursor"), Some(&target), false, false).unwrap();
+        let missing = tmp.path().join("never_existed.json");
+        cmd_mcp_remove(Some("cursor"), Some(&missing), false, false).unwrap();
+        assert!(
+            !missing.exists(),
+            "remove against a missing file creates nothing"
+        );
+    }
+
+    #[test]
+    fn test_cmd_list_guards_and_single_client() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("mcp.json");
+        cmd_mcp_init(test_db(), "cursor", "brain", Some(&target), false, false).unwrap();
+
+        cmd_mcp_list(Some("cursor"), Some(&target), false).unwrap();
+        cmd_mcp_list(Some("cursor"), Some(&target), true).unwrap();
+
+        let err = cmd_mcp_list(None, Some(&target), false)
+            .expect_err("--config without --client must be rejected");
+        assert!(err.to_string().contains("--config-path requires --client"));
+
+        let err = cmd_mcp_list(Some("unknown-client"), None, false)
+            .expect_err("an unknown client must be rejected, not silently skipped");
+        assert!(err.to_string().contains("Unsupported client"));
+
+        // Review FIND-629 R2: a corrupt config must degrade to a per-client
+        // error row, never abort the audit (listing exits Ok).
+        let corrupt = tmp.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{ truncated").unwrap();
+        cmd_mcp_list(Some("cursor"), Some(&corrupt), false)
+            .expect("corrupt config must be reported in place, not abort the listing");
+        cmd_mcp_list(Some("cursor"), Some(&corrupt), true).expect("same in json mode");
+
+        // Review FIND-629 round 2: the TEXT row for a corrupt config must
+        // surface the error, never read as a clean "not injected".
+        let corrupt_row = json!({
+            "client": "cursor",
+            "path": "/tmp/corrupt.json",
+            "present": false,
+            "error": "Failed to parse existing JSON config",
+        });
+        assert_eq!(
+            list_row(&corrupt_row),
+            "cursor: error (/tmp/corrupt.json): Failed to parse existing JSON config"
+        );
+        let injected_row = json!({"client": "cursor", "path": "/tmp/m.json", "present": true});
+        assert_eq!(list_row(&injected_row), "cursor: injected (/tmp/m.json)");
+        let absent_row = json!({"client": "cursor", "path": "/tmp/m.json", "present": false});
+        assert_eq!(list_row(&absent_row), "cursor: not injected (/tmp/m.json)");
+
+        // Review FIND-629 Optional 1: `remove` never guesses a client.
+        let err = cmd_mcp_remove(None, Some(&target), false, false)
+            .expect_err("remove without --client must be rejected");
+        assert!(err.to_string().contains("--client is required"));
+    }
+
+    #[test]
+    fn test_remove_and_list_parse_with_the_real_cli() {
+        let parsed = Cli::try_parse_from([
+            "vanta-cli",
+            "mcp",
+            "remove",
+            "--client",
+            "cursor",
+            "--config-path",
+            "/tmp/m.json",
+            "--dry-run",
+        ])
+        .expect("`mcp remove` must parse with all its flags");
+        match parsed.command {
+            Commands::Mcp(McpCommand::Remove {
+                client,
+                config_path,
+                dry_run,
+            }) => {
+                assert_eq!(client.as_deref(), Some("cursor"));
+                assert_eq!(
+                    config_path.as_deref(),
+                    Some(std::path::Path::new("/tmp/m.json"))
+                );
+                assert!(dry_run);
+            }
+            other => panic!("expected `mcp remove`, got {other:?}"),
+        }
+
+        let parsed = Cli::try_parse_from(["vanta-cli", "mcp", "list"]).expect("`mcp list` parses");
+        match parsed.command {
+            Commands::Mcp(McpCommand::List { client, .. }) => {
+                assert_eq!(client, None, "bare `mcp list` audits every client");
+            }
+            other => panic!("expected `mcp list`, got {other:?}"),
+        }
+
+        let parsed = Cli::try_parse_from([
+            "vanta-cli",
+            "mcp",
+            "list",
+            "--client",
+            "opencode",
+            "--config-path",
+            "/tmp/o.json",
+        ])
+        .expect("`mcp list` with flags must parse");
+        match parsed.command {
+            Commands::Mcp(McpCommand::List {
+                client,
+                config_path,
+            }) => {
+                assert_eq!(client.as_deref(), Some("opencode"));
+                assert!(config_path.is_some());
+            }
+            other => panic!("expected `mcp list`, got {other:?}"),
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::super::builder::Embedded;
 // `#[cfg(any(debug_assertions, test))]` methods — gate them identically so a
 // `--release`/`--benches` compile never emits `unused_imports` warnings.
 #[cfg(any(debug_assertions, test))]
-use super::super::serialization::{validate_metadata, validate_namespace};
+use super::super::serialization::{validate_filter_metadata, validate_namespace};
 #[cfg(any(debug_assertions, test))]
 use super::super::serialization::{DERIVED_INDEX_STATE_KEY, TEXT_INDEX_STATE_KEY};
 #[cfg(any(debug_assertions, test))]
@@ -217,7 +217,7 @@ impl Embedded {
         request: MemorySearchRequest,
     ) -> Result<MemorySearchDebugReport> {
         validate_namespace(&request.namespace)?;
-        validate_metadata(&request.filters)?;
+        validate_filter_metadata(&request.filters)?;
 
         let (rrf_k, candidate_k) = super::fusion::resolve_search_profile(&request);
         let mode = super::fusion::search_mode(&request);

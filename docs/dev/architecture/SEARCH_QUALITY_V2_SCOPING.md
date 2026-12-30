@@ -46,7 +46,7 @@ Contrary to the stale backlog premise ("no public API decision"), a stable
 entry point already exists and is surfaced in **three** bindings:
 
 - **Rust SDK:** `pub fn generate_snippet(&self, payload: &str, text_query: &str, with_highlighting: bool) -> Option<String>` — `src/sdk/search/mod.rs:814-823`.
-- **TypeScript:** `db.generateSnippet(payload, query, withHighlighting)` — `vantadb-ts/src/vantadb.ts:882-906` (+ integration test).
+- **TypeScript:** `db.generateSnippet(payload, query, withHighlighting)` — `vantadb/ts/src/vantadb.ts:882-906` (+ integration test).
 - **Python:** `generate_snippet(payload, text_query, with_highlighting)` — `vantadb-python/src/lib.rs:1613-1627` (delegates to engine).
 - **WASM:** exported in `pkg/vantadb_wasm.d.ts:90-92`.
 

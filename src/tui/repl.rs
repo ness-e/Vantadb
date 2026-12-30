@@ -391,7 +391,7 @@ mod tests {
 
     use crossterm::event::KeyCode;
 
-    use super::{handle_repl_key, ReplState};
+    use super::{fmt_bytes, handle_repl_key, ReplState};
     use crate::backend::BackendKind;
     use crate::config::Config;
     use crate::storage::StorageEngine;
@@ -403,6 +403,24 @@ mod tests {
             ..Config::default()
         };
         Arc::new(StorageEngine::open_with_config(":memory:", Some(config)).unwrap())
+    }
+
+    // fmt_bytes is private to this module; its unit boundaries are only
+    // reachable from here. Each threshold switches at exactly 1000x.
+    #[test]
+    fn fmt_bytes_picks_the_unit_at_each_boundary() {
+        assert_eq!(fmt_bytes(0), "0 B");
+        assert_eq!(fmt_bytes(1), "1 B");
+        assert_eq!(fmt_bytes(999), "999 B");
+        assert_eq!(fmt_bytes(1_000), "1.0 KB");
+        assert_eq!(fmt_bytes(1_500), "1.5 KB");
+        // The unit is chosen on the raw value but the quotient is rounded:
+        // just below the MB threshold it still renders as "1000.0 KB".
+        assert_eq!(fmt_bytes(999_999), "1000.0 KB");
+        assert_eq!(fmt_bytes(1_000_000), "1.0 MB");
+        assert_eq!(fmt_bytes(2_500_000), "2.5 MB");
+        assert_eq!(fmt_bytes(1_000_000_000), "1.0 GB");
+        assert_eq!(fmt_bytes(1_500_000_000), "1.5 GB");
     }
 
     fn run_input(engine: &Arc<StorageEngine>, input: &str) -> Vec<String> {

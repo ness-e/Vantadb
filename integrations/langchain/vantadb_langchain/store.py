@@ -16,7 +16,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 from langgraph.store.base import (
     BaseStore,
     GetOp,

@@ -39,6 +39,7 @@ tags: [review, audit, governance]
 | `FIND-609` | ✅ Absorbida | Persistencia de `LabelIntern` en disco entregada por `NOT-01` (`activo/vanta-memory.md:382`). |
 | `NOT-05` | ✅ Implementada | `TrustGuard` activo en `vanta-memory/src/core/dream/mod.rs:167-175,841,856` (>=2 episodios o proveniencia verificada pre-L3). |
 | `MEM0-04` | ✅ Implementada | Extractor ontológico bitemporal `BitemporalTriplet` implementado en `vanta-memory/src/core/ontology/mod.rs`. |
+| `PROXY-01` | ❌ Superseded (owner A4) | Freeze definitivo / mover `vanta-proxy` a `attic/` descartado por decisión del owner A4 (2026-12-26): `vanta-proxy` se prepara para publicación en `v0.10.0` (ver `DIST-18`). |
 
 ## 2. Ítems `SKIP` verificados ya retirados en barridos previos
 

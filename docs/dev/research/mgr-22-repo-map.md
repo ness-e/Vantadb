@@ -143,3 +143,14 @@ Reporte: `{namespace, root, indexed_files, skipped_unchanged, symbols_indexed, s
 9. PROJECTMEM — https://arxiv.org/abs/2606.12329
 
 **Internas:** `../Backlog.md` (MGR-22, FIND-120/196), `../plans/2026-10-04-master-plan-0.9.0.md` Task 53, `../tasks/MEMG-09.md`, `vantadb-mcp/src/code.rs`, `vantadb-mcp/src/code_index.rs`, `src/graphrag/seed.rs`, `src/sdk/api/memory.rs`, `skills/vantadb-mcp/assets/hooks/TOKEN-BUDGET.md`.
+
+## §7. Decisiones de implementación (2026-12-08, owner)
+
+Estas decisiones actualizan la spec; prevalecen sobre lo declarado arriba donde haya conflicto.
+
+| # | Decisión | Consecuencia |
+|---|---|---|
+| 1 | El indexador vive en un **crate propio `vantadb-code`** (`publish = false`) dentro del workspace. | `vantadb-mcp` solo lo envuelve: valida args, define la tool y mapea errores (`vantadb-mcp/src/code_index.rs`). Sustituye la §4.3 «lógica en vantadb-mcp» en cuanto a ubicación física; el razonamiento de no promover a `src/` del core sigue vigente (no hay 2º consumidor del *core*, solo un consumidor interno más). Creado en `bb47e4a6c`. |
+| 2 | Aristas entre símbolos: **`calls` reales (tree-sitter) + `references` de respaldo**. | Cada arista declara su origen y confianza; nunca un `1.0` inventado. `references` cubre lo que la resolución estática no alcanza (dispatch dinámico, macros). |
+| 3 | `vantadb::skills::SkillStore`: **fuera de gobernanza por ahora**, con su análisis planificado. | Registrado como `FIND-1067`; no se cambia su firma ni su camino. |
+

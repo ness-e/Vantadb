@@ -103,6 +103,35 @@ fn test_search_top_k_zero() {
 }
 
 #[test]
+fn test_search_top_k_is_clamped_to_max_k() {
+    // VDB-05: `top_k` is a public request field with no upper bound in the
+    // SDK. The HTTP surface clamps it (`server::handlers::clamp_limit`) but
+    // `run_search_page` passed it straight to `Vec::with_capacity(top_k)`
+    // (`sdk/search/vector.rs`) → a huge value aborts the process instead of
+    // returning a page. Clamped, the search returns the available hits.
+    let db = setup();
+    insert(
+        &db,
+        "test",
+        "k1",
+        "hello world",
+        Some(vec![0.1, 0.2, 0.3]),
+        MemoryMetadata::new(),
+    );
+
+    let req = MemorySearchRequest {
+        namespace: "test".into(),
+        query_vector: vec![0.1, 0.2, 0.3],
+        top_k: usize::MAX,
+        ..Default::default()
+    };
+    let hits = db
+        .search(req)
+        .expect("top_k beyond MAX_K must be clamped, not abort");
+    assert_eq!(hits.len(), 1, "the one indexed record is returned");
+}
+
+#[test]
 fn test_search_top_k_zero_still_rejects_non_finite_query() {
     // FIND-535: the `top_k == 0` early return must not skip the finiteness
     // gate — an invalid query errors regardless of the page size, on every
@@ -1102,6 +1131,111 @@ fn test_bitset_from_filters() {
     assert!(
         !beta_node.bitset.matches_mask(&bitset),
         "beta node bitset should not match alpha filter bitset"
+    );
+}
+
+/// `FIND-937`: the Bloom projection is a write-time snapshot, so any mutation
+/// of the relational map that persists the node must re-project it. IQL
+/// `UPDATE` merges fields into the stored node and re-inserts it; without the
+/// re-projection the node keeps the *old* value's bits and a query mask over the
+/// new value rejects it before its payload is read. The hit is lost only on the
+/// cold path: a cache hit never consults the mask, which is what made the
+/// defect invisible in warm runs.
+#[test]
+fn f937_an_iql_update_reprojects_the_bitset() {
+    let db = setup();
+    let rec = insert(
+        &db,
+        "test",
+        "a",
+        "the quarterly report mentions zebras",
+        None,
+        MemoryMetadata::from([("session_id".into(), Value::String("s1".into()))]),
+    );
+
+    db.query(&format!(
+        r#"UPDATE NODE#{} SET session_id = "s2""#,
+        rec.node_id
+    ))
+    .expect("IQL update");
+    let after = db.get("test", "a").expect("get").expect("record");
+    assert_eq!(
+        after.metadata.get("session_id"),
+        Some(&Value::String("s2".into())),
+        "the update must have landed in the relational map"
+    );
+
+    // Cold cache: the mask pre-gate runs on the backend path only.
+    db.engine_handle()
+        .expect("engine")
+        .cache
+        .volatile
+        .write()
+        .clear();
+
+    let mut filters = MemoryMetadata::new();
+    filters.insert("session_id".into(), Value::String("s2".into()));
+    let hits = db
+        .search(MemorySearchRequest {
+            namespace: "test".into(),
+            text_query: Some("zebras".into()),
+            filters,
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("search");
+    assert_eq!(
+        hits.len(),
+        1,
+        "the updated record must still be found by the value it now carries"
+    );
+}
+
+/// `FIND-937`: a node with **no** projection (a store written before the
+/// projection existed, or a raw path) is *unknowable*, and the mask never
+/// rejects it. An IQL `UPDATE` must not turn that zero into a **partial**
+/// projection: the mask always carries the namespace bit, so a partial bitset
+/// is rejected by every filtered query while the relational gate accepts.
+#[test]
+fn f937_a_legacy_node_stays_unknowable_after_an_update() {
+    let db = setup();
+    let rec = insert(
+        &db,
+        "test",
+        "legacy",
+        "the quarterly report mentions zebras",
+        None,
+        MemoryMetadata::from([("session_id".into(), Value::String("s1".into()))]),
+    );
+    let engine = db.engine_handle().expect("engine");
+    // Shape of a legacy row: the payload is there, the projection is not.
+    let mut node = engine.get(rec.node_id).expect("get").expect("node");
+    node.bitset = crate::node::FilterBitset::new();
+    engine.insert(&node).expect("re-insert without projection");
+    engine.cache.volatile.write().clear();
+
+    db.query(&format!(
+        r#"UPDATE NODE#{} SET session_id = "s2""#,
+        rec.node_id
+    ))
+    .expect("IQL update");
+    engine.cache.volatile.write().clear();
+
+    let mut filters = MemoryMetadata::new();
+    filters.insert("session_id".into(), Value::String("s2".into()));
+    let hits = db
+        .search(MemorySearchRequest {
+            namespace: "test".into(),
+            text_query: Some("zebras".into()),
+            filters,
+            top_k: 5,
+            ..Default::default()
+        })
+        .expect("search");
+    assert_eq!(
+        hits.len(),
+        1,
+        "a node without a projection is unknowable, never rejectable"
     );
 }
 

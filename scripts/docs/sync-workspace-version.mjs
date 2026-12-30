@@ -6,7 +6,7 @@
 //   monorepo to match `[workspace.package] version` from the root Cargo.toml.
 //
 // TRACKED TARGETS
-//   1. vantadb-ts/package.json: top-level "version"
+//   1. vantadb/ts/package.json: top-level "version"
 //   2. server.json: top-level "version" (preserves 2-space formatting + trailing newline)
 //   3. docs/api/openapi.yaml: `  version: "<version>"` under `info:`
 //   4. docs/api/MCP.md: `Current MCP implementation version: <version>`
@@ -17,8 +17,9 @@
 //   7. release-manifest.json: "version" and "tag" (FIND-342: single source of
 //      truth for post-release verification - its own comment says to bump
 //      version/tag with each core release)
-//   8. vantadb-ts/package-lock.json: root "version" (2 places: root and
-//      packages[""]). The lockfile ships inside the published npm tarball.
+//   8. vantadb/ts/package-lock.json: root "version" (2 places: root and
+//      packages[""]) and every linked local package entry (packages["../..."],
+//      FIND-980). The lockfile ships inside the published npm tarball.
 //   9. Cargo.toml [workspace.dependencies]: literal "version" requirements of
 //      the internal path deps `vantadb` and `vanta-memory` (FIND-468). Members
 //      inherit them via `dep = { workspace = true }` (Cargo Book, workspaces:
@@ -83,7 +84,7 @@ export function parseTomlSectionVersions(text, sectionHeader) {
 }
 
 export function transformTomlSectionVersion(text, sectionHeader, newVersion) {
-  const escaped = sectionHeader.replace(/[[\].]/g, "\\$&");
+  const escaped = sectionHeader.replace(/[[\]\\.]/g, "\\$&");
   const sectionRe = new RegExp(
     `(^\\s*${escaped}\\s*\\r?\\n(?:(?!\\s*\\[)[^\\r\\n]*(?:\\r?\\n|$))*)`,
     "gm",
@@ -160,18 +161,23 @@ export function transformMcpMd(text, newVersion) {
 
 export const PROVIDER_PACKAGES = ["openai", "ollama", "litellm"];
 
+export function parsePyprojectLowerBound(text) {
+  return matchAllOccurrences(text, /['"]vantadb-py>=([^,'"]+),/g);
+}
+
 export function parsePyprojectVersionAndBound(text) {
   const ver = parseTomlSectionVersions(text, "[project]");
   const bound = parsePyprojectUpperBound(text);
-  if (!ver || !bound) return null;
-  return `${ver} (${bound})`;
+  const lower = parsePyprojectLowerBound(text);
+  if (!ver || !bound || !lower) return null;
+  return `${ver} (>=${lower},${bound})`;
 }
 
 export function transformPyprojectToml(text, newVersion) {
   const newBound = getPyprojectExpectedBound(newVersion);
   return transformTomlSectionVersion(text, "[project]", newVersion).replace(
-    /(['"]vantadb-py>=[^,'"]+,)<0\.\d+\.0(['"])/g,
-    `$1${newBound}$2`,
+    /(['"])vantadb-py>=[^'"]*(['"])/g,
+    `$1vantadb-py>=${newVersion},${newBound}$2`,
   );
 }
 
@@ -181,6 +187,74 @@ export function parseCargoPkgVersion(text) {
 
 export function transformCargoPkgToml(text, newVersion) {
   return transformTomlSectionVersion(text, "[package]", newVersion);
+}
+
+// Standalone Cargo.lock (FIND-959): crates that are NOT workspace members
+// (providers/*, vantadb/native, fuzz) carry their own lock. Their Cargo.toml
+// is synced above, but the lock keeps OLD versions for every workspace-tracked
+// package it records (the own package AND the path-deps to vantadb,
+// vanta-memory, ...), and CI compiles them with --locked, so the drift only
+// surfaces 40 min into CI. A lock entry with NO `source` line is a path
+// crate; the syncable set is the workspace members plus the standalone
+// crates whose version is the workspace version (defaults below; main()
+// re-derives the member half from the root Cargo.toml). Path crates have
+// no checksum in the lock, so rewriting their version lines IS the sync.
+export const INTERNAL_CRATES_DEFAULT = [
+  "vantadb",
+  "vantadb_py",
+  "vantadb-server",
+  "vantadb-mcp",
+  "vantadb-wasm",
+  "vantadb-ffi-core",
+  "vanta-memory",
+  "vanta-proxy",
+  "vantadb-code",
+  "vantadb-node",
+  "vantadb-openai",
+  "vantadb-ollama",
+  "vantadb-litellm",
+];
+
+function lockBlocks(text) {
+  return text.split("[[package]]");
+}
+
+function lockBlockNameVersion(block) {
+  const name = /^name = "([^"]+)"/m.exec(block)?.[1];
+  const version = /^version = "([^"]+)"/m.exec(block)?.[1];
+  return { name, version };
+}
+
+/**
+ * Drift report for a lock: `expected` when every internal entry matches,
+ * else "name@version,..." for the drifted ones, or null when the lock has
+ * no internal entry at all (cannot be judged).
+ */
+export function parseLockInternalDrift(text, internalCrates, expected) {
+  const set = new Set(internalCrates);
+  const drifted = [];
+  let seen = false;
+  for (const block of lockBlocks(text)) {
+    if (/^source = /m.test(block)) continue;
+    const { name, version } = lockBlockNameVersion(block);
+    if (!name || !set.has(name)) continue;
+    seen = true;
+    if (version !== expected) drifted.push(`${name}@${version ?? "(none)"}`);
+  }
+  if (!seen) return null;
+  return drifted.length ? drifted.join(",") : expected;
+}
+
+export function transformLockInternalVersions(text, internalCrates, newVersion) {
+  const set = new Set(internalCrates);
+  return lockBlocks(text)
+    .map((block) => {
+      if (/^source = /m.test(block)) return block;
+      const { name } = lockBlockNameVersion(block);
+      if (!name || !set.has(name)) return block;
+      return block.replace(/^version = "[^"]+"/m, `version = "${newVersion}"`);
+    })
+    .join("[[package]]");
 }
 
 export function transformSurfaceManifest(text, newVersion) {
@@ -209,12 +283,28 @@ export function transformReleaseManifest(text, newVersion) {
 // tolera el desajuste y ningun gate lo comprueba, pero publicar un
 // lockfile que dice 0.8.0 en un release 0.9.0 es drift.
 //
-// FIND-479: las dos versiones propias se leen por CLAVE, no contando
+// FIND-479: las versiones propias se leen por CLAVE, no contando
 // apariciones de `"version":`. En `package-lock.json` la raiz del proyecto es
 // `packages[""]` (npm docs: `packages` "maps package locations to an object
 // containing the information about that package. The root project is
 // typically listed with a key of `""`"); su vecino en el texto puede ser
 // cualquier dependencia.
+//
+// FIND-980: un paquete local enlazado aparece dos veces en `packages`: el
+// entry de `node_modules/<name>` lleva {resolved, link:true} SIN version, y la
+// version vive en la clave de ruta destino ("../native", "../wasm/pkg"). Esas
+// entradas tambien son propias: si quedan viejas, el tarball publicado
+// describe un paquete local que ya no existe con esa version. Se etiquetan
+// para que el drift diga QUE entrada quedo vieja, no solo un numero.
+// FIND-979: una clave de `packages` es propia solo si es la ruta de un paquete
+// del workspace (`../native`, `../../vantadb/ts`). npm tambien materializa el
+// arbol de dependencias del paquete enlazado bajo `<ruta>/node_modules/<dep>`:
+// esas claves empiezan con ".." igual, pero llevan versiones de TERCEROS. Parse
+// y transform comparten este criterio para que no puedan divergir.
+function isOwnPathKey(key) {
+  return key.startsWith("..") && !key.split("/").includes("node_modules");
+}
+
 function nodeLockOwnVersions(text) {
   let lock;
   try {
@@ -223,16 +313,26 @@ function nodeLockOwnVersions(text) {
     return null;
   }
   if (!lock || typeof lock !== "object") return null;
-  const own = [lock.version, lock.packages?.[""]?.version].filter(
-    (v) => typeof v === "string" && v.length > 0,
-  );
+  const isVersion = (v) => typeof v === "string" && v.length > 0;
+  const own = [];
+  if (isVersion(lock.version)) own.push({ label: "root", version: lock.version });
+  const rootEntry = lock.packages?.[""];
+  if (isVersion(rootEntry?.version)) {
+    own.push({ label: 'packages[""]', version: rootEntry.version });
+  }
+  for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+    if (isOwnPathKey(key) && isVersion(entry?.version)) {
+      own.push({ label: key, version: entry.version });
+    }
+  }
   return own.length === 0 ? null : own;
 }
 
 export function parseNodeLockVersion(text) {
   const own = nodeLockOwnVersions(text);
   if (own === null) return null;
-  return own.every((v) => v === own[0]) ? own[0] : own.join(", ");
+  if (own.every((e) => e.version === own[0].version)) return own[0].version;
+  return own.map((e) => `${e.label}=${e.version}`).join(", ");
 }
 
 export function transformNodeLockJson(text, newVersion) {
@@ -248,6 +348,14 @@ export function transformNodeLockJson(text, newVersion) {
   if (typeof lock.version === "string") lock.version = newVersion;
   const ownEntry = lock.packages?.[""];
   if (ownEntry && typeof ownEntry === "object") ownEntry.version = newVersion;
+  // FIND-980: mismas entradas que lee nodeLockOwnVersions (claves de ruta
+  // "..*", sin subarboles node_modules); solo se reescribe la version que YA
+  // existe, nunca se inventa.
+  for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+    if (isOwnPathKey(key) && entry && typeof entry === "object") {
+      if (typeof entry.version === "string") entry.version = newVersion;
+    }
+  }
   // Re-serializar es seguro para lockfileVersion 3: npm escribe 2 espacios +
   // newline final, y el round-trip es byte-identico (medido sobre los dos
   // locks del repo, 111 KB y 237 KB).
@@ -279,7 +387,7 @@ export function transformNodeCargoToml(text, newVersion) {
 // entero ("failed to select a version for the requirement `vantadb = ^0.9.0`").
 // release-plz no lo actualiza, porque vanta-memory esta en hold
 // (`release = false`) y por tanto no se procesa.
-export const WORKSPACE_DEP_TARGETS = ["vantadb", "vanta-memory"];
+export const WORKSPACE_DEP_TARGETS = ["vantadb", "vanta-memory", "vantadb-code"];
 
 export function parseWorkspaceInternalDeps(text, names = WORKSPACE_DEP_TARGETS) {
   const found = [];
@@ -345,26 +453,19 @@ export function runRegenerationSteps({
 
 // --------------------------------------------------------------- evaluation
 
-export function buildTargetSpecs(workspaceVersion) {
+export function buildTargetSpecs(workspaceVersion, internalCrates = INTERNAL_CRATES_DEFAULT) {
   const expectedBound = getPyprojectExpectedBound(workspaceVersion);
   const specs = [
     {
-      name: "vantadb-ts/package.json",
-      relPath: "vantadb-ts/package.json",
+      name: "vantadb/ts/package.json",
+      relPath: "vantadb/ts/package.json",
       expected: workspaceVersion,
       parse: parsePackageVersion,
       transform: transformPackageJson,
     },
     {
-      name: "vantadb-node/package.json",
-      relPath: "vantadb-node/package.json",
-      expected: workspaceVersion,
-      parse: parsePackageVersion,
-      transform: transformPackageJson,
-    },
-    {
-      name: "vantadb-node/Cargo.toml",
-      relPath: "vantadb-node/Cargo.toml",
+      name: "vantadb/native/Cargo.toml",
+      relPath: "vantadb/native/Cargo.toml",
       expected: workspaceVersion,
       parse: parseNodeCargoVersion,
       transform: transformNodeCargoToml,
@@ -396,7 +497,7 @@ export function buildTargetSpecs(workspaceVersion) {
     specs.push({
       name: `integrations/${pkg}/pyproject.toml`,
       relPath: `integrations/${pkg}/pyproject.toml`,
-      expected: `${workspaceVersion} (${expectedBound})`,
+      expected: `${workspaceVersion} (>=${workspaceVersion},${expectedBound})`,
       parse: parsePyprojectVersionAndBound,
       transform: transformPyprojectToml,
     });
@@ -409,6 +510,30 @@ export function buildTargetSpecs(workspaceVersion) {
       expected: workspaceVersion,
       parse: parseCargoPkgVersion,
       transform: transformCargoPkgToml,
+    });
+  }
+
+  // FIND-959: standalone locks of every crate OUTSIDE the workspace that
+  // records workspace-tracked packages (providers/*, vantadb/native, fuzz/).
+  // Deliberately excluded: root Cargo.lock (workspace lock, maintained by
+  // cargo itself) and vantadb/wasm/threads-kernel/ (no internal entry to
+  // sync; own version 0.1.0 by design). fuzz/ IS included: its own package
+  // version (0.0.0) is not in the internal set, but its `vantadb` path-dep
+  // entry stale-drifts exactly like the providers' locks.
+  for (const crateDir of [
+    "providers/openai",
+    "providers/ollama",
+    "providers/litellm",
+    "vantadb/native",
+    "fuzz",
+  ]) {
+    specs.push({
+      name: `${crateDir}/Cargo.lock`,
+      relPath: `${crateDir}/Cargo.lock`,
+      expected: workspaceVersion,
+      parse: (content) => parseLockInternalDrift(content, internalCrates, workspaceVersion),
+      transform: (content, newVersion) =>
+        transformLockInternalVersions(content, internalCrates, newVersion),
     });
   }
 
@@ -429,8 +554,20 @@ export function buildTargetSpecs(workspaceVersion) {
   });
 
   specs.push({
-    name: "vantadb-ts/package-lock.json",
-    relPath: "vantadb-ts/package-lock.json",
+    name: "vantadb/ts/package-lock.json",
+    relPath: "vantadb/ts/package-lock.json",
+    expected: workspaceVersion,
+    parse: parseNodeLockVersion,
+    transform: transformNodeLockJson,
+  });
+
+  // FIND-979: el lock de examples tambien declara paquetes del workspace
+  // (deps `file:` a vantadb/ts y wasm/pkg-node, `examples/typescript/package.json`).
+  // Comparte parse/transform con el del ts: isOwnPathKey descarta su arbol
+  // `../../vantadb/native/node_modules/<dep>` (cientos de versiones de terceros).
+  specs.push({
+    name: "examples/typescript/package-lock.json",
+    relPath: "examples/typescript/package-lock.json",
     expected: workspaceVersion,
     parse: parseNodeLockVersion,
     transform: transformNodeLockJson,
@@ -510,19 +647,21 @@ export function selfTest() {
     assert(out.includes("Current MCP implementation version: `v0.9.0`"), `output mismatch: ${out}`);
   });
 
-  // 6. pyproject.toml upper bound transform: <0.9.0 -> <0.10.0 for 0.9.0
-  check("pyproject.toml: transforms vantadb-py upper bound <0.9.0 -> <0.10.0", () => {
+  // 6. pyproject.toml bounds transform (FIND-1041): BOTH bounds track the
+  // workspace version — a stale lower bound (pins unified at 0.10.0) is drift.
+  check("pyproject.toml: transforms vantadb-py bounds to the workspace version", () => {
     const fixture = 'dependencies = [\n    "vantadb-py>=0.6.1,<0.9.0",\n    "dspy>=2.6,<3",\n]\n';
     const out = transformPyprojectToml(fixture, "0.9.0");
     assert(parsePyprojectUpperBound(out) === "<0.10.0", `got ${parsePyprojectUpperBound(out)}`);
-    assert(out.includes('"vantadb-py>=0.6.1,<0.10.0"'), `output mismatch: ${out}`);
+    assert(out.includes('"vantadb-py>=0.9.0,<0.10.0"'), `output mismatch: ${out}`);
   });
 
-  check("pyproject.toml: preserves lower bound 0.5.0 when updating upper bound", () => {
+  check("pyproject.toml: a stale lower bound is rewritten, not preserved (FIND-1041)", () => {
     const fixture = 'dependencies = [\n    "vantadb-py>=0.5.0,<0.9.0",\n    "openai>=1.0,<2",\n]\n';
     const out = transformPyprojectToml(fixture, "0.9.0");
     assert(parsePyprojectUpperBound(out) === "<0.10.0", `got ${parsePyprojectUpperBound(out)}`);
-    assert(out.includes('"vantadb-py>=0.5.0,<0.10.0"'), `output mismatch: ${out}`);
+    assert(parsePyprojectLowerBound(out) === "0.9.0", `got ${parsePyprojectLowerBound(out)}`);
+    assert(out.includes('"vantadb-py>=0.9.0,<0.10.0"'), `output mismatch: ${out}`);
   });
 
   // 7. SURFACE_MANIFEST.md header transform
@@ -544,7 +683,7 @@ export function selfTest() {
     assert(out.includes('"tag": "v0.9.0"'), "tag not bumped");
   });
 
-  // 9. vantadb-ts/package-lock.json: solo raiz y packages[""], no las deps
+  // 9. vantadb/ts/package-lock.json: solo raiz y packages[""], no las deps
   check("package-lock.json: bumps root version twice, leaves dependency versions", () => {
     const fixture =
       '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
@@ -565,7 +704,7 @@ export function selfTest() {
   // la dependencia que ocupe el segundo lugar y deja el propio paquete atras.
   check('package-lock.json: bumps by key when a dependency precedes packages[""]', () => {
     const reordered =
-      '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "../vantadb-node": {\n      "version": "0.8.0"\n    },\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    },\n    "node_modules/dep": {\n      "version": "0.7.0"\n    }\n  }\n}\n';
+      '{\n  "name": "vantadb",\n  "version": "0.8.0",\n  "packages": {\n    "node_modules/dep": {\n      "version": "0.7.0"\n    },\n    "": {\n      "name": "vantadb",\n      "version": "0.8.0"\n    }\n  }\n}\n';
     assert(parseNodeLockVersion(reordered) === "0.8.0", `got ${parseNodeLockVersion(reordered)}`);
     const out = transformNodeLockJson(reordered, "0.9.0");
     assert(parseNodeLockVersion(out) === "0.9.0", `got ${parseNodeLockVersion(out)}`);
@@ -574,8 +713,54 @@ export function selfTest() {
       'packages[""] not bumped',
     );
     assert(
-      !out.includes('"../vantadb-node": {\n      "version": "0.9.0"'),
+      !out.includes('"node_modules/dep": {\n      "version": "0.9.0"'),
       "dependency version was overwritten (positional counter, not key)",
+    );
+  });
+
+  // 9c. FIND-980: las entradas de paquetes locales ENLAZADOS ("../...") tambien
+  // son versiones propias: viven en la clave de ruta (el entry de
+  // node_modules/<name> solo lleva resolved+link) y una entrada vieja es drift.
+  check("package-lock.json: detects and bumps stale linked package entries", () => {
+    const fixture =
+      '{\n  "name": "vantadb",\n  "version": "0.9.0",\n  "packages": {\n    "": {\n      "name": "vantadb",\n      "version": "0.9.0"\n    },\n    "../native": {\n      "name": "vantadb-node",\n      "version": "0.8.0"\n    },\n    "node_modules/vantadb-node": {\n      "resolved": "../native",\n      "link": true\n    }\n  }\n}\n';
+    assert(
+      parseNodeLockVersion(fixture) !== "0.9.0",
+      `stale linked entry missed: got ${parseNodeLockVersion(fixture)}`,
+    );
+    const out = transformNodeLockJson(fixture, "0.9.0");
+    assert(parseNodeLockVersion(out) === "0.9.0", `got ${parseNodeLockVersion(out)}`);
+    assert(
+      out.includes('"../native": {\n      "name": "vantadb-node",\n      "version": "0.9.0"'),
+      "linked package version not bumped",
+    );
+    assert(out.includes('"link": true'), "link marker lost");
+  });
+
+  // 9d. FIND-979: una clave de ruta que atraviesa `node_modules` NO es propia.
+  // npm materializa el arbol de dependencias de un paquete enlazado bajo
+  // `../<pkg>/node_modules/<dep>`: cientos de claves que tambien empiezan con
+  // "..". Sin este filtro, --check reporta drift falso masivo y --write
+  // reescribe versiones de terceros.
+  check("package-lock.json: a node_modules subtree under a path key is not own", () => {
+    const fixture =
+      '{\n  "name": "examples",\n  "packages": {\n    "../native": {\n      "name": "vantadb-node",\n      "version": "0.9.0"\n    },\n    "../native/node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
+    assert(
+      parseNodeLockVersion(fixture) === "0.9.0",
+      `third-party entry leaked into own versions: got ${parseNodeLockVersion(fixture)}`,
+    );
+    const out = transformNodeLockJson(fixture, "0.9.0");
+    assert(
+      out.includes('"../native/node_modules/dep": {\n      "version": "0.8.0"'),
+      "third-party version was rewritten",
+    );
+    const onlyNested =
+      '{\n  "name": "x",\n  "packages": {\n    "../native/node_modules/dep": {\n      "version": "0.8.0"\n    }\n  }\n}\n';
+    assert(
+      parseNodeLockVersion(onlyNested) === null,
+      `a lock with only nested path keys cannot be judged (null), got ${parseNodeLockVersion(
+        onlyNested,
+      )}`,
     );
   });
 
@@ -604,7 +789,7 @@ export function selfTest() {
   // miembros los heredan via `dep = { workspace = true }`).
   check("Cargo.toml [workspace.dependencies]: bumps internal path-dep requirements", () => {
     const fixture =
-      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.8.0", default-features = false }\nvanta-memory = { path = "vanta-memory", version = "0.8.0", default-features = false }\nserde = "1.0"\n';
+      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.8.0", default-features = false }\nvanta-memory = { path = "vanta-memory", version = "0.8.0", default-features = false }\nvantadb-code = { path = "vantadb-code", version = "0.8.0" }\nserde = "1.0"\n';
     const out = transformWorkspaceInternalDeps(fixture, "0.9.0");
     assert(parseWorkspaceInternalDeps(out) === "0.9.0", `got ${parseWorkspaceInternalDeps(out)}`);
     assert(out.includes('vantadb = { path = ".", version = "0.9.0"'), `output mismatch: ${out}`);
@@ -612,13 +797,17 @@ export function selfTest() {
       out.includes('vanta-memory = { path = "vanta-memory", version = "0.9.0"'),
       `output mismatch: ${out}`,
     );
+    assert(
+      out.includes('vantadb-code = { path = "vantadb-code", version = "0.9.0"'),
+      `output mismatch: ${out}`,
+    );
   });
 
   check("Cargo.toml [workspace.dependencies]: reports drift when reqs disagree", () => {
     const fixture =
-      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.8.0" }\n';
+      '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.8.0" }\nvantadb-code = { path = "vantadb-code", version = "0.9.0" }\n';
     const got = parseWorkspaceInternalDeps(fixture);
-    assert(got === "vantadb=0.9.0 vanta-memory=0.8.0", `got ${got}`);
+    assert(got === "vantadb=0.9.0 vanta-memory=0.8.0 vantadb-code=0.9.0", `got ${got}`);
   });
 
   // 11. FIND-639: validate every own-package/workspace version occurrence (never third-party deps)
@@ -644,14 +833,14 @@ export function selfTest() {
       const pyprojectDriftedSecondBound =
         '[project]\nname = "vantadb-crewai"\nversion = "0.9.0"\ndependencies = [\n  "vantadb-py>=0.6.1,<0.10.0",\n]\n[project.optional-dependencies]\ndev = [\n  "vantadb-py>=0.6.1,<0.9.0",\n]\n';
       assert(
-        parsePyprojectVersionAndBound(pyprojectDriftedSecondBound) !== "0.9.0 (<0.10.0)",
+        parsePyprojectVersionAndBound(pyprojectDriftedSecondBound) !== "0.9.0 (>=0.9.0,<0.10.0)",
         `pyproject.toml second occurrence drift missed: got ${parsePyprojectVersionAndBound(
           pyprojectDriftedSecondBound,
         )}`,
       );
       const pyprojectSynced = transformPyprojectToml(pyprojectDriftedSecondBound, "0.9.0");
       assert(
-        parsePyprojectVersionAndBound(pyprojectSynced) === "0.9.0 (<0.10.0)",
+        parsePyprojectVersionAndBound(pyprojectSynced) === "0.9.0 (>=0.9.0,<0.10.0)",
         `pyproject.toml after transform should match, got ${parsePyprojectVersionAndBound(
           pyprojectSynced,
         )}`,
@@ -703,17 +892,17 @@ export function selfTest() {
         '[package]\nname = "vantadb-node"\nversion = "0.9.0"\n[dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.9.0" }\n[dev-dependencies]\nvanta-memory = { path = "../vanta-memory", version = "0.8.0" }\n';
       assert(
         parseNodeCargoVersion(nodeCargoDriftedSecond) !== "0.9.0",
-        `vantadb-node/Cargo.toml second occurrence drift missed: got ${parseNodeCargoVersion(
+        `vantadb/native/Cargo.toml second occurrence drift missed: got ${parseNodeCargoVersion(
           nodeCargoDriftedSecond,
         )}`,
       );
       assert(
         parseNodeCargoVersion(transformNodeCargoToml(nodeCargoDriftedSecond, "0.9.0")) === "0.9.0",
-        "vantadb-node/Cargo.toml transform should synchronize all occurrences",
+        "vantadb/native/Cargo.toml transform should synchronize all occurrences",
       );
 
       const wsDepsDriftedSecond =
-        '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.9.0" }\nvantadb = { path = ".", version = "0.8.0" }\n';
+        '[workspace.dependencies]\nvantadb = { path = ".", version = "0.9.0" }\nvanta-memory = { path = "vanta-memory", version = "0.9.0" }\nvantadb-code = { path = "vantadb-code", version = "0.9.0" }\nvantadb = { path = ".", version = "0.8.0" }\n';
       assert(
         parseWorkspaceInternalDeps(wsDepsDriftedSecond) !== "0.9.0",
         `Cargo.toml [workspace.dependencies] second occurrence drift missed: got ${parseWorkspaceInternalDeps(
@@ -800,6 +989,81 @@ export function selfTest() {
     },
   );
 
+  function parseLockOwnVersionSafe(text, crateName) {
+    for (const block of text.split("[[package]]")) {
+      if (!new RegExp(`^name = "${crateName}"$`, "m").test(block)) continue;
+      return /^version = "([^"]+)"/m.exec(block)?.[1] ?? null;
+    }
+    return null;
+  }
+
+  // FIND-959: internal-entry drift parse/transform + lock spec coverage.
+  check("lock: drift reports every stale INTERNAL entry, transform bumps only those", () => {
+    const lock = [
+      "# This file is automatically @generated by Cargo.",
+      "version = 4",
+      "",
+      "[[package]]",
+      'name = "ahash"',
+      'version = "0.8.12"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "vantadb"',
+      'version = "0.9.0"',
+      "",
+      "[[package]]",
+      'name = "vantadb-openai"',
+      'version = "0.9.0"',
+      "dependencies = [",
+      ' "vantadb",',
+      "]",
+      "",
+    ].join("\n");
+    const internal = ["vantadb", "vantadb-openai"];
+    assert(
+      parseLockInternalDrift(lock, internal, "0.10.0") === "vantadb@0.9.0,vantadb-openai@0.9.0",
+      `got ${parseLockInternalDrift(lock, internal, "0.10.0")}`,
+    );
+    const out = transformLockInternalVersions(lock, internal, "0.10.0");
+    assert(
+      parseLockInternalDrift(out, internal, "0.10.0") === "0.10.0",
+      "transform did not bump every internal entry",
+    );
+    assert(
+      parseLockOwnVersionSafe(out, "ahash") === "0.8.12",
+      "a foreign (registry) package changed",
+    );
+    assert(
+      parseLockInternalDrift(lock, ["not-present"], "0.10.0") === null,
+      "a lock without internal entries cannot be judged (null)",
+    );
+  });
+  check("lock: buildTargetSpecs covers the 5 standalone locks (not root/threads-kernel)", () => {
+    const names = buildTargetSpecs("0.10.0").map((s) => s.relPath);
+    for (const p of [
+      "providers/openai/Cargo.lock",
+      "providers/ollama/Cargo.lock",
+      "providers/litellm/Cargo.lock",
+      "vantadb/native/Cargo.lock",
+      "fuzz/Cargo.lock",
+    ]) {
+      assert(names.includes(p), `missing lock spec ${p}`);
+    }
+    assert(!names.includes("Cargo.lock"), "the workspace root lock stays out (cargo maintains it)");
+    assert(
+      !names.includes("vantadb/wasm/threads-kernel/Cargo.lock"),
+      "threads-kernel lock must stay out (no internal entry; own 0.1.0 version)",
+    );
+  });
+
+  check("node lock: buildTargetSpecs covers both workspace node locks", () => {
+    const names = buildTargetSpecs("0.10.0").map((s) => s.relPath);
+    for (const p of ["vantadb/ts/package-lock.json", "examples/typescript/package-lock.json"]) {
+      assert(names.includes(p), `missing node lock spec ${p}`);
+    }
+  });
+
   const failed = results.filter((r) => !r.ok);
   for (const r of results) {
     console.log(`${r.ok ? "ok  " : "FAIL"}  ${r.name}${r.ok ? "" : ` -- ${r.error}`}`);
@@ -855,7 +1119,31 @@ if (!workspaceVersion) {
 console.log(`Workspace version: ${workspaceVersion} (from Cargo.toml)`);
 console.log(`Mode: ${writeMode ? "WRITE (sync to disk)" : "CHECK (read-only audit)"}\n`);
 
-const specs = buildTargetSpecs(workspaceVersion);
+// FIND-959: derive the internal-crate set from the workspace members so a
+// new member crate is covered without editing this script. Standalone
+// crates whose version IS the workspace version are appended explicitly.
+function deriveInternalCrates() {
+  const names = new Set(["vantadb-node", "vantadb-openai", "vantadb-ollama", "vantadb-litellm"]);
+  const m = /members\s*=\s*\[([\s\S]*?)\]/m.exec(cargoToml);
+  if (m) {
+    for (const dir of [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1])) {
+      try {
+        const manifest = readFileSync(
+          abs(dir === "." ? "Cargo.toml" : `${dir}/Cargo.toml`),
+          "utf8",
+        );
+        const name = /^name = "([^"]+)"/m.exec(manifest)?.[1];
+        if (name) names.add(name);
+      } catch {
+        // A member whose manifest cannot be read keeps the default set;
+        // the member's own Cargo.toml spec above already fails loud.
+      }
+    }
+  }
+  return names.size ? [...names] : INTERNAL_CRATES_DEFAULT;
+}
+
+const specs = buildTargetSpecs(workspaceVersion, deriveInternalCrates());
 let driftedCount = 0;
 let updatedCount = 0;
 let failedCount = 0;

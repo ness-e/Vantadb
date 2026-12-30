@@ -14,10 +14,12 @@
 //!   `*.min.json` is honored (`FIND-120`). The supported subset and the measured
 //!   losses live in the private `wiki::gitignore` module.
 //! - **SOURCE_CHAR_BUDGET**: at most [`SOURCE_CHAR_BUDGET`] characters of
-//!   source content are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
+//!   rendered text are returned per scan (Vanta memory engine ingest-v2/index.ts:78); the
 //!   file that crosses the budget is truncated to fit.
-//! - Unreadable or non-UTF-8 files are skipped with a trace log (pre-mortem:
-//!   binary files mixed into the tree).
+//! - Unreadable files are skipped with a trace log; non-UTF-8 files are
+//!   skipped by the text consumers (pre-mortem: binary files mixed into the
+//!   tree). The walker itself delivers raw bytes since `FIND-1108`, so binary
+//!   formats (pdf/docx) can be ingested by [`super::ingestors`].
 //!
 //! The traversal itself (`collect_text_files`, `pub(crate)`) is shared with
 //! the document ingestors (MEMG-08, `super::ingestors`) so the traversal guard
@@ -28,7 +30,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 
 use super::gitignore;
-use super::ingestors::default_ingestors;
+use super::ingestors::{default_ingestors, extension_of};
 
 /// Total character budget for scanned sources (Vanta memory engine ingest-v2/index.ts:78).
 pub const SOURCE_CHAR_BUDGET: usize = 28_000;
@@ -74,13 +76,19 @@ const SKIP_FILES: &[&str] = &[
 pub struct SourceFile {
     /// Path relative to the scan root, forward-slash separated (stable across OS).
     pub rel_path: String,
-    /// File content (possibly truncated to respect [`SOURCE_CHAR_BUDGET`]).
+    /// Plain-text content (markup rendered away by the registry's ingestor,
+    /// possibly truncated to respect [`SOURCE_CHAR_BUDGET`]).
     pub content: String,
 }
 
 /// Recursively collect the sources the ingestor registry accepts under `root`,
 /// oldest-budget-first in lexicographic path order. Errors with
 /// [`Error::InvalidInput`] when the root does not exist / is not a directory.
+///
+/// The registry's ingestor for each extension renders the file to plain text
+/// before it is handed over ([`super::ingestors::Ingestor::render`]): html
+/// arrives without markup, and [`SOURCE_CHAR_BUDGET`] counts the rendered
+/// text, not the markup that produced it.
 pub fn scan_local_sources(root: &Path) -> Result<Vec<SourceFile>> {
     let mut files = Vec::new();
     let mut budget = SOURCE_CHAR_BUDGET;
@@ -88,19 +96,51 @@ pub fn scan_local_sources(root: &Path) -> Result<Vec<SourceFile>> {
     collect_text_files(
         root,
         &|ext| registry.iter().any(|i| i.extensions().contains(&ext)),
-        &mut |rel_path, content| {
-            let char_count = content.chars().count();
+        &mut |rel_path, bytes| {
+            // FIND-1108: the walker delivers raw bytes so binary formats can
+            // reach their ingestor; this text-only path keeps its contract by
+            // decoding UTF-8 here and skipping anything else (same skip the
+            // walker used to do with `read_to_string`).
+            let Ok(content) = std::str::from_utf8(&bytes) else {
+                tracing::debug!(path = %rel_path, "wiki scan: non-UTF-8 file skipped");
+                return true;
+            };
+            // FIND-1109: deliver plain text to the chunker/LLM. The ingestor
+            // that accepts the extension decides how (html strips tags and
+            // script/style/comment bodies); the identity default leaves
+            // already-plain formats untouched.
+            let ext = extension_of(&rel_path);
+            let rendered = match registry.iter().find(|i| i.extensions().contains(&ext)) {
+                Some(ingestor) => ingestor.render(content),
+                // `accept` above already filtered by the registry; defensive only.
+                None => content.to_string(),
+            };
+            if rendered.is_empty() {
+                // Pure markup (e.g. an html page with only script/style)
+                // renders to nothing, and a parser panic renders to nothing
+                // too: skip it like an empty file, but say so — every other
+                // skip in this walk logs.
+                tracing::warn!(
+                    path = %rel_path,
+                    "wiki scan: source rendered empty (pure markup or parser failure), skipped"
+                );
+                return true;
+            }
+            let char_count = rendered.chars().count();
             if char_count >= budget {
                 // Budget exhausted: include the truncation that fits, then stop.
                 files.push(SourceFile {
                     rel_path,
-                    content: content.chars().take(budget).collect(),
+                    content: rendered.chars().take(budget).collect(),
                 });
                 budget = 0;
                 return false;
             }
             budget -= char_count;
-            files.push(SourceFile { rel_path, content });
+            files.push(SourceFile {
+                rel_path,
+                content: rendered,
+            });
             true
         },
     )?;
@@ -113,16 +153,17 @@ fn ensure_within_root(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
 
-/// Recursively collect UTF-8 text files under `root` in deterministic
-/// (lexicographic path) order, applying the shared traversal guard
-/// ([`ensure_within_root`]).
+/// Recursively collect files under `root` in deterministic (lexicographic
+/// path) order, applying the shared traversal guard ([`ensure_within_root`]).
 ///
 /// `accept` decides by file extension (no dot, as reported by `Path::extension`)
-/// whether a file is eligible; `visit` receives `(rel_path, content)` for every
+/// whether a file is eligible; `visit` receives `(rel_path, bytes)` for every
 /// readable, non-empty accepted file and returns `false` to stop the walk
-/// (callers use this for budget exhaustion). Only a missing/invalid root is an
-/// error — unreadable files, non-UTF-8 content and escaping paths are skipped
-/// with a trace log (pre-mortem: binary files mixed into the tree).
+/// (callers use this for budget exhaustion). Bytes, not text: text-only
+/// consumers decode UTF-8 themselves ([`scan_local_sources`]) while the
+/// document ingestors hand them to their format parser. Only a missing/invalid
+/// root is an error — unreadable files and escaping paths are skipped with a
+/// trace log (pre-mortem: binary files mixed into the tree).
 ///
 /// This is the single traversal implementation shared by the wiki scanner
 /// ([`scan_local_sources`]) and the document ingestors (`super::ingestors`) —
@@ -130,7 +171,7 @@ fn ensure_within_root(root: &Path, path: &Path) -> bool {
 pub(crate) fn collect_text_files(
     root: &Path,
     accept: &dyn Fn(&str) -> bool,
-    visit: &mut dyn FnMut(String, String) -> bool,
+    visit: &mut dyn FnMut(String, Vec<u8>) -> bool,
 ) -> Result<()> {
     let canon_root = root.canonicalize().map_err(|e| {
         Error::InvalidInput(format!(
@@ -160,7 +201,7 @@ fn walk_files(
     dir: &Path,
     rules: &mut Vec<gitignore::Rule>,
     accept: &dyn Fn(&str) -> bool,
-    visit: &mut dyn FnMut(String, String) -> bool,
+    visit: &mut dyn FnMut(String, Vec<u8>) -> bool,
 ) -> bool {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -210,7 +251,19 @@ fn walk_files(
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !accept(ext) {
-            tracing::debug!(path = %path.display(), "wiki scan: skipped non-accepted entry");
+            // FIND-1108: pdf/docx are document formats the default registry
+            // accepts where a parser exists (host builds). When this registry
+            // does not accept them (wasm: no pdf parser; custom registries),
+            // say so instead of silently discarding them; everything else
+            // stays a debug skip.
+            if ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("docx") {
+                tracing::warn!(
+                    path = %path.display(),
+                    "wiki scan: pdf/docx not accepted by this ingestor registry; file skipped"
+                );
+            } else {
+                tracing::debug!(path = %path.display(), "wiki scan: skipped non-accepted entry");
+            }
             continue;
         }
         // Traversal guard: resolve symlinks/`..` and require containment.
@@ -224,17 +277,17 @@ fn walk_files(
             );
             continue;
         }
-        let content = match std::fs::read_to_string(&canon) {
-            Ok(content) => content,
+        let bytes = match std::fs::read(&canon) {
+            Ok(bytes) => bytes,
             Err(_) => {
-                tracing::debug!(path = %path.display(), "wiki scan: unreadable/non-UTF-8 file skipped");
+                tracing::debug!(path = %path.display(), "wiki scan: unreadable file skipped");
                 continue;
             }
         };
-        if content.is_empty() {
+        if bytes.is_empty() {
             continue;
         }
-        if !visit(rel_path(root, &canon), content) {
+        if !visit(rel_path(root, &canon), bytes) {
             rules.truncate(mark);
             return false;
         }
@@ -299,8 +352,12 @@ mod tests {
     /// (`ingestors::default_ingestors`) has decided acceptance since `42fb7c86a`.
     /// A scanner that answers a narrower format set than the registry is a second
     /// source of truth for the same decision.
+    ///
+    /// Scope: the text formats. Binary formats (pdf/docx) are accepted by the
+    /// registry but not UTF-8 text, so this text-only scan skips them by design
+    /// (`tests/wiki_ingestors.rs` covers that split).
     #[test]
-    fn scanner_accepts_every_registry_format() {
+    fn scanner_accepts_every_text_registry_format() {
         let root = temp_root();
         write(root.path(), "a.md", "doc");
         write(root.path(), "b.txt", "plain");
@@ -494,6 +551,106 @@ mod tests {
         assert_eq!(files.len(), 5);
         let total: usize = files.iter().map(|f| f.content.chars().count()).sum();
         assert_eq!(total, 500);
+    }
+
+    // ── FIND-1109: el scan entrega texto plano al chunker ──
+
+    /// The registry's ingestor renders each accepted format to plain text:
+    /// html drops tags, script/style bodies and comments, and decodes entities.
+    /// `SourceFile` carries no metadata, so the `<title>` does not travel here.
+    #[test]
+    fn scanner_renders_html_to_plain_text() {
+        let root = temp_root();
+        write(
+            root.path(),
+            "page.html",
+            concat!(
+                "<!DOCTYPE html><html><head><title>T</title>",
+                "<style>body { color: red; }</style></head><body>",
+                "<h1>Visible heading</h1>",
+                "<script>var hidden = 'script-body';</script>",
+                "<!-- comment-body -->",
+                "<p>Visible &amp; paragraph</p></body></html>",
+            ),
+        );
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        assert_eq!(files.len(), 1);
+        let content = &files[0].content;
+        assert!(content.contains("Visible heading"), "{content}");
+        assert!(content.contains("Visible & paragraph"), "{content}");
+        assert!(
+            !content.contains("script-body"),
+            "script bodies are stripped: {content}"
+        );
+        assert!(
+            !content.contains("color: red"),
+            "style bodies are stripped: {content}"
+        );
+        assert!(
+            !content.contains("comment-body"),
+            "comments are stripped: {content}"
+        );
+        assert!(!content.contains('<'), "no markup survives: {content}");
+    }
+
+    /// The budget counts the rendered text, not the markup that produced it:
+    /// a file whose markup alone would exhaust it is delivered whole.
+    #[test]
+    fn html_markup_does_not_consume_the_budget() {
+        let root = temp_root();
+        let html = format!(
+            "<script>{}</script><p>tiny</p>",
+            "x".repeat(SOURCE_CHAR_BUDGET * 2)
+        );
+        write(root.path(), "big.html", &html);
+
+        let files = scan_local_sources(root.path()).expect("scan");
+
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].content, "tiny",
+            "markup is not charged to the budget"
+        );
+    }
+
+    /// ... and the other half of the contract: the rendered text IS charged.
+    /// A `.md` file fills the budget minus ten; an html whose markup is 2x the
+    /// budget but whose text is exactly ten chars fits whole, and one more char
+    /// is truncated to the remaining budget. The total never exceeds 28k.
+    #[test]
+    fn html_text_is_charged_to_the_budget() {
+        let fill = "a".repeat(SOURCE_CHAR_BUDGET - 10);
+        let html = |text_chars: usize| {
+            format!(
+                "<style>{}</style><p>{}</p>",
+                "x".repeat(SOURCE_CHAR_BUDGET * 2),
+                "y".repeat(text_chars)
+            )
+        };
+
+        let fits = temp_root();
+        write(fits.path(), "a.md", &fill);
+        write(fits.path(), "b.html", &html(10));
+        let files = scan_local_sources(fits.path()).expect("scan");
+        assert_eq!(files.len(), 2, "both files delivered");
+        assert_eq!(files[1].content, "y".repeat(10), "rendered text fits whole");
+        let total: usize = files.iter().map(|f| f.content.chars().count()).sum();
+        assert_eq!(total, SOURCE_CHAR_BUDGET, "budget consumed exactly");
+
+        let overflows = temp_root();
+        write(overflows.path(), "a.md", &fill);
+        write(overflows.path(), "b.html", &html(11));
+        let files = scan_local_sources(overflows.path()).expect("scan");
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            files[1].content,
+            "y".repeat(10),
+            "one char over the remaining budget is truncated to fit"
+        );
+        let total: usize = files.iter().map(|f| f.content.chars().count()).sum();
+        assert_eq!(total, SOURCE_CHAR_BUDGET, "the 28k ceiling holds");
     }
 
     // ── (e) path traversal guard ──

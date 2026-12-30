@@ -53,7 +53,9 @@ fn mmap_vector_index_certification() {
     harness.execute("Serialization: Byte Roundtrip Integrity", || {
         let index = build_test_index(50);
         let bytes = index.serialize_to_bytes();
-        assert_eq!(&bytes[0..8], &[b'V', b'N', b'D', b'X', 8, 0, 0, 0]);
+        // VNDX header: magic, format_version=8 (u16 LE), schema_version=1
+        // (VECTOR_INDEX_COMPACT_SCHEMA, compact CSR adjacency since U-29).
+        assert_eq!(&bytes[0..8], &[b'V', b'N', b'D', b'X', 8, 0, 1, 0]);
 
         let restored =
             CPIndex::deserialize_from_bytes(&bytes, true).expect("Deserialization failed");

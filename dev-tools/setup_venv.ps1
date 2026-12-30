@@ -16,17 +16,36 @@ Write-Host "VantaDB audit venv setup" -ForegroundColor Cyan
 Write-Host "  Repo: $RepoRoot"
 Write-Host "  Venv: $VenvDir"
 
+$UseUv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
+if ($UseUv) {
+    $UvVersion = (& uv --version)
+    Write-Host "  uv:  $UvVersion" -ForegroundColor DarkGray
+} else {
+    Write-Host "  uv:  not found; falling back to python -m venv + pip" -ForegroundColor DarkYellow
+}
+
 if (-not (Test-Path $VenvDir)) {
     Write-Host "Creating virtual environment..." -ForegroundColor Yellow
-    python -m venv $VenvDir
-    if ($LASTEXITCODE -ne 0) { throw "Failed to create venv at $VenvDir" }
+    if ($UseUv) {
+        # --seed keeps pip inside the venv: maturin develop invokes it to install the built wheel.
+        uv venv --seed $VenvDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create venv at $VenvDir (uv)" }
+    } else {
+        python -m venv $VenvDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create venv at $VenvDir" }
+    }
 } else {
     Write-Host "Reusing existing virtual environment." -ForegroundColor DarkGray
 }
 
 Write-Host "Installing pip, wheel, maturin, pytest, numpy..." -ForegroundColor Yellow
-& $VenvPython -m pip install --upgrade pip wheel maturin pytest numpy --quiet
-if ($LASTEXITCODE -ne 0) { throw "Failed to install Python tooling." }
+if ($UseUv) {
+    uv pip install --python $VenvPython --upgrade pip wheel maturin pytest numpy --quiet
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python tooling (uv)." }
+} else {
+    & $VenvPython -m pip install --upgrade pip wheel maturin pytest numpy --quiet
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install Python tooling." }
+}
 
 # maturin requires VIRTUAL_ENV to install into this venv (not system Python).
 $env:VIRTUAL_ENV = $VenvDir

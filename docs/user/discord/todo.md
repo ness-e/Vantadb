@@ -27,7 +27,7 @@ tags: [vantadb, discord, todo]
 - [ ] **Logging** → Send all logs to #mod-log (message delete, member join/leave, bans, kicks, role changes, voice events)
 - [ ] **Welcome DM** → Automatic DM to new members:
   > Welcome to VantaDB Community! 👋
-  > 
+  >
   > Start here:
   > 1. Read the rules: #📜rules
   > 2. Pick your language and roles: #🎭roles
@@ -98,9 +98,11 @@ tags: [vantadb, discord, todo]
 ## Marketing Checklist
 
 - [ ] Add Discord badge to GitHub README
+
   ```markdown
   [![Discord](https://img.shields.io/discord/1522793011094749204)](https://discord.gg/g8nqB3NtXt)
   ```
+
 - [ ] List on Disboard.org (bump every 2h)
 - [ ] Post in relevant Reddit communities
 - [ ] Add to VantaDB website footer

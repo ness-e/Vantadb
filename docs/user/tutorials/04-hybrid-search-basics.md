@@ -188,7 +188,7 @@ It returns a dict describing the search route, the fusion parameters, and each h
 
 ## Next steps
 
-- **Reranking:** for high-precision retrieval, retrieve with a wide `top_k` and rerank with a cross-encoder (`vantadb-litellm`)
+- **Reranking:** not built into the Python SDK. For high-precision retrieval, retrieve with a wide `top_k` and rerank the hits in your application (for example with a cross-encoder you host yourself). The embedded Rust SDK offers MMR diversity reranking instead (`mmr` on `MemorySearchRequest`)
 - **Snippets:** `db.generate_snippet(payload, text_query, with_highlighting=True)` produces highlighted excerpts from BM25 matches
 - **Export:** `db.export_namespace("dump.jsonl", namespace="docs")` dumps a namespace for offline analysis
 

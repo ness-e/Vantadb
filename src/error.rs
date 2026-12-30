@@ -19,6 +19,8 @@ use std::error::Error as StdError;
 use std::fmt;
 use thiserror::Error;
 
+use crate::admission::RejectionCode;
+
 /// A serialization error that preserves both context and the original error.
 ///
 /// Unlike `Serialization(Box<dyn Error>)`, this variant adds a human-readable
@@ -368,6 +370,19 @@ pub enum Error {
     #[error("Embedding error: {0}")]
     Embedding(String),
 
+    /// A write was rejected by the memory-governance admission policy
+    /// (proof-of-write). `code` is the stable [`RejectionCode`]; `field` names
+    /// the offending input when there is one; `detail` is human-readable.
+    #[error("write rejected: {code} ({detail})")]
+    AdmissionRejected {
+        /// Stable machine-readable rejection code.
+        code: RejectionCode,
+        /// The offending field (`payload_len`, `namespace`), if any.
+        field: Option<String>,
+        /// Human-readable detail for the operator.
+        detail: String,
+    },
+
     /// An encrypted artefact was found but no encryption key resolved.
     ///
     /// Requires the `encryption` feature (ADR-0057 D6/D7). The artefact is
@@ -460,6 +475,7 @@ impl Error {
             | Error::ExecutionConflict { .. }
             | Error::InvalidInput(_)
             | Error::Embedding(_)
+            | Error::AdmissionRejected { .. }
             | Error::NoVectorForKey(_) => "VANTADB_VALIDATION_ERROR",
             // ADR-0057 D6: the four encryption variants reuse the canonical
             // code set — the wire contract (10 codes, docs/api/ERROR_HANDLING.md
@@ -528,6 +544,10 @@ impl Error {
                 "Run 'vanta-cli wal salvage --dry-run' on a copy with the same --db first: \
                  the non-dry run truncates the WAL to its coherent prefix and quarantines \
                  the discarded tail",
+            ),
+            Error::AdmissionRejected { .. } => Some(
+                "Adjust memory_governance (max_payload_bytes, denied_namespaces, \
+                 instruction_origins) or restore the audit sink",
             ),
             _ => None,
         }
@@ -1412,6 +1432,14 @@ mod tests {
             (
                 QuotaExceeded("namespace 'test' storage quota exceeded".to_string()),
                 "VANTADB_RESOURCE_LIMIT",
+            ),
+            (
+                AdmissionRejected {
+                    code: RejectionCode::PayloadTooLarge,
+                    field: None,
+                    detail: "payload 11 bytes exceeds limit 5".to_string(),
+                },
+                "VANTADB_VALIDATION_ERROR",
             ),
         ]
     }

@@ -1,12 +1,7 @@
 ---
 title: BLOG-CTA â€” CTAs + metadata serie blogs + posts 6-7
 kind: task
----
-
---
 status: completed
-title: BLOG-CTA â€” CTAs + metadata serie blogs + posts 6-7
-kind: task
 description: "Plan: docs/dev/plans/2026-09-08-backlog.md â†’ Task 10 Â· Estado: â³ IN PROGRESS"
 ---
 

@@ -8,6 +8,8 @@ description = "Autocontained Model Context Protocol (MCP) interface for VantaDB"
 publish = false
 
 [dependencies]
+# MGR-22: the code-indexing pipeline lives in its own crate; the MCP only wraps it.
+vantadb-code = { workspace = true }
 # WIRE-07 feature decouple: same non-`cli` default set as `vantadb-server`
 # (both are dependents of the HTTP binary; keeping either on `default` would
 # re-enable `cli` through feature unification).

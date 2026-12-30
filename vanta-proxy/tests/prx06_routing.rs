@@ -195,6 +195,7 @@ fn upstream_cfg(url: String) -> vanta_proxy::config::UpstreamConfig {
         api_key: String::new(),
         forward_timeout_secs: 600,
         models: Vec::new(),
+        retry_post_on_429: false,
     }
 }
 

@@ -224,3 +224,57 @@ fn bulk_import_rejects_a_mismatched_vector_before_writing_anything() {
         "a rejected bulk import must leave no record behind"
     );
 }
+
+/// FIND-1132: the IQL write path bypassed the dimension rule the SDK applies
+/// at every entry point. `INSERT ... VECTOR` of another dimension used to be
+/// persisted, and the index silently kept the first dimension
+/// (`note_vector_dimension`), leaving vectors of mixed dimensions behind.
+#[test]
+fn iql_insert_rejects_a_vector_whose_dimension_differs_from_the_index() {
+    let db = connect(":memory:").expect("open in-memory db");
+    db.put(record("ns", "a", vec![0.0, 1.0, 0.0]))
+        .expect("the 3d vector must be accepted");
+
+    let err = db
+        .query("INSERT NODE#2 TYPE Doc {} VECTOR [1.0, 0.0, 0.0, 0.0, 0.0]")
+        .expect_err("a 5d vector must be rejected by a 3d index");
+    assert_eq!(
+        dimension_mismatch(&err),
+        (3, 5),
+        "the error must carry the expected and the received dimension"
+    );
+    assert!(
+        db.get_node(2).expect("get_node").is_none(),
+        "a rejected INSERT must not persist the node"
+    );
+
+    // The dimension is untouched: a 3d INSERT still succeeds.
+    db.query("INSERT NODE#3 TYPE Doc {} VECTOR [1.0, 0.0, 0.0]")
+        .expect("a 3d vector must still be accepted");
+}
+
+/// FIND-1132: same frontier for `UPDATE ... SET VECTOR` (the second write path
+/// that reached `storage.insert` unvalidated).
+#[test]
+fn iql_update_rejects_a_vector_whose_dimension_differs_from_the_index() {
+    let db = connect(":memory:").expect("open in-memory db");
+    db.put(record("ns", "a", vec![0.0, 1.0, 0.0]))
+        .expect("the 3d vector must be accepted");
+    db.query("INSERT NODE#1 TYPE Doc {} VECTOR [1.0, 0.0, 0.0]")
+        .expect("a 3d vector must be accepted");
+
+    let err = db
+        .query("UPDATE NODE#1 SET VECTOR [1.0, 0.0, 0.0, 0.0, 0.0]")
+        .expect_err("a 5d vector must be rejected by a 3d index");
+    assert_eq!(dimension_mismatch(&err), (3, 5));
+    assert_eq!(
+        db.get_node(1)
+            .expect("get_node")
+            .expect("node persisted")
+            .vector
+            .expect("vector present")
+            .len(),
+        3,
+        "the stored vector must be untouched"
+    );
+}

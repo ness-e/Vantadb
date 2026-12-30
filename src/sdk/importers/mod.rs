@@ -1,13 +1,19 @@
 //! Importers that convert third-party memory exports into VantaDB's
 //! [interchange format](crate::sdk::MemoryExportLine) (JSONL v2).
 //!
-//! Three sources are supported — [`mem0`], [`zep`] and [`letta`] — each
-//! exposing `convert_str` / `convert_file`. A conversion is pure (no database
-//! handle, no network, no credentials): it maps a foreign export file to
-//! `MemoryExportLine`s and reports what was converted, skipped and explicitly
-//! discarded. The lines are then imported through the existing transport
-//! (`Conversion::into_records` + `Embedded::import_records`, or
-//! `Conversion::write_jsonl` + `vanta-cli import`).
+//! Six sources are supported — [`mem0`], [`zep`], [`letta`], [`amp`],
+//! [`agents_md`] and [`aimem`] — each exposing `convert_str` / `convert_file`.
+//! A conversion is pure (no database handle, no network, no credentials): it
+//! maps a foreign export file to `MemoryExportLine`s and reports what was
+//! converted, skipped and explicitly discarded. The lines are then imported
+//! through the existing transport (`Conversion::into_records` +
+//! `Embedded::import_records`, or `Conversion::write_jsonl` + `vanta-cli
+//! import`).
+//!
+//! ALF (`.alf`) is mapped in the docs but **not** converted here: it is a ZIP
+//! container and this crate has no ZIP dependency (adding one is an owner
+//! decision). AIMEM's COSE signature is not verified either (delegated,
+//! FIND-309) — the bundle checksum is.
 //!
 //! Design rules (ADR-046 §D7, VER-05):
 //! - the interchange format is the existing `MemoryExportLine` v2 — never a
@@ -17,6 +23,9 @@
 //! - every dropped source field is counted in [`ConversionStats::discarded`]
 //!   and declared in the per-source mapping table (docs/api).
 
+pub mod agents_md;
+pub mod aimem;
+pub mod amp;
 pub mod letta;
 pub mod mem0;
 pub mod zep;
@@ -105,10 +114,39 @@ impl ConversionStats {
     }
 }
 
-// ── shared helpers (used by the three importers) ─────────────────────────
+// ── shared helpers (used by the six importers) ───────────────────────────
 
-/// Read a source export file as UTF-8 text.
+/// Maximum source-export size the importers accept (FIND-1043): the size is
+/// checked from metadata BEFORE reading, so an oversized export is rejected
+/// without being loaded into memory (OOM guard for SDK/CLI callers that
+/// pass filesystem paths — the MCP tool layer does not use this read; its
+/// `bulk_import_file` streams with its own cap).
+pub(crate) const MAX_IMPORT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a source export file as UTF-8 text, enforcing
+/// [`MAX_IMPORT_FILE_BYTES`] from metadata before any read.
+///
+/// Trust boundary (FIND-1043): this SDK layer is local, trusted code, so
+/// absolute paths stay allowed here — the MCP layer (whose `path` parameter
+/// is model/tool-generated input) rejects absolute paths in
+/// `validate_safe_path` at its own surface. The size cap, by contrast, lives
+/// here because every SDK importer funnels through this one read.
 pub(crate) fn read_source_file(path: &Path) -> Result<String> {
+    let metadata = std::fs::metadata(path).map_err(Error::Io)?;
+    if !metadata.is_file() {
+        return Err(Error::InvalidInput(format!(
+            "Import path '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(Error::InvalidInput(format!(
+            "Import file '{}' is {} bytes, exceeding the {}-byte limit — split the export file and import it in parts",
+            path.display(),
+            metadata.len(),
+            MAX_IMPORT_FILE_BYTES
+        )));
+    }
     std::fs::read_to_string(path).map_err(Error::Io)
 }
 
@@ -319,6 +357,32 @@ pub(crate) fn preserve_unknown(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// FIND-1043: an oversized export is rejected from metadata BEFORE any
+    /// read — the sparse file (cap+1 bytes) proves it without writing 64 MiB.
+    #[test]
+    fn read_source_file_rejects_oversized_export_before_reading() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("huge.json");
+        let file = std::fs::File::create(&path).expect("create");
+        file.set_len(MAX_IMPORT_FILE_BYTES + 1)
+            .expect("sparse oversized file");
+        drop(file);
+
+        let err = read_source_file(&path).expect_err("over-cap export must be rejected");
+        assert!(
+            matches!(err, Error::InvalidInput(_)),
+            "cap rejection is InvalidInput, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("exceeding"),
+            "error names the cap, got: {err}"
+        );
+
+        let small = dir.path().join("small.json");
+        std::fs::write(&small, "{}").expect("write small");
+        assert_eq!(read_source_file(&small).expect("small reads"), "{}");
+    }
 
     #[test]
     fn timestamp_ms_accepts_rfc3339_date_only_and_epoch_shapes() {

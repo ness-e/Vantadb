@@ -1,6 +1,7 @@
 ---
 title: "FIND-587 — Lock `.vanta.lock`, fsync del `.bak` y retiro de `--new-key <hex>` en `encryption rotate` (absorbe FIND-589)"
 kind: task
+status: active
 description: Tres defectos en vanta-cli encryption rotate (src/clihandlers/encryption.rs)
 ---
 

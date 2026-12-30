@@ -5,6 +5,8 @@ status: proposed
 description: "Estudio estatico del corpus verbatim, recuperacion, backends Python y Rust y runners de MemPalace frente a VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\mempalace` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `MemPalace/mempalace` en esa ruta (rama `develop`, SHA `f8e35362189bd0a5abf4c0df1dd5bf90ba059176`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # MemPalace: corpus literal, contratos de backend y limites de recall
 

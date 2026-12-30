@@ -34,7 +34,9 @@ the runner fails or is not configured.
 - **Crate distribution (DIST-01, 2026-10-04):** `vanta-memory` is **publishable**
   (`publish = false` removed; `cargo publish --dry-run` green + external smoke) with an
   explicit **hold** in `release-plz.toml` until the owner bootstraps crates.io Trusted
-  Publishing (the first publish requires an API token — bootstrap checklist in the `release-plz.toml` hold entry; rationale in `docs/dev/tasks/DIST-01.md` §Decision).
+  Publishing (the first publish requires an API token — bootstrap checklist in the `release-plz.toml`
+  hold entry; rationale in [`docs/dev/tasks/FIND-332.md`](../dev/tasks/FIND-332.md) §Verificación del setup;
+  the original decision is recorded in [`vanta-memory.md`](../dev/avance/activo/vanta-memory.md) §DIST-01).
 - **Stable Rust API:** the public surface documented here is the stable contract for in-repo
   consumers. Binding re-export: **none for TS/WASM** — `0` symbols by design (checked
   with `rg "vanta[_-]memory" vantadb-ts vantadb-wasm` → 0 matches); `vantadb-node`
@@ -64,6 +66,15 @@ the runner fails or is not configured.
 role-filters and sanitizes turns, then records them through the idempotent L0
 recorder honoring the persisted cursor or the plugin-start floor
 (`core/hooks/auto_capture.rs:67-88`).
+
+**capture with code references (FIND-1087)** — `core::conversation::record_turn_with_options`
+accepts `L0CaptureOptions { code_ref: Option<L0CodeRef> }` (`record_turn` keeps its
+signature and delegates with `Default`). When the host sets a code namespace,
+`L0CodeRef { path, symbol, code_namespace }` is stored in the turn metadata
+(`code_path`, `code_symbol`) and the turn is linked to the matching code record
+with an `about` edge (`Embedded::link_memory_to_code`); a link failure is logged
+and never loses the capture. `Embedded::reconcile_code_links` re-links from the
+metadata after a reindex and prunes orphan halves.
 
 **recall** — `RecallConfig` (`core/hooks/auto_recall.rs:306`) carries the search
 `mode` (default hybrid), `scope` (`RecallScope`, default `Agent` — accumulates
@@ -210,7 +221,7 @@ is a host agent runtime via `DIST-19` (`VantaCognitiveAPI`) — e.g. Ego.
 
 | Primitive | Status | Tracked in | Consumer / trigger |
 |---|---|---|---|
-| Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb-node/src/lib.rs:48,1227`) — the knob is the host's |
+| Composite scoring (`perform_auto_recall_scored`, `CompositeScoring`) | **Wired**, opt-in; default path byte-identical | `FIND-290` | `vantadb-node` `memoryRecall({trust_aware:true})` (`vantadb/native/src/lib.rs:48,1227`) — the knob is the host's |
 | Reflection (`reflect_session`, `load_reflection_run`) | **Host API by decision** (2026-12-01): no in-repo caller, retained on purpose | `FIND-290` | A host calls it and owns retention of `reflection/` + promotion to L1 (`WIRE-15`) |
 | L1 decay pass + prune gate (`run_decay_pass`, `is_prune_eligible`) | Read-only pass delivered; auto-prune out of contract | `FIND-289` | Maintenance cycle of the host/scheduler |
 | Task checkpoints (`begin`/`advance`/`load`) | **Host API by decision** (2026-12-06): API + resume test delivered, no in-repo consumer — the pipeline already recovers in-band (consolidated marker + L1 cursor + per-task retry) | `FIND-288` | Host wires `begin`/`advance`/`load` per task; resume-after-compaction stays its concern |
@@ -519,7 +530,8 @@ DEK destruction and verifiable erasure receipts (VER-02 certificate contract).
 
 | Function | Contract |
 |---|---|
-| `rollback_record(db, session_key, record_id, target_version, now_ms) -> RollbackReport` | Restores the target version's payload as a **new** version (append-only lineage: nothing is rewritten or dropped). Bookkeeping advances to the rollback write (`version`/`updated_at`/`timestamps`); the report carries `from_version`/`to_version`/`new_version`, the store delta (`changes = diff_records(live, restored)`, name-ordered) and the declared `out_of_scope` (supersession restored verbatim, no cross-record cascade, deletes not resurrected, audit surfaces append-only). `NotFound` when the record or version is absent — a deleted record's history is purged, it is not resurrectable from versions |
+| `rollback_record(db, session_key, record_id, target_version, now_ms) -> RollbackReport` | Restores the target version's payload as a **new** version (append-only lineage: nothing is rewritten or dropped). Bookkeeping advances to the rollback write (`version`/`updated_at`/`timestamps`); the report carries `from_version`/`to_version`/`new_version`, the store delta (`changes = diff_records(live, restored)`, name-ordered), the declared `out_of_scope` (supersession restored verbatim, no cross-record cascade, deletes not resurrected, audit surfaces append-only, no signature) and its receipt: `restored_sha256` (digest of the stored payload of `new_version`) plus `integrity` (sha256 over the canonical body). `NotFound` when the record or version is absent — a deleted record's history is purged, it is not resurrectable from versions |
+| `verify_rollback_report(db, report_json) -> RollbackVerification` | Schema + integrity hash first, then a live re-scan on **raw stored bytes**: the attested version must exist with digest `restored_sha256`, the history tip must not be behind it, and the live tip must not be behind it either (`live_status`: `live` / `superseded` / `absent`). A report edited and re-hashed still fails the digest re-scan |
 | `rollback_snapshot(config, name) -> (Embedded, SnapshotRollbackReport)` | `restore_snapshot` plus explicit restored scope and flow `caveats`. Backend and retained versions are restored when a complete format marker and inventory are present; legacy restores leave live backend KV in place (FIND-287). Same flow: close → rollback → reopened `Embedded` |
 
 **Cryptographic erasure** (feature `erasure`) — per-scope random DEK registry
@@ -530,18 +542,46 @@ under `erasure/dek`, wrapped with the core master `Cipher`
 |---|---|
 | `create_scope(db, master, scope)` | Registers a fresh 32-byte CSPRNG DEK for the scope (record key = `sanitize_key(scope)`); an existing scope is rejected (no silent rekey — it would orphan sealed data) |
 | `seal(db, master, scope, plaintext) / open(db, master, scope, blob)` | AES-256-GCM under the scope's DEK; a different scope or a tampered blob fails to open. Blobs are caller-held — the module does not track or delete encrypted copies |
+| `seal_payload(db, master, scope, plaintext) / open_payload(db, payload)` | L1 payload envelope (`SealedPayload { vanta_sealed_payload, scope, blob }`): seals a payload string under the scope's DEK and opens it back. `open_payload` returns `Ok(None)` when the DEK no longer exists (cryptographically erased → the record reads as absent, no master needed for that verdict); tamper / wrong scope / missing master while the DEK exists is an `Err` — erasure is never confused with corruption |
+| `process_master() -> Cipher` | The master of the L1 seal path, from `VANTADB_ENCRYPTION_KEY` (`Cipher::from_env` — the same source as the rest of the erasure API) |
 | `erase_scope(db, scope, reason) -> ErasureReceipt` | Destroys the wrapped DEK through the core delete path (backend tombstone + version-history purge) and emits the receipt; everything sealed under it becomes cryptographically unrecoverable. Emits `not_found` receipts too — never silent |
 | `verify_erasure_receipt(db, receipt_json) -> ErasureVerification` | Schema + integrity hash first, then a live re-scan (`dek_record`, `version_history`). **Not claim-driven**: partial/edited/unknown-status receipts are rejected even with a recomputed hash, and a re-created scope breaks the old receipt's clean claim (`residues reappeared`) |
+
+**L1 integration (FIND-302).** An L1 record whose `metadata` carries
+`erasure_scope` (`ERASURE_SCOPE_METADATA_KEY`) is persisted as a sealed envelope:
+the single write point (`record_input`) resolves the master with
+`process_master()` and seals under that scope's DEK, and the `l1_reader`
+surface (`read_record`, `read_session_records`, `read_active_*`,
+`read_record_versions`) opens it back. Records without the metadata key are
+stored verbatim (byte-identical default). Fail-closed: a declared scope that
+cannot be sealed (no master, no registered DEK, `erasure` feature off) errors the
+write instead of silently storing plaintext. After `erase_scope`, sealed records
+read as absent (empty recall) while the stored bytes stay in place.
+Declared coverage limits: the node vector (derived from the plaintext by the
+embedding hook), the record metadata (type, priority, scope, caller metadata)
+and engine-level fields are **not** covered; consumers that decode L1 payloads
+outside `l1_reader` (auto-recall search hits, the lineage census's
+payload-derived parents) skip sealed records until they are routed through the
+opener (`dream` consolidation already routes); the envelope `scope` is not
+authenticated as AAD (a store writer rewriting it to an unregistered scope makes
+the record read as erased — availability only, the payload is unrecoverable
+either way); text/sparse indexes built from the envelope hold no plaintext, but
+copies outside the live store (snapshots, backups, archived WAL) are not
+destroyed.
 
 `ErasureReceipt` mirrors the VER-02 purge-certificate contract: schema version,
 timestamp, scope/reason/status, fixed-order surfaces, VER-01 `ChainEvidence`,
 non-empty `out_of_scope` and an sha256 self-hash — no key material, and no
 signature (ML-DSA-65 is not sanctioned by any spec; an actor who recomputes
-the hash is not detected — declared in the receipt limits). Scope of the
-erasure: payloads sealed through `seal`; wiring envelopes into the L1 write
-path is a declared deferral → FIND-302 (Backlog). Copies of the wrapped DEK
-outside the live store (snapshots, backups, WAL archives) are declared
-out-of-scope limits — see the receipt and FIND-194.
+the hash is not detected — declared in the receipt limits). A certified cascade
+forget (`forget(..., ForgetMode::Certified)`) returns one receipt per erasure
+scope that actually sealed a removed L1 record (`erasure_receipts`), discovered
+from the stored metadata before the delete; with no scope declared there is no
+receipt (never a fabricated `not_found` for `session_id`). Note that erasing a
+scope is scope-wide by contract: records of other sessions sealed under the same
+scope become unreadable too. Copies of the wrapped DEK outside the live store
+(snapshots, backups, WAL archives) remain declared out-of-scope limits — see the
+receipt and FIND-194.
 
 ## Task checkpoints (MEMG-20)
 
@@ -712,7 +752,7 @@ metric on the fixture improves the fresh+important record's rank 2 → 1
 legacy order; the existing entry points keep the legacy ordering
 **byte-identical** (opt-in by construction — no caller changes behavior).
 **In-repo consumer** (measured 2026-12-01): `vantadb-node` imports it
-(`vantadb-node/src/lib.rs:48`) and calls it with `CompositeScoring::default()` when
+(`vantadb/native/src/lib.rs:48`) and calls it with `CompositeScoring::default()` when
 `memoryRecall` receives `trust_aware: true` (`:1227`, landed by FIND-320 S8). Every
 other caller stays on the legacy ordering — that is the opt-in contract, not an
 unfinished wiring. Host contract and the cost of it: [Host API for composite scoring
@@ -772,7 +812,7 @@ Measurement it rests on (`HEAD` 2026-12-01, `rg` over `*.rs`):
 
 | Symbol | Production callers | Everything else |
 |---|---|---|
-| `perform_auto_recall_scored` | **1** — `vantadb-node/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134`, re-export in `core/hooks/mod.rs:11` |
+| `perform_auto_recall_scored` | **1** — `vantadb/native/src/lib.rs:1227` (import `:48`) | `vanta-memory/tests/composite_scoring.rs:23,134`, re-export in `core/hooks/mod.rs:11` |
 | `reflect_session` | **0** | definition `reflection/mod.rs:351` + 9 call sites in `vanta-memory/tests/reflection.rs` |
 | `load_reflection_run` | **0** | definition `reflection/mod.rs:322` + 1 call site in the same test file |
 

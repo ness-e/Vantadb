@@ -8,6 +8,8 @@ id: DECISIONES-2026-11-27
 
 # Decisiones del owner — 2026-11-27
 
+- **Estado:** ✅ COMPLETED
+
 **Vinculantes para todos los carriles hasta que el owner las cambie.** Respondidas por el owner a las cinco preguntas que bloqueaban la automatización.
 
 ## D1 — Push autónomo a `develop`
@@ -79,3 +81,8 @@ Cinco cambios, todos reversibles, todos medidos antes de aplicarse:
 **No aplicado: sccache.** Necesita 15 GB de caché y hay que esperar a un momento sin dos builds vivos. Queda como la siguiente palanca.
 
 ## Lo que estas decisiones NO cambian
+
+- Un gate que falla **no se salta** (`SKIP` declarado sólo por WIP ajeno, nunca por prisa).
+- Un `FIND` nuevo **se resuelve en el acto**.
+- Nada se marca cerrado sin su verificación.
+- Los dos cuellos reales siguen siendo el **disco** y **una compilación Rust a la vez**.

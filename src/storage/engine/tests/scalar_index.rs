@@ -8,6 +8,7 @@ use super::{in_memory_engine, sample_node};
 fn test_scalar_remove() {
     let engine = in_memory_engine();
     let si = engine
+        .indexes
         .scalar_index
         .as_ref()
         .expect("scalar_index should exist");

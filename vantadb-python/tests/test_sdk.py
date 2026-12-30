@@ -227,7 +227,7 @@ class TestU128NodeIds:
 
     BIG_IDS: ClassVar[list[int]] = [
         2**64 + 1,  # 18446744073709551617 — beyond u64 range
-        2**128 - 1,  # max u128 — 340282366920938463463374607431768211455
+        2**128 - 2,  # max valid user u128 (u128::MAX is reserved per FIND-570)
     ]
 
     def test_insert_get_roundtrip(self):
@@ -238,6 +238,13 @@ class TestU128NodeIds:
             node = db.get_node(nid)
             assert node is not None, f"get({nid}) should not be None"
             assert node["id"] == nid, f"id corrupted: expected {nid}, got {node['id']}"
+
+    def test_reserved_u128_max_rejected(self):
+        """FIND-570: u128::MAX is reserved for synthetic aggregate rows."""
+        db = vanta.Client(_unique_path(), memory_limit_bytes=128 * 1024 * 1024)
+        with pytest.raises(vanta.ValidationError, match=r"u128::MAX"):
+            db.insert_node(2**128 - 1, "reserved-sentinel", [0.1] * 384)
+        assert db.get_node(2**128 - 1) is None
 
     def test_search_preserves_node_id(self):
         """search() (node_id, distance) tuples must keep u128 ids."""
@@ -481,6 +488,40 @@ class TestPersistentMemoryApi:
         db.put("agent/main", "a", "alpha", metadata={"category": "task"})
         with pytest.raises(vanta.ValidationError):
             db.delete_by_filter("agent/main", {})
+
+    def test_count_and_delete_by_filter_with_or(self):
+        """$or group: OR of AND-clauses, union counted/deleted once (FIND-180)."""
+        db = vanta.Client(_unique_path(), memory_limit_bytes=128 * 1024 * 1024)
+        db.put("agent/main", "a", "alpha", metadata={"kind": "note", "lang": "en"})
+        db.put("agent/main", "b", "beta", metadata={"kind": "task", "lang": "en"})
+        db.put("agent/main", "c", "gamma", metadata={"kind": "message", "lang": "es"})
+
+        # 'a' matches both branches but counts once.
+        assert db.count("agent/main", {"$or": [{"kind": "note"}, {"lang": "en"}]}) == 2
+        # Flat part ANDed with the group.
+        assert db.count("agent/main", {"lang": "en", "$or": [{"kind": "note"}]}) == 1
+        # 65 branches → rejected at the boundary.
+        with pytest.raises(ValueError):
+            db.count("agent/main", {"$or": [{"kind": "note"}] * 65})
+        # Nested $or → rejected.
+        with pytest.raises(ValueError):
+            db.count("agent/main", {"$or": [{"$or": [{"kind": "note"}]}]})
+
+        deleted = db.delete_by_filter(
+            "agent/main", {"$or": [{"kind": "note"}, {"lang": "en"}]}
+        )
+        assert deleted == 2, f"expected 2 deleted, got {deleted}"
+        assert db.count("agent/main") == 1
+
+    def test_or_filter_rejected_on_flat_metadata_surfaces(self):
+        """$or is operator syntax: flat list/search metadata filters reject it
+        explicitly instead of silently matching nothing (FIND-180)."""
+        db = vanta.Client(_unique_path(), memory_limit_bytes=128 * 1024 * 1024)
+        db.put("agent/main", "a", "alpha", metadata={"kind": "note"})
+        with pytest.raises(vanta.ValidationError):
+            db.memory.list("agent/main", filters={"$or": ["note"]})
+        with pytest.raises(vanta.ValidationError):
+            db.search("agent/main", text_query="alpha", filters={"$or": ["note"]})
 
     def test_similar_to_key(self):
         """similar_to_key() should return similar records excluding the source key."""
@@ -973,6 +1014,22 @@ class TestNumPyIntegration:
 
         with pytest.raises(ValueError):
             db.search_multi([], [1.0, 0.0, 0.0])
+
+    def test_metadata_cache_collision_regression(self):
+        """FIND-1161: py_dict_to_metadata must never collide dicts whose old
+        unescaped '{k}={repr(v)}\\n' LRU cache key matched."""
+        db = vanta.Client(":memory:", backend="memory")
+        try:
+            r1 = db.put("ns", "k1", "p1", metadata={"a": 1, "b": 2})
+            r2 = db.put("ns", "k2", "p2", metadata={"a=1\nb": 2})
+            r3 = db.put("ns", "k3", "p3", metadata={"a": 1, "b": 2})
+            r4 = db.put("ns", "k4", "p4", metadata={"a=1\nb": 2, "c": "x\ny=3"})
+            assert dict(r1.metadata) == {"a": 1, "b": 2}
+            assert dict(r2.metadata) == {"a=1\nb": 2}
+            assert dict(r3.metadata) == {"a": 1, "b": 2}
+            assert dict(r4.metadata) == {"a=1\nb": 2, "c": "x\ny=3"}
+        finally:
+            db.close()
 
     def test_memory_search_with_numpy_vector(self):
         """Memory search with numpy array should work."""

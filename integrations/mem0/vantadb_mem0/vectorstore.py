@@ -6,7 +6,7 @@ import math
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, Callable
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 from mem0.vector_stores.base import VectorStoreBase
 
 logger = logging.getLogger(__name__)
@@ -423,7 +423,8 @@ class VantaDBVectorStore(VectorStoreBase):
         """Replace the vector and/or payload of an existing record.
 
         ``put()`` is native upsert: fetch the stored vector so a call
-        without ``vector`` preserves it (FIND-94: no ``update_memory``).
+        without ``vector`` preserves it (FIND-94 / FIND-1170: no
+        ``update_memory`` in SDK 0.5.0–0.10.0).
         """
         existing = self.get(vector_id)
         if existing is None:
@@ -475,7 +476,7 @@ class VantaDBVectorStore(VectorStoreBase):
     def delete_col(self) -> None:
         """Remove the current collection (namespace).
 
-        FIND-94: no ``delete_namespace`` in SDK 0.5.0 — loop
+        FIND-94 / FIND-1170: no ``delete_namespace`` in SDK 0.5.0–0.10.0 — loop
         ``memory.list`` + ``memory.delete``. Re-list from the start
         until empty (no advancing cursor while deleting: offsets
         shift under mutation and would skip records past page 1).

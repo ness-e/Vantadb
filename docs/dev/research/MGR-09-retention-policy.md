@@ -25,6 +25,12 @@ tags: [vantadb, memory, retention, ttl]
 | Las corridas de Dream son auditables, no efímeras | `core/dream/mod.rs:536-566` (`dream/<s>/<run_id>/run.json`) | un registro por corrida, sin expiración propia |
 | Offload/spill tienen su propio GC por retención | `offload/reclaimer.rs:31-33` (`MIN_RETENTION_DAYS = 3`) | única ventana temporal dentro de la crate, y la invoca el host |
 
+> **Re-medido 2026-12-22 (HEAD):** los símbolos siguen; las líneas se movieron:
+> `memory_default_ttl_ms` → `src/config.rs:1645` (default y env `:2318-2339`) ·
+> `effective_ttl_ms` → `src/sdk/api/memory.rs:697-698` · sweep → `src/server/bootstrap.rs:457-469`.
+> `purge_expired` sigue en `src/sdk/api/memory.rs:3941` y `expires_at_ms` en `src/sdk/types/record.rs:473`.
+> `rg -n "audit_vigency" src vanta-memory` → exit 1 (0 hits).
+
 ## Política vigente, por capa
 
 | Capa / namespace | Horizonte de borrado propio | Mecanismo de retención / olvido | Motivo |
@@ -98,3 +104,151 @@ Hasta entonces no hay horizonte de borrado por tipo, y eso es la política.
   **explícito** (forget/GDPR), nunca temporal implícito por tipo.
 - Offload/spill son la excepción declarada: ventana de retención propia, GC
   invocado por el host.
+
+---
+
+## audit_vigency (medido 2026-12-22)
+
+La fila pide diseñar `audit_vigency`. Estado medido: `rg -n "audit_vigency" src vanta-memory`
+→ exit 1 (0 hits). Lo que ya existe:
+
+| Pieza | Ubicación | Qué reporta / hace |
+|---|---|---|
+| `namespace_stats(window)` | `src/sdk/api/namespaces.rs:444-480` | por namespace: `count`, `expiring_soon`, `expired` (scan completo; incluye expirados no purgados) |
+| `NamespaceStats` | `src/sdk/types/record.rs:716-729` | tipo del reporte anterior (público, serde) |
+| `purge_expired()` | `src/sdk/api/memory.rs:3941` | borra por TTL, saltea cuarentenados, devuelve cuántos borró |
+| `quarantine_counts(ns)` | `src/sdk/api/memory.rs:478` (`pub(crate)`) | cuarentena viva/vencida por índice escalar |
+| sweep automático | `src/server/bootstrap.rs:457-469` + `src/gc.rs` | llama a `purge_expired` cada `ttl_sweep_interval_ms` |
+
+Gaps para una auditoría: no hay eje `superseded`, no se detecta `superseded_by` colgado
+(fantasma de linaje), no se separa el expirado-cuarentenado (que nunca se purga), y
+`namespace_stats` no distingue qué cerró la vigencia (TTL, supersesión, cuarentena).
+
+### Contrato propuesto (NO implementado — Gate D)
+
+```rust
+/// Read-only vigency audit, per namespace. Never deletes, never mutates.
+#[non_exhaustive]
+pub struct VigencyAudit {
+    pub audited_at_ms: u64,
+    pub window_ms: u64,                       // "expiring soon" window (default 24h)
+    pub namespaces: BTreeMap<String, VigencyStats>,
+}
+
+/// Orthogonal counters: a record may count in several of them.
+#[non_exhaustive]
+pub struct VigencyStats {
+    pub count: u64,                  // physical records (expired not yet purged included)
+    pub expiring_soon: u64,           // now < expires_at_ms <= now + window
+    pub expired: u64,                // expires_at_ms <= now (includes quarantined)
+    pub expired_quarantined: u64,     // subset of expired: sticky quarantine, never TTL-purged
+    pub superseded: u64,             // superseded_by.is_some()
+    pub superseded_dangling: u64,    // superseded_by names a key absent in the namespace
+    pub quarantined: u64,            // quarantined_at_ms.is_some(), any TTL state
+}
+
+impl Embedded {
+    pub fn audit_vigency(&self, window_ms: Option<u64>) -> Result<VigencyAudit>;
+}
+```
+
+Semántica:
+
+- **Read-only por contrato:** solo lecturas del engine; sin `purge_lock`, sin deletes, sin
+  escrituras de índice; corre también sobre engines `read_only`. La lista de `purge_expired`
+  queda intacta como único camino de borrado por TTL.
+- **Ejes ortogonales, no excluyentes:** un record puede estar expirado, superseded y
+  cuarentenado a la vez. El core **no deriva `active`**: qué es «vigente» para recall es
+  política de `vanta-memory` (ADR-0070: persistencia → core, política → memoria).
+- **`expired`** replica el predicado de `namespace_stats` (`expires_at <= now`) para poder
+  compararlos, incluido su quirk: `Some(0)` cuenta como expirado aunque lectura y purga
+  tratan `0` como «sin TTL» (`deadline > 0`; `serialization:716`, `memory.rs:3993`). Hoy
+  conviven tres predicados (§6-2): lectura lazy y purga usan `now > deadline`; stats e
+  índice usan `expires_at <= now`.
+- **`expired_quarantined ⊆ expired`:** son los que el sweep nunca va a borrar
+  (ADR-0046 §D5, cuarentena sticky; `memory.rs:3997-4007` los saltea). Sin ese subset,
+  `expired` promete un borrado que no ocurre.
+- **`superseded_dangling`:** detección read-only (set de keys por namespace). La reparación
+  del grafo de reemplazo es de MGR-08, no de la auditoría.
+- **Snapshot best-effort:** no es transaccional; escrituras concurrentes pueden dejar los
+  contadores de un namespace desalineados entre sí. Igual contrato que `namespace_stats`.
+- **Costo:** un scan O(N) de nodos (el mismo de `namespace_stats`) + un set de keys por
+  namespace para el linaje. `expired`/`expiring` podrían salir del índice escalar
+  (`FIELD_EXPIRES_AT_MS`), pero `superseded` exige el scan igual.
+- **Placement:** método en `src/sdk/api/namespaces.rs` (junto a `namespace_stats`, que es el
+  scan real) y tipos en `src/sdk/types/record.rs`. La fila del plan nombra `memory.rs`, pero
+  la superficie de stats ya vive en `namespaces.rs`: una sola implementación en el core;
+  `vanta-memory`/server la consumen (ADR-0070).
+
+No-goals: no borra; no fija TTL semántico por tipo; no hace ranking ni decay (MGR-11);
+no consolida ni repara linaje (MGR-08); no decide duplicación semántica («0 vigentes
+duplicados» de `gobernanza-validacion-proyecto.md:1520` requiere identidad de entidad,
+MGR-05/MGR-08).
+
+## Partición con MGR-11 y MGR-08
+
+| Tema | Dueño | Evidencia |
+|---|---|---|
+| Ejes de vigencia persistidos (TTL, superseded, cuarentena, ventana) y su reporte read-only | **MGR-09** (este doc; core) | `record.rs:448-523`; `namespace_stats` en core |
+| Decaimiento por tipo, `beta` y ranking temporal | **MGR-11** | fila MGR-11 (`fusion.rs`); `DecayPolicy` en `vanta-memory/core/record/lifecycle.rs` |
+| Consolidación L2→L3, grafo de reemplazo y reparación de obsoletos | **MGR-08** | fila MGR-08 (`vanta-memory/core/dream/`, `supersede`) |
+| Política de «qué es vigente» para recall (heat, freshness) | **vanta-memory** | ADR-0070 §Decision outcome |
+| Borrado por TTL | **core** `purge_expired` (operador/sweep) | `memory.rs:3941`; ADR-0046 §D5 |
+
+## §6 Preguntas al owner (Cierre MGR)
+
+Cada pregunta con la recomendación que la evidencia sostiene.
+
+1. **Gate D — ¿GO para `audit_vigency` como API pública del SDK core?** Opciones:
+   (A) extender `NamespaceStats` con `superseded` (mínimo; reusa `namespace_stats`; rompe
+   literales de struct de consumidores) · (B) `VigencyAudit`/`VigencyStats` +
+   `audit_vigency(window)` (reporte propio, `#[non_exhaustive]`, no toca el wire existente) ·
+   (C) no agregar API y dejar solo el contrato. *Recomendado: B*; si querés el mínimo, A.
+2. **¿Se unifica el predicado de expiración?** Hoy lectura/purga usan `now > deadline` y
+   stats/índice `expires_at <= now` (y stats cuenta `Some(0)` como expirado): en el
+   milisegundo exacto discrepan. *Recomendado:
+   `now >= expires_at` en los tres, documentado; si preferís no tocar lectura/purga, la
+   auditoría hereda `<= now` y lo declara.*
+3. **¿`expired` incluye a los cuarentenados?** *Recomendado: sí, con
+   `expired_quarantined` como subset* (si no, el operador ve «expirados» que nunca se purgan
+   sin saber por qué).
+4. **¿El linaje colgado se detecta acá o se repara en MGR-08?** *Recomendado: detectar acá
+   (read-only), reparar en MGR-08.*
+5. **¿`audit_vigency` acepta un namespace opcional?** *Recomendado: no en el primer slice*
+   (paridad con `namespace_stats(window)`); el caller indexa el map. Se agrega si el costo
+   O(N) por audit de un solo namespace molesta.
+6. **¿Se expone en bindings/MCP?** *Recomendado: no en el primer slice*
+   (`namespace_stats` tampoco está expuesto); el core es la fuente y `vanta-memory`/server
+   lo consumen cuando lo necesiten.
+7. **TTL semántico por tipo (horizonte de borrado): ¿confirmás «ninguno» hasta que exista
+   fórmula + ADR?** *Recomendado: sí* (ya es invariante de este doc).
+8. **¿El TTL default del namespace aplica solo a escrituras nuevas?** *Recomendado: sí,
+   documentarlo*: `effective_ttl_ms` estampa un deadline absoluto al escribir; cambiar
+   `memory_default_ttl_ms` no re-escribe registros existentes.
+
+## §7 Plan de implementación (Cierre MGR)
+
+| # | Tarea | Qué haría | Criterio de éxito | Depende de |
+|---|---|---|---|---|
+| 1 | Respuestas del owner §6 | Resolver Gate D (forma A/B/C) y 2-8 | §6 sin preguntas abiertas | — |
+| 2 | Tipos del reporte | `VigencyAudit`/`VigencyStats` en `src/sdk/types/record.rs` (`#[non_exhaustive]`, serde, `Default`) | `cargo check -p vantadb` | 1 |
+| 3 | Clasificación única | Extraer el clasificador por record (`expired`, `expiring`, `superseded`, `quarantined`) y reusarlo en `namespace_stats` y `audit_vigency` (evita dos scans con reglas distintas) | `namespace_stats` devuelve los mismos valores que hoy | 1 |
+| 4 | `audit_vigency` | Implementar en `src/sdk/api/namespaces.rs` sobre `scan_nodes` + `memory_record_from_node_include_expired`; set de keys por namespace para `superseded_dangling` | `cargo check -p vantadb` | 2, 3 |
+| 5 | Tests | Unidad en `src/sdk/api.rs`: DB vacía, boundary expired/expiring, superseded, dangling, cuarentenado-expirado, engine `read_only` | `cargo nextest run --profile audit -p vantadb --lib` verde | 4 |
+| 6 | Docs | `docs/api/EMBEDDED_SDK.md` (método + tipos) y `pwsh scripts/validate-docs-coverage.ps1` | gate verde | 4 |
+| 7 | Bindings (opcional) | Exponer en Python/WASM/TS/MCP si el owner lo pide | suite de cada binding | 1 |
+
+## §8 Fuentes
+
+Internas (leídas en HEAD, 2026-12-22): `src/sdk/api/memory.rs:478,697-698,3466,3941-4240` ·
+`src/sdk/api/namespaces.rs:23,444-480` · `src/sdk/types/record.rs:448-523,716-729` ·
+`src/sdk/serialization/mod.rs:602-723` · `src/sdk/search/page.rs:455-476` ·
+`src/scalar_index.rs:49` · `src/storage/engine/mod.rs:753` · `src/config.rs:1645,2318-2339` ·
+`src/server/bootstrap.rs:457-469` · `src/server/ttl_tests.rs` · `src/sdk/api.rs:770-803` ·
+[docs/api/EMBEDDED_SDK.md](../../api/EMBEDDED_SDK.md) (`namespace_stats` en `:96`, `purge_expired` en `:99`, `NamespaceStats` en `:271-283`) ·
+[ADR-0046](../architecture/adr/ADR-0046-schema-v2-migracion-unica.md) §D5 ·
+[ADR-0070](../architecture/adr/ADR-0070-governance-placement.md) §Decision outcome ·
+[mgr-03-governance-dimensions](./mgr-03-governance-dimensions.md) §6-§7 (formato de Cierre MGR).
+
+Comandos: `rg -n "audit_vigency" src vanta-memory` → exit 1 · `rg -n "pub fn purge_expired" src/sdk/api/memory.rs` → `3941` ·
+`rg -n "pub fn namespace_stats" src/sdk/api/namespaces.rs` → `444`.

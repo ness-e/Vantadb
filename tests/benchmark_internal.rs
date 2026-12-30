@@ -208,7 +208,9 @@ fn test_benchmark_internal_10k() {
         }
     });
 
-    let report_path = dir.path().join("vanta_benchmark_report.json");
+    let report_path = std::path::Path::new("metricas").join("benchmark_internal_report.json");
+    std::fs::create_dir_all(report_path.parent().expect("metricas parent"))
+        .expect("create metricas dir");
     let mut file = File::create(&report_path).expect("create report file");
     file.write_all(
         serde_json::to_string_pretty(&report)

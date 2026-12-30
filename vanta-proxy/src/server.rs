@@ -54,8 +54,8 @@ pub struct AppState {
     pub sessions: Arc<SessionStore>,
     /// In-process sliding-window rate limiter (D24/D35).
     pub limiter: Arc<RateLimiter>,
-    /// Upstream health tracker (PRX-01 S4): flips `limiter` degraded on
-    /// 3×429/5xx, recovers on 5×éxito.
+    /// Upstream health tracker (PRX-01 S4 + FIND-1146): flips `limiter`
+    /// degraded on 3×5xx, recovers on 5×éxito (429 never degrades).
     pub upstream_health: Arc<UpstreamHealth>,
     /// L0 write-back coordinator (MEM-27).
     pub writeback: Arc<WriteBack>,
@@ -126,13 +126,17 @@ impl AppState {
         // wiring diagnostics. `new` delegates here, so `main` is covered too.
         let provisioned = AuthDb::new(engine.clone()).provisioned_user_count()?;
         config.validate_startup(provisioned)?;
-        // PRX-08 S2: fail fast on self-forwarding loops (default upstream
-        // 127.0.0.1:8096 == default listen port) instead of recursing to timeout.
-        if config.upstream.points_at_self(config.server.port) {
-            return Err(crate::error::ProxyError::Config(format!(
-                "upstream {} points at this proxy itself (listen port {})",
-                config.upstream.url, config.server.port
-            )));
+        // PRX-08 S2 + FIND-1165: fail fast on self-forwarding loops across
+        // ALL resolved upstreams (`[[upstreams]]` when set, else legacy
+        // `upstream`) instead of recursing to timeout.
+        for upstream in config.upstreams_resolved() {
+            if upstream.points_at_self(config.server.port) {
+                return Err(crate::error::ProxyError::Config(format!(
+                    "upstream {} points at this proxy itself (listen port {})",
+                    crate::config::redact_url_for_log(&upstream.url),
+                    config.server.port
+                )));
+            }
         }
         let forwarder = Forwarder::new(&config.upstream)?;
         let persist_path = (!config.writeback.persist_path.is_empty())
@@ -335,37 +339,38 @@ impl AppState {
         // 1) D34: every request needs a valid user key — no open mode. Auth
         // runs BEFORE the limiter so unauthenticated traffic never burns
         // another identity's quota slots (invalid keys always get 401).
-        if let Err(e) = self.auth.authenticate(headers) {
-            tracing::debug!(error = %e, "request rejected by auth");
-            return e.into_response();
-        }
+        let identity = match self.auth.authenticate(headers) {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::debug!(error = %e, "request rejected by auth");
+                return e.into_response();
+            }
+        };
 
         // 1b) PRX-03: virtual-key budget gate (log-first default). Runs
         // right after D34 so only authenticated identities are checked —
         // it can never bypass auth, and without enforce it only warns.
         if self.config.cost.enabled {
-            if let Ok(identity) = self.auth.authenticate(headers) {
-                let key = VirtualKey {
-                    id: identity.user_id,
-                    budget_usd: self.config.cost.default_budget_usd,
-                    enforce: self.config.cost.enforce,
-                };
-                if let BudgetDecision::Limited {
+            let key = VirtualKey {
+                id: identity.user_id.clone(),
+                budget_usd: self.config.cost.default_budget_usd,
+                enforce: self.config.cost.enforce,
+            };
+            if let BudgetDecision::Limited {
+                spent_usd,
+                budget_usd,
+            } = self.cost.check_budget(&key)
+            {
+                tracing::warn!(
+                    key = %key.id, spent_usd, budget_usd,
+                    "virtual key over budget — rejecting 429"
+                );
+                return crate::error::ProxyError::BudgetExceeded {
+                    key: key.id,
                     spent_usd,
                     budget_usd,
-                } = self.cost.check_budget(&key)
-                {
-                    tracing::warn!(
-                        key = %key.id, spent_usd, budget_usd,
-                        "virtual key over budget — rejecting 429"
-                    );
-                    return crate::error::ProxyError::BudgetExceeded {
-                        key: key.id,
-                        spent_usd,
-                        budget_usd,
-                    }
-                    .into_response();
                 }
+                .into_response();
             }
         }
 
@@ -375,29 +380,33 @@ impl AppState {
         // Disabled default / unknown key / empty entry all allow (fail-open
         // additive). Extension point: a pluggable moderation provider
         // would hook this same gate.
-        if let Ok(identity) = self.auth.authenticate(headers) {
-            if let GuardrailDecision::Denied {
+        if let GuardrailDecision::Denied {
+            key,
+            model: denied_model,
+        } = self.config.guardrails.check(&identity.user_id, model)
+        {
+            tracing::warn!(
+                key = %key, model = %denied_model,
+                "model not allowed for virtual key — rejecting 403"
+            );
+            return crate::error::ProxyError::GuardrailBlocked {
                 key,
                 model: denied_model,
-            } = self.config.guardrails.check(&identity.user_id, model)
-            {
-                tracing::warn!(
-                    key = %key, model = %denied_model,
-                    "model not allowed for virtual key — rejecting 403"
-                );
-                return crate::error::ProxyError::GuardrailBlocked {
-                    key,
-                    model: denied_model,
-                }
-                .into_response();
             }
+            .into_response();
         }
 
-        // 2) D24/D35: sliding-window limit keyed by space_id×model.
-        match self.limiter.check(space_id, model) {
+        // 2) D24/D35 + FIND-1146: sliding-window limit keyed by authenticated
+        // identity (`user_id`)×`space_id`×`model`.
+        match self.limiter.check(&identity.user_id, space_id, model) {
             RateDecision::Allowed { .. } => {}
             limited @ RateDecision::Limited { .. } => {
-                tracing::warn!(space_id = %space_id, model = %model, "rate limit exceeded");
+                tracing::warn!(
+                    user_id = %identity.user_id,
+                    space_id = %space_id,
+                    model = %model,
+                    "rate limit exceeded"
+                );
                 return rate_limit::limited_response(
                     space_id,
                     model,
@@ -415,10 +424,15 @@ impl AppState {
                 // Commands run pre-session (work without context): scope to the
                 // header key when present, else to all turns (PRX-01).
                 let session_key = session_key_from_headers(headers).unwrap_or_default();
+                let guard = capture::WriteGuard {
+                    redactor: &self.redactor,
+                    envelope: &self.envelope,
+                };
                 return mem_command::respond(&mem_command::execute(
                     &self.memory,
                     &session_key,
                     &cmd,
+                    &guard,
                 ));
             }
         }
@@ -485,19 +499,17 @@ impl AppState {
         // (system + last turns survive); tool/image bodies pass through in
         // Performance/Balanced (pre-mortem). Verbatim paths above
         // (sidequery, no-session) intentionally bypass.
-        let user_key = self
-            .auth
-            .authenticate(headers)
-            .map(|id| id.user_id)
-            .unwrap_or_default();
-        let context::ApplyOutcome::Pass(trimmed) = self.optimizer.apply(&body, protocol, &user_key);
+        let context::ApplyOutcome::Pass(trimmed) =
+            self.optimizer.apply(&body, protocol, &identity.user_id);
         let body = Bytes::from(trimmed);
 
-        // 5b) PRX-09 slice 1+2: exact cache over the POST-INJECTION bytes
-        // (the key carries the PRX-04 prefix, so memory changes invalidate
-        // implicitly). Runs AFTER auth/session — a hit never bypasses D34.
-        // Slice 2: on exact miss, a similarity hit over the same template
-        // replays the entry (opt-in via `semantic_enabled`).
+        // 5b) PRX-09 slice 1+2 + FIND-1145: exact cache over the POST-INJECTION
+        // bytes scoped by (user_id, space_id, primary upstream) so entries
+        // never leak across tenants, spaces, or routed upstreams (the key
+        // carries the PRX-04 prefix, so memory changes invalidate implicitly).
+        // Runs AFTER auth/session — a hit never bypasses D34. Slice 2: on
+        // exact miss, a similarity hit over the same scope+template replays
+        // the entry (opt-in via `semantic_enabled`).
         // 5d) PRX-11 slice 3: opt-in Anthropic→OpenAI translation runs here
         // (AFTER auth/gates, BEFORE cache+forward) so translated bodies share
         // cache entries with native OpenAI requests. Disabled default →
@@ -507,12 +519,21 @@ impl AppState {
                 Some((p, w, b)) => (p, w, b, true),
                 None => (protocol, wire_path.to_string(), body, false),
             };
+        let primary_upstream = upstreams.first().map(|u| u.url.as_str()).unwrap_or("");
+        let cache_scope = cache::CacheScope {
+            user_id: Some(identity.user_id.as_str()),
+            space_id,
+            upstream: primary_upstream,
+        };
         let cacheable = self.cache_enabled() && cache::is_cacheable_request(body.as_ref());
         if cacheable {
-            if let Some(entry) = self.cache_lookup(eff_protocol, &eff_wire_path, &body) {
+            if let Some(entry) = self.cache_lookup(cache_scope, eff_protocol, &eff_wire_path, &body)
+            {
                 return cached_response(&entry);
             }
-            if let Some(entry) = self.cache_lookup_similar(eff_protocol, &eff_wire_path, &body) {
+            if let Some(entry) =
+                self.cache_lookup_similar(cache_scope, eff_protocol, &eff_wire_path, &body)
+            {
                 return cached_response(&entry);
             }
         }
@@ -534,23 +555,17 @@ impl AppState {
         // 5c) Store small JSON 2xx for the next identical request.
         // SSE/chunked/unknown-length responses bypass — never buffered.
         // WIRE-01: the same buffered site observes response usage for cost
-        // (identity resolved like the optimizer gate above — authenticated
-        // requests only; empty key skips the recording inside).
+        // (using the identity resolved at step 1).
         if cacheable {
-            let user_key = self
-                .auth
-                .authenticate(headers)
-                .map(|id| id.user_id)
-                .unwrap_or_default();
             return self
                 .maybe_store(
+                    cache_scope,
                     eff_protocol,
                     &eff_wire_path,
                     body,
                     response,
                     &key,
                     model,
-                    &user_key,
                 )
                 .await;
         }
@@ -564,21 +579,28 @@ impl AppState {
     }
 
     /// Sync-only lookup: lock, clone the entry, drop the guard.
-    fn cache_lookup(&self, protocol: Protocol, path: &str, body: &Bytes) -> Option<CachedEntry> {
-        let mut guard = self.cache.lock().ok()?;
-        guard.lookup(protocol_name(protocol), path, body.as_ref())
-    }
-
-    /// Sync-only similarity lookup (slice 2): same session-path template +
-    /// cosine over the prompt. Unparseable bodies fail open (None → upstream).
-    fn cache_lookup_similar(
+    fn cache_lookup(
         &self,
+        scope: cache::CacheScope<'_>,
         protocol: Protocol,
         path: &str,
         body: &Bytes,
     ) -> Option<CachedEntry> {
         let mut guard = self.cache.lock().ok()?;
-        guard.lookup_similar(protocol_name(protocol), path, body.as_ref())
+        guard.lookup(scope, protocol_name(protocol), path, body.as_ref())
+    }
+
+    /// Sync-only similarity lookup (slice 2): same scope+template +
+    /// cosine over the prompt. Unparseable bodies fail open (None → upstream).
+    fn cache_lookup_similar(
+        &self,
+        scope: cache::CacheScope<'_>,
+        protocol: Protocol,
+        path: &str,
+        body: &Bytes,
+    ) -> Option<CachedEntry> {
+        let mut guard = self.cache.lock().ok()?;
+        guard.lookup_similar(scope, protocol_name(protocol), path, body.as_ref())
     }
 
     /// Buffer a small JSON 2xx and store it; anything else flows through
@@ -594,13 +616,13 @@ impl AppState {
     /// recording.
     async fn maybe_store(
         &self,
+        scope: cache::CacheScope<'_>,
         protocol: Protocol,
         path: &str,
         request: Bytes,
         response: Response<Body>,
         session: &str,
         model: &str,
-        virtual_key: &str,
     ) -> Response<Body> {
         let (parts, body) = response.into_parts();
         let status = parts.status.as_u16();
@@ -622,6 +644,7 @@ impl AppState {
             Ok(bytes) => {
                 // WIRE-01: response-side cost on the buffered body (fail-open:
                 // no `usage` → 0.0 added; empty key → skipped entirely).
+                let virtual_key = scope.user_id.unwrap_or_default();
                 if self.config.cost.enabled && !virtual_key.is_empty() {
                     self.cost
                         .record_response_usage(virtual_key, session, model, &bytes);
@@ -633,7 +656,13 @@ impl AppState {
                 };
                 // Sync-only store section — no `.await` under the guard.
                 if let Ok(mut guard) = self.cache.lock() {
-                    guard.store(protocol_name(protocol), path, request.as_ref(), entry);
+                    guard.store(
+                        scope,
+                        protocol_name(protocol),
+                        path,
+                        request.as_ref(),
+                        entry,
+                    );
                 }
                 Response::from_parts(parts, Body::from(bytes))
             }
@@ -786,6 +815,13 @@ impl AppState {
                 Ok(captured) => captured,
                 Err(e) => return e.into_response(),
             };
+            if captured.truncated {
+                tracing::warn!(
+                    buffered_chunks = captured.chunks.len(),
+                    "SSE capture cap exceeded; tool interception disabled, streaming remainder verbatim"
+                );
+                return sse_intercept::replay_capture(parts, captured);
+            }
             let events = sse_intercept::data_events(&captured.full);
             let message = match protocol {
                 Protocol::OpenAI => sse_intercept::openai_message(&events),
@@ -801,13 +837,13 @@ impl AppState {
                     remaining_calls = calls.len(),
                     "memory-tool loop finished"
                 );
-                return sse_intercept::replay(parts, captured.chunks);
+                return sse_intercept::replay_capture(parts, captured);
             }
 
             // Unparseable current body → cannot rebuild history; replay.
             let Ok(mut request) = serde_json::from_slice::<serde_json::Value>(current.as_ref())
             else {
-                return sse_intercept::replay(parts, captured.chunks);
+                return sse_intercept::replay_capture(parts, captured);
             };
             let mut results = Vec::with_capacity(calls.len());
             for call in calls {
@@ -854,7 +890,7 @@ impl AppState {
             memory_tools::append_exchange(protocol, &mut request, &message, &results);
             current = match serde_json::to_vec(&request) {
                 Ok(bytes) => Bytes::from(bytes),
-                Err(_) => return sse_intercept::replay(parts, captured.chunks),
+                Err(_) => return sse_intercept::replay_capture(parts, captured),
             };
         }
     }
@@ -895,6 +931,12 @@ pub fn router(state: AppState) -> Router {
             "/{agent}/{space_id}/v1/messages/count_tokens",
             post(handlers::auxiliary::count_tokens),
         )
+        // FIND-1165: explicit request body cap (16 MiB) replacing axum 0.8's
+        // implicit 2 MiB default so long conversations pass without affecting
+        // SSE streaming responses.
+        .layer(axum::extract::DefaultBodyLimit::max(
+            crate::config::DEFAULT_MAX_REQUEST_BODY_BYTES,
+        ))
         .with_state(state)
 }
 
@@ -1358,5 +1400,101 @@ mod tests {
         let engine = memory_engine();
         seed_user_key(&engine);
         assert!(AppState::from_engine(startup_config("0.0.0.0"), engine).is_ok());
+    }
+
+    #[test]
+    fn refuse_startup_failover_upstream_pointing_at_self() {
+        // FIND-1165: `upstream` is non-self, but `[[upstreams]]` loops back
+        // into this proxy's listen port — startup must reject it.
+        let engine = memory_engine();
+        let mut cfg = startup_config("127.0.0.1");
+        cfg.upstreams = vec![
+            UpstreamConfig {
+                url: "https://api.anthropic.com".into(),
+                ..UpstreamConfig::default()
+            },
+            UpstreamConfig {
+                url: format!("http://127.0.0.1:{}", cfg.server.port),
+                ..UpstreamConfig::default()
+            },
+        ];
+        let err = match AppState::from_engine(cfg, engine) {
+            Ok(_) => panic!("self-forwarding entry in [[upstreams]] must refuse startup"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("points at this proxy itself"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn body_limit_accepts_over_2mib_and_rejects_over_cap_with_413() {
+        use crate::config::DEFAULT_MAX_REQUEST_BODY_BYTES;
+        use axum::routing::post as route_post;
+
+        // Drain the full request body in the mock so hyper does not reset the
+        // connection mid-upload while forwarding 3 MiB over loopback, and
+        // confirm the entire payload arrived intact.
+        let upstream = Router::new()
+            .route(
+                "/v1/messages",
+                route_post(|body: Bytes| async move {
+                    if body.len() == 3 * 1024 * 1024 {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    }
+                }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(
+                DEFAULT_MAX_REQUEST_BODY_BYTES,
+            ));
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let up_addr = up_listener.local_addr().expect("upstream addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream).await;
+        });
+
+        let engine = memory_engine();
+        seed_user_key(&engine);
+        let mut cfg = startup_config("127.0.0.1");
+        cfg.upstream.url = format!("http://{up_addr}");
+        let state = AppState::from_engine(cfg, engine).expect("state");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind proxy");
+        let addr = listener.local_addr().expect("proxy addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router(state)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/agent/space/v1/messages");
+
+        // 3 MiB > axum 0.8's implicit 2 MiB default must be accepted.
+        let over_2mib = vec![b'a'; 3 * 1024 * 1024];
+        let ok_resp = client
+            .post(&url)
+            .header("x-vanta-user-key", "sk-provisioned")
+            .body(over_2mib)
+            .send()
+            .await
+            .expect("send 3 MiB");
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        // DEFAULT_MAX_REQUEST_BODY_BYTES + 1 must be rejected with 413.
+        let over_cap = vec![b'b'; DEFAULT_MAX_REQUEST_BODY_BYTES + 1];
+        let too_large = client
+            .post(&url)
+            .header("x-vanta-user-key", "sk-provisioned")
+            .body(over_cap)
+            .send()
+            .await
+            .expect("send over cap");
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

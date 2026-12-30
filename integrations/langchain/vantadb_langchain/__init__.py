@@ -1,3 +1,4 @@
+from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
 
 from vantadb_langchain.vectorstore import VantaDBVectorStore
@@ -14,12 +15,11 @@ except ImportError:  # langgraph-checkpoint not installed — VectorStore-only e
 
 try:
     __version__ = _version("vantadb-langchain")
-except Exception:
+except PackageNotFoundError:
     __version__ = "0.0.0"
 
-__all__ = [
-    "VantaDBVectorStore",
-    "VantaDBCheckpointer",
-    "VantaDBStore",
-    "__version__",
-]
+__all__ = ["VantaDBVectorStore", "__version__"]
+if VantaDBCheckpointer is not None:
+    __all__.append("VantaDBCheckpointer")
+if VantaDBStore is not None:
+    __all__.append("VantaDBStore")

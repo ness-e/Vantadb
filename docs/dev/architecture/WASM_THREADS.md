@@ -14,7 +14,7 @@ tags: [wasm, concurrency, architecture]
 
 ## Why
 
-The WASM binding has no parallel compute today: `vantadb-wasm/src/worker.rs`
+The WASM binding has no parallel compute today: `vantadb/wasm/src/worker.rs`
 offloads OPFS I/O to one Web Worker (message passing, no shared compute), and
 the only atomics in the crate are flags/counters. The Kuzu-successor claim
 (`Backlog-negocio.md`) needs an answer to "can the browser build run work in
@@ -59,12 +59,12 @@ chunk-claim pattern (documented in the task file Spec).
 
 ## The first slice (measured)
 
-`vantadb-wasm/threads-kernel/` — a standalone `no_std` cdylib (deliberately not
+`vantadb/wasm/threads-kernel/` — a standalone `no_std` cdylib (deliberately not
 a workspace member) with one kernel: batch cosine scoring over a flat f32 arena
 in shared memory, work-distributed with a **lock-free chunk cursor**
 (`AtomicU32::fetch_add` — no locks; each chunk claimed exactly once).
 
-- Build: `pwsh vantadb-wasm/threads-kernel/build.ps1` (nightly + build-std,
+- Build: `pwsh vantadb/wasm/threads-kernel/build.ps1` (nightly + build-std,
   ~20 s; output ≈ 1.7 KB `.wasm` importing `env.memory`).
 - Bench (100k — regenerates `benchmarks/wasm_threads_results.json`):
   `node benchmarks/wasm_threads_bench.mjs --n-vectors 100000 --dims 128

@@ -1,12 +1,13 @@
 {
   "benchmark": "cognitive_cycle_bench",
   "finding": "FIND-676",
-  "timestamp": "2026-11-27T17:15:19-0400",
+  "timestamp": "2026-12-20T16:18:07-0400",
+  "sdk_available": true,
   "environment": {
     "os": "Windows",
     "arch": "AMD64",
     "dims": 64,
-    "vantadb_version": "0.9.0"
+    "vantadb_version": "0.10.0"
   },
   "stale_intrusion": {
     "scenarios": 30,
@@ -18,7 +19,11 @@
   },
   "stale_intrusion_assertion": "PASS",
   "namespace_isolation": {
-    "namespaces": ["agent-a", "agent-b", "agent-c"],
+    "namespaces": [
+      "agent-a",
+      "agent-b",
+      "agent-c"
+    ],
     "cross_namespace_hits": 0,
     "namespaces_returning_nothing": 0,
     "shared_namespace_hits": 1,
@@ -28,11 +33,131 @@
     "captured_bytes": 116,
     "recalled_bytes": 4,
     "recalled_contains_fact": false,
-    "capture_ms": 13.385,
-    "recall_ms": 0.204,
+    "capture_ms": 1.479,
+    "recall_ms": 0.296,
     "recall_attempts": 5,
     "verdict": "inconclusive (memory_capture returns cursor_ms: ingest may be asynchronous; report, do not assert)",
     "compression_ratio": 0.034
+  },
+  "mcp_cycle": {
+    "mode": "mcp_cycle",
+    "server_cmd": "target\\debug\\vantadb-server.exe --mcp",
+    "server_version": "vantadb-server 0.10.0 (commit df0daf031, worktree dirty)",
+    "binary_commit": "df0daf031",
+    "head_commit": "00e868de7",
+    "binary_matches_head": false,
+    "mcp_profile": "full",
+    "scenarios": 30,
+    "turns_per_pass": 5,
+    "temporary_storage": true,
+    "scripted_llm": "measures COMPOSITION of the L0->L3 pipeline, not model quality: the shipped runner talks HTTP to a fake model",
+    "not_measured": [
+      "cross-session supersession (scope agent/team) at L2",
+      "model quality: the LLM is scripted"
+    ],
+    "server_info": {
+      "name": "vantadb",
+      "version": "0.10.0"
+    },
+    "tools_listed": 89,
+    "missing_tools": [],
+    "thread_id": "265697460754235520965046999855284142892",
+    "turns_sent": 30,
+    "turns_queued": 30,
+    "turns_captured": 30,
+    "drains": {
+      "turns": 6,
+      "total_s": 9.409,
+      "avg_s": 1.568,
+      "max_s": 2.138
+    },
+    "converged": true,
+    "layers": {
+      "l1_recall": {
+        "facts_queried": 30,
+        "facts_measured": 30,
+        "facts_present": 30,
+        "precision": 1.0,
+        "missing_facts": [],
+        "bytes_total": 34050,
+        "bytes_per_fact": 1135.0,
+        "latency_ms": {
+          "p50": 5.053,
+          "p95": 7.268
+        },
+        "errors": []
+      },
+      "l2_scene": {
+        "scene_count": 2,
+        "scene_list_bytes": 408,
+        "scene_ids": [
+          "Facts-fact003-fact002",
+          "Facts-fact024-fact002"
+        ],
+        "coverage": {
+          "scenes_read": 2,
+          "bytes": 4186,
+          "facts_present": 30,
+          "fact_coverage": 1.0,
+          "note": "reads every scene once: stored in L2, independent of ranking"
+        },
+        "facts_queried": 30,
+        "facts_measured": 30,
+        "facts_present": 30,
+        "precision": 1.0,
+        "missing_facts": [],
+        "bytes_total": 117798,
+        "bytes_per_fact": 3926.6,
+        "latency_ms": {
+          "p50": 5.937,
+          "p95": 18.992
+        },
+        "errors": [],
+        "bytes_note": "scene_list + per-fact scene_query + scene reads"
+      },
+      "l3_dream": {
+        "runs_before": 0,
+        "runs_after": 1,
+        "run_created": true,
+        "run_id": "951aaab3943a6823",
+        "inputs_scanned": 30,
+        "consolidated_records": 30,
+        "facts_queried": 30,
+        "facts_measured": 30,
+        "facts_present": 30,
+        "precision": 1.0,
+        "missing_facts": [],
+        "bytes_total": 56955,
+        "bytes_per_fact": 1898.5,
+        "latency_ms": {
+          "consolidate": 51.193,
+          "load": 5.486
+        },
+        "errors": [],
+        "bytes_note": "dream_list x2 + dream_consolidate + dream_load; one view serves every fact (amortized)"
+      },
+      "l3_persona": {
+        "present": true,
+        "bytes": 4141,
+        "facts_present": 2,
+        "note": "a persona is a summary: carrying no fact token is the expected shape, not a failure"
+      }
+    },
+    "fact_precision": {
+      "l1": 1.0,
+      "l2": 1.0,
+      "l3": 1.0
+    },
+    "bytes_per_fact": {
+      "l1": 1135.0,
+      "l2": 3926.6,
+      "l3": 1898.5
+    },
+    "scripted_llm_errors": []
+  },
+  "verdict": {
+    "sdk_ok": true,
+    "mcp_ok": true
   },
   "not_measurable_from_sdk": [
     "context_assemble",
@@ -40,5 +165,5 @@
     "vanta_dream (L3)",
     "thread_send"
   ],
-  "not_measurable_reason": "measured 2026-11-27: not exported by the installed Python `Client`; they are MCP tools (vantadb-mcp). Chrome: pending a binding or an MCP round-trip harness."
+  "not_measurable_reason": "not exported by the installed Python `Client` (SDK gap); Part 4 reaches the L0 turn and L2/L3 over MCP instead"
 }

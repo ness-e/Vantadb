@@ -86,12 +86,15 @@ consumers against `jiff::Timestamp`.
 
 **What changed (user-facing):**
 
-- **Records are now bitemporal (schema v2).** Every record gains a *valid-time*
-  window — `valid_at_ms` / `invalid_at_ms` — separate from the *transaction
-  time* the engine already tracked (`version`, `updated_at_ms`,
-  `superseded_at_ms`; retained per key). Valid time says when the content was
-  true about the world (user-controlled; retroactive updates are a later
-  release); transaction time says when the system recorded it. Validity is a
+- **Schema v2 adds valid-time windows (transaction-time per-fact deferred to v1.0).** Every record gains a *valid-time*
+  window — `valid_at_ms` / `invalid_at_ms` — separate from the partial
+  per-key *transaction time* the engine already tracked (`version`,
+  `updated_at_ms`, `superseded_at_ms`; retained up to `version_history_limit`).
+  Valid time says when the content was true about the world (user-controlled;
+  retroactive `invalid_at_ms` updates and full per-fact bitemporal tracking
+  with `recorded_from`/`recorded_to` are **deferred to v1.0** per
+  [`ADR-0046:105,114`](../../dev/architecture/adr/ADR-0046-schema-v2-migracion-unica.md));
+  transaction time says when the system recorded it. Validity is a
   half-open interval `[valid_at_ms, invalid_at_ms)`: a record is valid at `T`
   when `valid_at_ms <= T < invalid_at_ms`; an open `invalid_at_ms` (`None`)
   means "still valid". `valid_at_ms` defaults to `created_at_ms`.
@@ -249,7 +252,8 @@ migration; verify with `vanta-cli audit-index --json` → `"passed": true`).
 
 - **IVF Flat index**: inverted-file index with k-means clustering, available as
   `IndexType::Ivf` on `HnswConfig`. Lazy-built on first search; serialized in v8
-  format. ~50x faster than brute-force Flat on 1M vectors at ~90% recall.
+  format. (No 1M-vector IVF-vs-Flat ratio is certified in
+  [`BENCHMARKS.md`](BENCHMARKS.md).)
 - **Multi-level LSM compaction (L0–L3)**: `StorageEngine.vector_store` now splits
   into per-level VantaFiles. Write amplification drops from O(all data) to
   O(L0 size). New `PipelineMode::CompactOnly` / `CompactL0Only` variants.

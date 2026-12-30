@@ -188,11 +188,44 @@ pub struct BackendCapabilities {
 /// Implemented by every backend. `StorageBackend` extends it, so existing
 /// `&dyn StorageBackend` callers keep compiling unchanged.
 pub(crate) trait Scannable: Send + Sync {
-    /// Return all key-value pairs in the given partition.
+    /// Return all key-value pairs in the given partition in ascending byte order.
     ///
     /// Returns a materialized `Vec` to avoid iterator lifetime issues
-    /// behind `dyn Trait`. Not intended for hot-path use.
+    /// behind `dyn Trait`. Not intended for hot-path use; callers that need
+    /// bounded memory should prefer [`scan_page`](Scannable::scan_page).
     fn scan(&self, partition: BackendPartition) -> Result<Vec<(Vec<u8>, Vec<u8>)>>;
+
+    /// Return at most `limit` live key-value pairs in `partition`, strictly
+    /// after `after_key` in ascending lexicographical byte order (keyset cursor).
+    ///
+    /// A `limit` of `0` returns an empty `Vec`. Implementations should open a
+    /// fresh snapshot per call instead of retaining an iterator across calls,
+    /// so concurrent deletes or compaction keyspace swaps cannot invalidate a
+    /// cursor.
+    ///
+    /// The default implementation delegates to [`scan`](Scannable::scan),
+    /// drops keys `<= after_key`, and takes at most `limit` entries: correct
+    /// for small backends and test doubles, and no cheaper than `scan`.
+    /// Production disk backends (e.g. `FjallBackend`) override this with a
+    /// bounded range scan.
+    fn scan_page(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let iter = self.scan(partition)?.into_iter();
+        Ok(match after_key {
+            Some(cursor) => iter
+                .filter(|(k, _)| k.as_slice() > cursor)
+                .take(limit)
+                .collect(),
+            None => iter.take(limit).collect(),
+        })
+    }
 
     /// Return key-value pairs whose keys start with `prefix`.
     ///
@@ -1036,6 +1069,53 @@ mod tests {
             .get_many(BackendPartition::PayloadIndex, &[b"a"])
             .unwrap();
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_default_scan_page_cursor_progression_and_limits() {
+        let backend = DefaultGetManyWrapper::new();
+        for k in [b"a", b"b", b"c", b"d", b"e"] {
+            backend.put(BackendPartition::Default, k, k).unwrap();
+        }
+        assert!(backend
+            .scan_page(BackendPartition::Default, None, 0)
+            .unwrap()
+            .is_empty());
+
+        let mut seen = Vec::new();
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let page = backend
+                .scan_page(BackendPartition::Default, cursor.as_deref(), 2)
+                .unwrap();
+            assert!(page.len() <= 2);
+            if page.is_empty() {
+                break;
+            }
+            cursor = page.last().map(|(k, _)| k.clone());
+            seen.extend(page.into_iter().map(|(k, _)| k));
+        }
+        assert_eq!(seen, vec![b"a", b"b", b"c", b"d", b"e"]);
+    }
+
+    #[test]
+    fn test_default_scan_page_handles_delete_between_pages() {
+        let backend = DefaultGetManyWrapper::new();
+        for k in [b"k1", b"k2", b"k3", b"k4"] {
+            backend.put(BackendPartition::Default, k, k).unwrap();
+        }
+        let page1 = backend
+            .scan_page(BackendPartition::Default, None, 2)
+            .unwrap();
+        let cursor = page1.last().unwrap().0.clone();
+        assert_eq!(cursor, b"k2");
+
+        backend.delete(BackendPartition::Default, b"k2").unwrap();
+        let page2 = backend
+            .scan_page(BackendPartition::Default, Some(&cursor), 2)
+            .unwrap();
+        let keys: Vec<Vec<u8>> = page2.into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, vec![b"k3".to_vec(), b"k4".to_vec()]);
     }
 
     // ── Default scan_prefix via wrapper ──

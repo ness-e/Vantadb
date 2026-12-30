@@ -1722,7 +1722,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### El purgado de shred reporta el fallo que se tragaba (`FIND-758`)
 - **Fecha:** 2026-11-26
-- **Task file:** [FIND-758](../../tasks/FIND-758.md)
+- **Task file:** [FIND-758](../../tasks/complete/FIND-758.md)
 - **Objetivo:** el `let _ =` sobre `crate::shred::ShreddedRowStore::delete` (`src/storage/engine/delete.rs:54`) descartaba el `Result` de un borrado real. El razonamiento del sitio -el tombstone del WAL es el punto de commit, así que un fallo del purgado no debe hacer fallar el delete- **es correcto y se conserva**; lo que faltaba era la otra mitad: *no fallar* no es *no reportar*. Sin rastro en el momento del fallo, la fila `shred::{node_id}` sobrevive al nodo y sólo la certificación de purga (`src/attestation.rs`, superficie `shred`, una de las 9) podía verlo, *a posteriori* y sólo si alguien la corría.
 - **Medición:** el call site era **único**: `rg 'ShreddedRowStore::delete\b' src/` → **4 hits**, 3 test-only (`src/shred/mod.rs:597,605,676`) y **1 productivo** (el `let _ =`). Los vecinos **sí** reportaban: `delete_batch` (`:283`) y `purge_permanent` (`:322`) meten `ShreddedRowStore::delete_op(id)` en un `write_batch(...)?` atómico, así que su fallo propaga (y por eso **fallan** el delete, al revés que el path individual, que devuelve `Ok` a propósito: el batch atómico no aplica nada y no hay split brain); el path de `delete()` individual era el único que silenciaba. Tras el fix: `rg 'let _ = crate::shred'` → **0** y `delete_reporting` es el único purgado del path individual.
 - **Fix:** `ShreddedRowStore::delete_reporting(node_id, backend)` (`src/shred/mod.rs:501`) purga, y si falla incrementa `PURGE_FAILURES` (`static AtomicU64`, proceso) y emite `tracing::warn!` con `node_id`, el error y `purge_failures_total` acumulado - el operador ve el número **sin** correr la certificación y sin plomería nueva. `delete()` sigue devolviendo el `Result` del backend del nodo: **cero cambio de semántica**, el fallo del purgado no puede tumbar el borrado (prohibido el `?`).
@@ -1739,7 +1739,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### `add_edge` deja de perder aristas: el read-modify-write queda serializado (`FIND-773`)
 - **Fecha:** 2026-11-27
-- **Task file:** [FIND-773](../../tasks/FIND-773.md)
+- **Task file:** [FIND-773](../../tasks/complete/FIND-773.md)
 - **Objetivo:** `Embedded::add_edge` (`src/sdk/api/graph.rs`) hacía `engine.get` → `push` → `engine.insert` sobre la lista de aristas **entera** del nodo, dos veces (forward en el origen, reverse en el destino), sin lock ni compare-and-swap. El `insert_lock` del engine sólo serializa la escritura individual: dos escritores leen la misma lista y el último `insert` gana. La arista del perdedor desaparece sin error y sin log, indistinguible de una que nunca se creó — el modo de fallo que `FIND-747`/`ADR-0066` acaban de hacer visible (hasta entonces no existía ninguna arista de linaje, así que el lost-update estaba dormido).
 - **Medición (el bug, primero):** `8` hilos × `100` aristas distintas sobre un mismo nodo ⇒ **164 / 800** aristas, **636 perdidas** (`lost 636 of 800 edges on the shared node`, `tests/graph_edge_concurrency.rs`). Reproducible en todas las corridas: `164`, `156`, `156`. No hizo falta `yield` ni barrera interna — con 800 operaciones el ventana `get`→`insert` se cruza siempre; la `Barrier` sólo alinea el arranque.
 - **Fix:** `let _write_guard = self.purge_lock.write();` al entrar en `add_edge`, cubriendo las **dos** mitades. Es el idioma que el fichero ya tiene en su módulo hermano (`insert_one_internal:1152`, `put_batch_inner:1542`, `delete_inner:1908`, `put_record_exact:2187`): la misma `purge_lock` (`Arc<RwLock<()>>` propiedad del engine, compartida por todo `Embedded` sobre él, `FIND-651`). Ningún patrón nuevo, ninguna dependencia nueva, ninguna firma nueva.
@@ -1754,7 +1754,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### El exit 253 del snapshot public-api era el `rustc` hijo, no el test (`FIND-191` residual (a))
 - **Fecha:** 2026-11-27
-- **Task file:** [FIND-191](../../tasks/FIND-191.md)
+- **Task file:** [FIND-191](../../tasks/complete/FIND-191.md)
 - **Objetivo:** el residuo `(a)` decía *"`stack overflow` (exit 253) en la regeneración cold-cache: el archivo sale bien y el 2º run pasa, pero el exit code de la 1ª vez envenena el gate"*. El `(b)` ya estaba cerrado en `2510c16e` y no se reabrió.
 - **Medición (lo que cerró el caso):** `0xC00000FD` = 3221225725 y `3221225725 % 256 = 253` — un gate que lee el byte bajo de un proceso que abortó reporta 253. Estado frío de verdad = `CARGO_TARGET_DIR` a un directorio vacío (0,20 GB: `cargo rustdoc` pide sólo *metadata* de las dependencias) + `RUST_MIN_STACK=2097152` → **`thread 'rustc' has overflowed its stack`**, `process didn't exit successfully: ...rustc.exe --crate-name typenum ... (exit code: 0xc00000fd, STATUS_STACK_OVERFLOW)`, aborto a los **8,2 s** y el test paniqueando en `public_api.rs:134`. Con el fix, el mismo estímulo (frío + 2 MiB) → **1/1 PASS en 53,7 s**.
 - **Causa (iii), no (i) ni (ii):** el proceso que aborta es el **compilador hijo**, y aborta en `typenum` — una *dependencia* — antes de que exista el JSON de `vantadb`. Descartadas con evidencia: **(i)** la recursión del parser es frío/caliente-idéntica (mismo objeto de 10 199 915 B, mapa plano de `Id`; fallaría en los dos runs y no falla); **(ii)** el hilo del test sobrevive con **512 KiB** y sólo revienta a **256 KiB**, o sea ≥4× de margen con el default de 2 MiB.
@@ -1768,7 +1768,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### El purge de threads ya distinguía `Err` de `Ok(None)`: la fila citaba código que `NOT-02` había borrado (`FIND-799`)
 - **Fecha:** 2026-11-27
-- **Task file:** [FIND-799](../../tasks/FIND-799.md)
+- **Task file:** [FIND-799](../../tasks/complete/FIND-799.md)
 - **Objetivo:** la fila decía que `purge_expired_threads` descarta ids cuando la lectura falla, porque `get(...).ok().flatten()` colapsa `Err` y `Ok(None)`; el id se borraría del índice con el nodo aún en disco y el hilo quedaría invisible y no purgable. Citaba `src/agentic/thread.rs:247-255`.
 - **Medición (la premisa, primero):** esas líneas son hoy el bloque de TTL de `create`. El `ok().flatten()` del purge lo eliminó **`NOT-02`** (`647f4f27c`, 2026-11-03) — **24 días antes** de que la fila se escribiera — y el propio código lo declara (`thread.rs:362`: *"NOT-02: propagate real storage errors instead of silencing them with ok().flatten()"*). `git log -S 'ok().flatten()' -- src/agentic/thread.rs` sólo devuelve ese commit (más las restauraciones masivas del repo); `rg 'ok\(\)\.flatten\(\)' src/agentic/thread.rs` devuelve **una** coincidencia, y es el comentario.
 - **Demostración del invariante:** la función tiene dos sitios que traducen `get` a pertenencia al índice y **ambos** propagan con `?` (`thread.rs:353` loop 1, `thread.rs:367` loop 2). El índice sólo se reescribe si **todo** `get` devolvió `Ok`; un `Err` sale antes de `save_thread_ids`. El `Err` es alcanzable de verdad (`fetch_backend_metadata` → `deserialize_node_payload(...)?`, `get.rs:240-249`); el dato corrupto **no** lo es, porque `materialize_uncached` lo mapea a `Ok(None)` (`get.rs:330-347`).
@@ -1782,7 +1782,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### Cuatro de las nueve hijas de `FIND-607` citaban código borrado: la re-verificación del 2026-11-22 era falsa
 - **Fecha:** 2026-11-27
-- **Task file:** [FIND-607-verificacion](../../tasks/FIND-607-verificacion.md)
+- **Task file:** [FIND-607-verificacion](../../tasks/complete/FIND-607-verificacion.md)
 - **Objetivo:** las ocho hijas partidas el 2026-11-27 heredaban el *"re-verificado 2026-11-22: abiertos UT-04, TU-04, AG-03..05, SH-03..04, UT-01, UT-03"* de `FIND-607`, y `FIND-799` ya había demostrado que esa re-verificación citaba código eliminado 24 días antes. Medición pura: cada fila se contrastó abriendo el `archivo:línea` que cita, sin compilar y sin tocar `src/**`.
 - **Refutadas (3, retiradas del Backlog):** **SH-03**/**SH-04** describían el fast path shreddeado de `bitset_from_filters` (`src/sdk/search/lexical.rs:191-199` en el audit): un `get` por nodo y `break` al primer nodo sin fila. **`928df0970` (2026-10-31)** borró el camino entero — hoy `bitset_from_filters` (`lexical.rs:176-190`) proyecta namespace y filtros con hashes en memoria, sin tocar el backend, y en `src/shred/mod.rs` no queda consumidor (`filter_verdict`/`has_omitted_fields` llevan `#[allow(dead_code)] // consumer lands with the read wiring`, `:231,248`; `put` es `#[cfg(test)]`). **UT-01**: el veto ya es estado propio — `slashed: HashSet` (`confidence_metrics.rs:28-29`) que `record_collision` respeta (`:46-63`) y sólo `rehabilitate_origin` levanta (`:108-117`), desde **`5fa148005` (2026-11-03)**. Las tres filas nacieron 27/24 días **después** de su propio arreglo.
 - **Reescritas (2):** **UT-03** conserva sólo lo vivo — el primitivo atómico `check_and_mark` existe desde `0488c7dc8` y producción lo usa (`memory.rs:993`); lo que queda es el docstring que enseña el par TOCTOU (`duplicate_prevention.rs:28-34`), la ausencia de forma atómica para `u128` y dos esquemas de hash disjuntos. La fila decía "locks distintos" y era falso: es el **mismo** lock en dos adquisiciones. **UT-04** perdió el abort y también la pérdida de datos: `new` acota con `.min(MAX_BLOOM_BITS)` (`:15,47-57`, `0488c7dc8`) y su test ya asserta la cota; el consumidor real (`memory.rs:993`) re-verifica exacto ante un falso positivo e inserta igual sin coincidencia (`:997-1011`, `:1053-1057`), así que la saturación cuesta lecturas, no registros. Baja a severidad **Baja**: lo único que queda es un contador agregado que falta.
@@ -1794,8 +1794,8 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### Las 18 filas `🟡 Parcial` del Backlog dicen ahora la verdad: 4 seguían vivas, 6 citaban líneas desplazadas y una citaba un archivo que nunca tuvo el código
 - **Fecha:** 2026-11-27
-- **Task file:** [PARCIALES-consolidacion](../../tasks/PARCIALES-consolidacion.md)
-- **Objetivo:** las 18 filas `🟡 Parcial` del Backlog llevaban meses con la misma marca y ninguna decía qué estaba hecho ni con qué línea. Dos barridos de medición pura ([A](../../tasks/PARCIALES-verificacion-A.md) en `12e6d7c`, [B](../../tasks/PARCIALES-verificacion-B.md) en `7aaa6c239`) dieron veredicto con evidencia; esta tarea lo volcó al Backlog.
+- **Task file:** [PARCIALES-consolidacion](../../tasks/complete/PARCIALES-consolidacion.md)
+- **Objetivo:** las 18 filas `🟡 Parcial` del Backlog llevaban meses con la misma marca y ninguna decía qué estaba hecho ni con qué línea. Dos barridos de medición pura ([A](../../tasks/complete/PARCIALES-verificacion-A.md) en `12e6d7c`, [B](../../tasks/complete/PARCIALES-verificacion-B.md) en `7aaa6c239`) dieron veredicto con evidencia; esta tarea lo volcó al Backlog.
 - **Contable:** **18 = 4 VIVA** (`DEAD-01`, `FIND-198`, `FIND-320`, `FIND-598`) **+ 11 PARCIAL-REAL + 2 CAMBIADA** (`FIND-122`, `DIST-18`) **+ 1 NO-VERIFICABLE** (`NOT-06`). `FIND-215` es PARCIAL-REAL reducida a medición + default porque el "falta doc" estaba refutado por `5deca8c78`. **0 REFUTADAS**: ninguna fila se retiró.
 - **Estados nuevos:** `FIND-122` → `🟡 Pendiente (contrato corregido)` (el storage híbrido y `SearchProfileMode` ya existen; falta el router automático); `DIST-18` → `⏸️ Bloqueada: versión 1.0.0` (`publish = false`, 404 en crates.io: no es trabajo a medias); `NOT-06` → `🟡 Pendiente — requiere al owner`. Las otras 15 conservan `🟡 Parcial`/`🟡 Pendiente` con lo hecho y lo que queda enumerado.
 - **Citas corregidas (las que más costaban):** `FIND-120` `sources.rs:82` → `:39`; `FIND-122` `index/search/layer.rs` → `planner.rs` + `search_profile.rs` (ese archivo **jamás** contuvo fusión: `git log -S bm25` vacío); `EGO-15` `seed.rs:25` → `:31` (muerta **dos días antes** de la "re-verificación" del 2026-11-22); `FIND-158(c)` deja de apuntar a `desktop/` y apunta al artefacto publicado (`vantadb-node/index.d.ts:148`); `WIRE-19` `scheduler.rs:82,85,94` → `:63,66,75` y la degradación P4 a `vantadb-server/src/scheduler.rs:75-81` + `vantadb-mcp/memory_scheduler.rs:98-103` (envejeció en horas: `WIRE-20` cerró el mismo día); `FIND-598` el test del reparto es `vfile.rs:2223-2250`, no `:2085-2119` (ese es el helper `legacy_read`).
@@ -1809,7 +1809,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### FIND-798: `create` ya no deja un nodo huérfano cuando falla el índice, y `list` ya no oculta hilos tras un id colgante
 - **Fecha:** 2026-11-27
-- **Task file:** [FIND-798](../../tasks/FIND-798.md)
+- **Task file:** [FIND-798](../../tasks/complete/FIND-798.md)
 - **Objetivo:** `create` insertaba el nodo (`thread.rs:255`) y escribía el índice después (`:256`). Si el índice fallaba, el nodo quedaba persistido sin entrada en `_thread_ids`: invisible para `list` y para `purge_expired_threads` (los dos caminan el índice, no el backend), inmortal aunque tuviera TTL, y el error "create falló" invitaba a un reintento que acuñaba un id nuevo con `generate_id()` → segundo nodo.
 - **Resultado:** orden invertido (índice primero, nodo después) + compensación del id cuando el `insert` falla, + `register_ttl` movido detrás del insert exitoso (antes dejaba al GC una expiración —y un `Delete` de WAL en el barrido siguiente— para un id que nunca tuvo nodo). Un `create` que falla en el índice deja **cero** nodos y el reintento deja **uno**.
 - **Segundo defecto, hallado en la review y arreglado aquí:** el orden nuevo sólo es barato si un id sin nodo no cuesta nada, y **sí costaba**: `list` hacía `skip(offset).take(limit)` sobre los ids crudos y filtraba después, así que un id colgante gastaba un slot de página. Con `has_more = returned > limit` (`server/pagination.rs:38`) eso devolvía `has_more: false` y **sin cursor** mientras los hilos existían y se leían por id — el mismo "invisible" que esta tarea prohíbe, alcanzado desde `list`. No era teórico: `GcWorker::sweep` (`gc.rs:57`) ya dejaba ids colgantes porque borra el nodo sin tocar el índice. `list` ahora resuelve primero y pagina después; sobre datos sanos el resultado es idéntico.
@@ -1821,7 +1821,7 @@ el propio SDK ya usa— los arregla a los tres.
 
 ### FIND-800: el TTL de los threads ya no promete un `GcWorker` que nadie instancia
 - **Fecha:** 2026-11-27
-- **Task file:** [FIND-800](../../tasks/FIND-800.md)
+- **Task file:** [FIND-800](../../tasks/complete/FIND-800.md)
 - **Objetivo:** el módulo prometía «auto-expiry» y ningún camino de producción la ejecutaba: `Embedded::create_thread`/`send_message` pasaban `gc = None` (`builder.rs:374,382`), el `GcWorker` sólo se instancia en los tests de `gc.rs`, y `send_message` re-armaba `_expires_at` en cada mensaje (`thread.rs:372-382`). El TTL existía como campo persistido y como doc, no como mecanismo.
 - **Decisión — salida (b), no encender el GC, y por qué:** el índice del `GcWorker` es un `BTreeMap` **en memoria** (`gc.rs:30`): nace vacío en cada arranque, así que instanciarlo **no** vuelve durable la expiración (el deadline durable ya vive en el nodo, `_expires_at`, `thread.rs:278`); compartirlo entre los `ThreadStore` que el SDK crea por llamada exigiría un `Mutex<GcWorker>` tomado en toda escritura de hilo; y `sweep` borra por `StorageEngine::delete` directo (`gc.rs:85`) **sin tocar `_thread_ids`**, o sea que el barrido es un productor de ids colgantes que sólo `list` tolera (FIND-798), y el único que los recicla es el rebuild de **otro** purge que sí borre algo. Encima `sweep` lee `web_time::SystemTime` (`gc.rs:67`), no el `Clock` inyectable: sería código de producción que ningún test puede mover en el tiempo.
 - **Semántica declarada:** el TTL es una **ventana de inactividad**, no un deadline absoluto. `send_message` la re-arma; un hilo con conversación activa nunca caduca, uno en silencio sí. Y el mecanismo único es `purge_expired_threads` (`thread.rs:449`, tool MCP `thread_purge_expired`, `Embedded::purge_expired_threads` en `builder.rs:413`): **antes de esa llamada un hilo vencido sigue leyéndose**. El borde es estricto (`_expires_at < now`, `thread.rs:486-488`), así que en el segundo exacto del deadline todavía vive. `ttl_secs = 0` no es «sin TTL»: expira al segundo siguiente y no se puede rescatar.
@@ -2372,7 +2372,7 @@ el propio SDK ya usa— los arregla a los tres.
   **indireccion por lectura** del residual (mutex + hash + `Arc` por lectura, 4608/query).
 - **Tests:** CERT 02 **2862/2862** (3 corridas), CERT 04 **59/59**, `certified_delete` **17/17**,
   audit **3061/3061**; snapshot de API **+16/-0** (aditivo).
-- **Task file:** [FIND-598](../../tasks/FIND-598.md)
+- **Task file:** [FIND-598](../../tasks/complete/FIND-598.md)
 
 ### FIND-598 (CERRADA): el p99 cifrado queda a la par del claro - el espejo descifrado cierra el gate del ADR-0057 §6
 
@@ -2406,7 +2406,7 @@ el propio SDK ya usa— los arregla a los tres.
   a los **dos** estados (cache 3/1/0 - espejo 0/0/0); pin nuevo
   `mirror_reflects_writes_and_appends` (reescritura de slot, append, tombstone); rustdoc **0** y
   clippy `-D warnings` **0** en los dos feature sets.
-- **Task file:** [FIND-598](../../tasks/FIND-598.md) · **Benchmarks:** [§22.8](../../../user/operations/BENCHMARKS.md)
+- **Task file:** [FIND-598](../../tasks/complete/FIND-598.md) · **Benchmarks:** [§22.8](../../../user/operations/BENCHMARKS.md)
 - **Ids:** `FIND-598`, `FIND-670`, `FIND-610`, `FIND-618`, `ADR-0057`
 
 ## FIND-804 - el docstring publicaba la composicion racy (cerrada, 2026-11-30)
@@ -2528,7 +2528,7 @@ el propio SDK ya usa— los arregla a los tres.
 - **Aporte a `FIND-917` (mismo fichero):** el `get_many` del `PostFilter` hidrataba toda la ventana (`min(budget, N)`, 40x la pagina) para quedarse el 20 %; ahora hidrata **en orden de rango y corta al llenar `top_k`** (chunks de `top_k`). Soak 300 turnos, dos corridas por variante: **15.707x / 18.749x -> 8.657x / 8.726x**, us/key **5.235 / 6.25 -> 2.886 / 2.909**. **No llega a la vara de FIND-917 (<=2x)**: a 315 claves el recuento por sesion es ~39 < 128 (margen 4x), asi que el sondeo se paga **por diseno** y el `records_for_namespace` O(namespace) es el residuo -otro dueno-. El contrato de `FIND-596` no se toca: `test_post_filter_partial_ann_window_triggers_exact_fallback` sigue verde.
 - **Verificado:** `cargo test -p vantadb --lib -- index cost_estimator` **406/406** (2 ignored); `sdk::search::vector::tests` **9/9**; `cargo nextest run -p vantadb --profile audit --build-jobs 2` **3083/3083** (4 skipped); `certified_delete` **17/17** (12 hilos); rustdoc `-D warnings` exit 0; `clippy -p vantadb --lib --tests -D warnings` exit 0; `rustfmt --check` de los dos ficheros OK.
 - **Test flaky cazado y causa arreglada (2026-11-30, review del carril `WIRE`):** `f915_the_cap_evicts_the_namespace_and_the_filter_field` pasaba 3 corridas y fallaba la 4ª en el mismo binario. Dos causas, las dos reales: (a) el fixture **nunca insertaba `FIELD_NAMESPACE`**, asi que esa asercion pasaba en vacio; (b) `cap_cardinality` desempataba con `min_by_key(|(_, m)| m.len())`, es decir **por orden de iteracion de un `HashMap`** (`RandomState` se re-siembra por proceso) ⇒ con `__vanta_namespace`, `color` y `session_id` empatados a 1 valor, el superviviente cambiaba entre corridas. Arreglo: la politica de expulsion pasa a **un solo dueno**, `cache::cap_cardinality_pairs`, con desempate `(len, nombre)`; los **cuatro** call sites delegan (insert, los dos de delete, y el rebuild de arranque). Efecto medido: el conjunto de campos que sobreviven deja de depender del hash — y `__vanta_namespace`, al ser el minimo alfabetico y re-sembrarse en cada insert, absorbe **todas** las rondas, asi que el campo del filtro ya **no** se pierde (efecto lateral, no buscado). Nuevo test `d1a_cap_cardinality_tie_break_is_the_field_name_not_the_map_order`: mismo dato insertado en orden inverso ⇒ mismos supervivientes. `cargo test -p vantadb --lib -- cost_estimator` **4/4 corridas verdes**.
-- **Task files:** [FIND-915](../../tasks/FIND-915.md), [FIND-916](../../tasks/FIND-916.md)
+- **Task files:** [FIND-915](../../tasks/complete/FIND-915.md), [FIND-916](../../tasks/complete/FIND-916.md)
 - **Ids:** `FIND-915`, `FIND-916`, `FIND-906`, `FIND-554`, `FIND-917`, `FIND-596`
 
 ### El indice expone cuantas veces se reconstruyo, sin leer un timestamp (`FIND-920`)
@@ -2564,7 +2564,7 @@ el propio SDK ya usa— los arregla a los tres.
 - **Medicion:** soak 300 turnos, **3 pares intercalados** con el mismo .pyd por lado → factor **10,34/9,06/9,46 → 4,29/4,77/4,72**; p50 en el ultimo checkpoint **3,61/3,26/3,78 → 1,65/1,71/1,76 ms**; µs/clave **0,0115 → 0,0052**. Recall **identico**: sha256 `09029e78e3467e6d` antes y despues, y `910a83e19f35d36b` en `--keys 100`.
 - **La vara ≤2× sigue sin alcanzarse, y no se fuerza:** queda **~1,5× por clave** (casi lineal). Pero el residuo ya no es una incognita: el ensamblado **lexico+RRF** es **0,80 ms de los 1,74 ms** de la consulta a 315 claves (**46 %**) y vive en `src/sdk/search/{mod,hybrid,lexical}.rs`, fuera de la zona. Nace `FIND-929`.
 - **Lo que NO se hizo, y es la decision correcta:** no se bajo el margen 4× "para que pase". Ese margen existe porque la puerta se salta el sondeo cuando las stats miden **esa** poblacion; bajarlo habria abierto la puerta donde nadie midio el daño.
-- **Task file:** [FIND-917](../../tasks/FIND-917.md) · **Nueva:** [FIND-929](../../tasks/FIND-929.md)
+- **Task file:** [FIND-917](../../tasks/complete/FIND-917.md) · **Nueva:** [FIND-929](../../tasks/FIND-929.md)
 
 ### Los flaky de imagen no compartian fichero: compartian el entorno del proceso (`FIND-924`)
 
@@ -2707,3 +2707,584 @@ el propio SDK ya usa— los arregla a los tres.
 - `FIND-1018`
 - `FIND-1019`
 - `FIND-1021`
+
+### Cierre proof-of-write (2026-12-08)
+
+- `FIND-972` — audit required por defecto + coste medido · `138e9a4e1` `3d7989698` `0ea250983` `c77c71c0a`
+- `FIND-973` — política de admisión + gates + `AdmissionToken` · `138e9a4e1` `88bc5fbea` `047079180` `8f7baaf6e`
+- `FIND-974` — clasificación contenido/instrucción · `c9782a0d9`
+- `FIND-975` — disparador automático de cuarentena · `88bc5fbea` `047079180`
+- `FIND-976` — ejemplo público 10 PASS + flujo e2e · `9d560f7a1` `e6941986c`
+- `FIND-307` — el recibo cita el `record_hash` del frame WAL · `b085a8fa2`
+- Plan `2026-12-04-proof-of-write`: T1-T11 ejecutadas; BENCHMARKS.md §31 publicada.
+
+### Cierre del indexador y JS (2026-12-10)
+
+- `FIND-1033` - accessor `Embedded::wal_records_written()` (contador real del coordinador, limites declarados) - `471820e38`
+
+- `FIND-1034` - registry de `AuditLogger` por path canonico: un head Merkle y un mutex de sink por fichero - `83671dd68` - `FIND-1096` (corte por rotacion, preexistente) registrada
+
+- `FIND-1088` - frescura al consultar (capa 1): `size+mtime` por file record, `code_status` avisa stale sin borrar ni re-indexar - `07af90ded`
+
+- `FIND-1073` - watcher en vivo (capa 2) en el server HTTP con debounce, shutdown limpio y sync incremental - `9156d96d2`
+
+- `FIND-1079` - imports sin resolver reintentados por pasada: la arista aparece cuando llega el target, sin re-indexar al importador - `7c441186a`
+
+- `FIND-1075` - sidecar de evidencia por arista (estrategia, candidatos, confianza; estado attached/stale/orphaned) - `09b49bff8`
+
+- `FIND-1076` - aristas calls reales desde el AST con callee resuelto y evidencia; references queda de respaldo - `3caebaeee` (+7,3 % medido en el pase real)
+
+- `FIND-1077` - aristas `tested_by` (test -> codigo) a 1 salto sobre las calls resueltas, con evidencia y ownership - `211c958e7`
+
+- `FIND-1072` - seleccion de tests por diff (`code_files files=`): walk inverso de imports + tested_by con fail-open explicito - `68d920898`
+
+- `FIND-1090` - import SCIP opcional: aristas con procedencia scip y confianza 1.0, mapeadas por rango - `34e432c4b`
+
+- `FIND-1068` - gramatica de Go (tree-sitter-go 0.25.0) cableada en el walk y detect_language; build de la gramatica 5,5 s - `efea4fdc6` `55548ba26`
+
+- `FIND-1071` - code_cycles (Tarjan iterativo sobre imports, absorbed bajo code_search); code_implementations en FIND-1098 - `010980c9a`
+
+- `FIND-1080` - bench release del indexador publicado (36,28 s primer pase / 149,7 ms re-index, 100 archivos) - `1437a6900` · review degradado con waiver del owner
+
+### FIND-1050: test cache_warming registrado y verde (9/9)
+- **Fecha:** 2026-12-12
+- **Objetivo:** activar cobertura dormida (tests/storage/cache_warming.rs sin [[test]]) y corregir sus dos supuestos podridos (vector cero de id 0; cache 11 vs 10).
+- **Resultado:** ✅
+- **Commit:** `f02e2016f` + cierre de bookkeeping
+
+### FIND-913: mojibake CP437 eliminado de src/ (116 lineas en 12 ficheros)
+- **Fecha:** 2026-12-12
+- **Objetivo:** decodificar UTF-8 mal leido como CP437 en comentarios y mensajes de test; detector por roundtrip = 0.
+- **Resultado:** ✅
+- **Commit:** 5fd9b771a + fix de la linea fuera de gate
+
+### FIND-1053: guard len==0 en AlignedBytes::zeroed (UB latente)
+- **Fecha:** 2026-12-12
+- **Objetivo:** alloc_zeroed con layout 0 es UB: early-return con dangling 4-alineado, Drop salta dealloc, test del contrato.
+- **Resultado:** ✅
+- **Commit:** 47cd5338d + ec366884c (nit del review)
+
+### FIND-1059: HashSet de visitados reciclado del pool por hilo
+- **Fecha:** 2026-12-12
+- **Objetivo:** eliminar 1 alloc/query en search_nearest reutilizando el set desde un pool thread-local acotado.
+- **Resultado:** ✅ (recall canonico identico 0.9046; delta p99 no reproducible por ruido >2x)
+- **Commit:** c4f19d8c5 + 030bc6e57 + b8a1b5f97
+
+### FIND-1045: el default Periodic ya no equivale a Always (threshold 128 por shard)
+- **Fecha:** 2026-12-13
+- **Objetivo:** Periodic sin umbral sincroniza cada 128 records por shard (medido ~100x el throughput de Always) con ventana de perdida escrita en las guias.
+- **Resultado:** ✅
+- **Commit:** 0c786f9b7 + 5c93c95b3 + df6cdfb5c
+
+### FIND-284: seccion critica de put_batch (DUR-03) - decision no-tocar documentada
+- **Fecha:** 2026-12-14
+- **Objetivo:** evaluar el angostamiento del purge_lock en put_batch_inner con medicion; cerrar con decision por evidencia
+- **Resultado:** ✅ (docs-only: task file con analisis por segmento + purge_lock en Regla 8 de concurrency-async, commit .opencode 17e67f7; 0 lineas Rust)
+- **Commit:** (local, ver RESULTADO de la tarea)
+
+### FIND-316: agregaciones avanzadas IQL (AVG/MIN/MAX/HAVING, GROUP BY multi-campo, paginacion de grupos)
+- **Fecha:** 2026-12-14
+- **Objetivo:** cerrar la superficie diferida de WIRE-13 con tests y rechazos loud coherentes
+- **Resultado:** ✅ AVG/MIN/MAX + HAVING post-agregacion + GROUP BY compuesto + LIMIT/OFFSET sobre grupos first-seen (fix de posicion del Limit en planner); AS OF pre-agregacion sigue rechazado loud (deuda FIND-316d); review adversarial 3 rondas approve degradado mismo-modelo (segunda revision independiente exigida antes de merge a main)
+- **Commit:** (local, ver RESULTADO de la tarea)
+
+### FIND-529: contrato loud del parser pineado a nivel statement
+- **Fecha:** 2026-12-14
+- **Objetivo:** tabla de casos del audit con `parse_statement(...).is_err()` + proptest acotado; los 2 pins de parse_query se conservan re-etiquetados.
+- **Resultado:** ✅
+- **Commit:** 69135a6ed
+
+### FIND-1054: unwinding del slot fjall sin UB (guard RAII, sin unsafe)
+- **Fecha:** 2026-12-14
+- **Objetivo:** un panic durante el compact no deja el slot `FjallInner` sin restaurar (antes: doble free posible); ahora `RwLock<Option<FjallInner>>` + `SwapGuard`.
+- **Resultado:** ✅
+- **Commit:** 961e9c239
+
+### FIND-1056: el scan de fjall suelta el RwLock antes de materializar
+- **Fecha:** 2026-12-14
+- **Objetivo:** clonar el Keyspace bajo guard (snapshot) y consumir el iterador fuera del lock; compact ya no espera a un scan largo.
+- **Resultado:** ✅
+- **Commit:** c063993c5
+
+### FIND-189: coste del hash-chain aislado con A/B medido
+- **Fecha:** 2026-12-14
+- **Objetivo:** medir el chain (SHA-256 102,5 ns, chain 127-223 ns) con A/B reproducible y decidir sin opt-out; la magnitud de la fila (+450-500 ns) quedó refutada.
+- **Resultado:** ✅
+- **Commit:** c40900a3b
+
+### FIND-215: allocator default decidido con medicion
+- **Fecha:** 2026-12-14
+- **Objetivo:** mimalloc -6,9% en p99 (< umbral 10%) -> se mantiene opt-in, con numeros en BENCHMARKS §11 y el criterio escrito.
+- **Resultado:** ✅
+- **Commit:** 1ec5da1e0
+
+### FIND-1052: politica de recovery cross-shard fijada (abort fail-closed, salvage opt-in)
+- **Fecha:** 2026-12-14
+- **Objetivo:** documentar y pinear que un hueco de shard aborta sin replay cruzado, con la envoltura exacta y el salvage manual existente.
+- **Resultado:** ✅
+- **Commit:** a32e22473
+
+### FIND-1035: fsync del WAL antes del checkpoint y sync en Drop de WalWriter
+- **Fecha:** 2026-12-14
+- **Objetivo:** que un corte de energia no pierda escrituras confirmadas cuyo checkpoint ya avanzo.
+- **Resultado:** ✅
+- **Commit:** ceccfe0c3
+
+### FIND-403: tests externos de utils y del REPL de tui
+- **Fecha:** 2026-12-14
+- **Objetivo:** cubrir el unico modulo sin referencia externa (tui) y la logica pura de utils, con humo de shred/skills.
+- **Resultado:** ✅
+- **Commit:** dd54b2d5c
+
+### FIND-494: dimensión del índice persistida en el formato VNDX
+- **Fecha:** 2026-12-15
+- **Objetivo:** persistir vector_dim como u64 trailing tras el bloque IVF (sin bump de versión; compat v8 en ambas direcciones) y restaurarla al reabrir sin barrido O(N), validada contra la dimensión parseada de los nodos.
+- **Resultado:** ✅
+- **Commit:** (este commit)
+
+### FIND-1060: clones evitables por insert eliminados (metadata prestada + mem::take)
+- **Fecha:** 2026-12-14
+- **Objetivo:** serializar la metadata KV desde un struct prestado y consumir el Vec staged del HNSW sin clonar; batch indicativo 54,9 s -> ~28-30 s.
+- **Resultado:** ✅
+- **Commit:** 2d9f2503f
+
+### FIND-1046: search de IVF/SCANN sin esperar al rebuild (ArcSwap)
+- **Fecha:** 2026-12-14
+- **Objetivo:** snapshot atomico {indice, built_at} con fast path sin lock; 0 locks de indice retenidos y AUDREP-09 verde.
+- **Resultado:** ✅
+- **Commit:** 0c3c5cfff
+
+### FIND-1040: remove_node del grafo en O(grado) con indice inverso
+- **Fecha:** 2026-12-14
+- **Objetivo:** owners target->listas como fuente unica; borrado 18x (10k) y 74x (50k) mas rapido, property test extendido.
+- **Resultado:** ✅
+- **Commit:** 0cfe18f11
+
+### FIND-1104: CLI de verify con resolve_shard_count y contrato testeado
+- **Fecha:** 2026-12-15
+- **Objetivo:** paridad estructural CLI-MCP en la resolucion de shards del WAL (nunca 0 shards) con test multi-shard.
+- **Resultado:** ✅
+- **Commit:** 279da9ab4
+
+### FIND-195: create-skill redacta el prompt y zeroiza copias de clave
+- **Fecha:** 2026-12-15
+- **Objetivo:** cerrar la fuga de PII del proxy al persistir y limpiar copias transitorias de claves (Zeroizing).
+- **Resultado:** ✅
+- **Commit:** e6ac987fe
+
+### FIND-1039: hold de insert_lock medido por segmento (HNSW ≈97.8%) — se mantiene el lock global
+- **Fecha:** 2026-12-16
+- **Objetivo:** atribuir el hold del `insert_lock` global en `insert_with_frame` con el harness versionado y decidir por segmento si alguno es liberable sin romper ERR-010.
+- **Resultado:** ✅ HNSW add ≈97.8% del hold (2.105 ms vs 0.045 ms sin HNSW), WAL ≈4%, piso vstore+KV+cache+lock ≈9 µs/op; fsync ≈0 y batching hoy 1.05× pareado (el 9.1× histórico no reproduce). Ningún segmento liberable: decisión (d) de ADR-0037 re-validada. 0 cambios de código de producción; grupo bench `find1039_hold` + BENCHMARKS §13.
+- **Commit:** (este commit)
+
+### FIND-1055: DiskANN: un RwLock<DiskAnnInner> atomico
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 72ba42e96
+
+### FIND-1103: erasure fisica re-medida: ya no reproduce (causa: FIND-1035)
+- **Fecha:** 2026-12-16
+- **Resultado:** ✅
+- **Commit:** 89bb79a3a
+
+### FIND-937: el gate relacional corre despues del decode; el bitset del header lo adelanta
+- **Fecha:** 2026-12-16
+- **Objetivo:** rechazar un candidato por la proyeccion del header ANTES de decodificar su metadata (mascara por filtros, una vez por pata), sin perder hits: `bitset == 0` (todo almacen publicado) y `mask == 0` nunca rechazan.
+- **Resultado:** `get_many_where(ids, mask, gate)`; header leido antes del payload con offset-only (`lookup_index_offset`). Medido con el arnes `--distinct --no-fill` (80 patas, 346 claves): payloads decodificados **4 725 -> 330** (-93 %), decode **84,3 -> 12,9 us/pata**, precio del header **+23 us/pata**, neto **-48,5 us/pata**. Recall `09029e78e3467e6d` identico antes y despues (re-medido al final). Review P2-01: **cambios aplicados** (un nodo mutado por IQL UPDATE conservaba el bitset viejo y la mascara lo rechazaba; `execute_update` ahora re-proyecta con `project_relational_field`, con test de regresion). 6 tests `find937` + 163 `sdk::search`.
+- **Commit:** (este commit)
+
+### FIND-671: ANN quality y determinismo (IVF ordenado, metric warn, m=32 medido)
+- **Fecha:** 2026-12-16
+- **Objetivo:** IVF construye igual con cualquier orden de inserts (sort por id antes del shuffle) y el perfil m=32 queda medido (0.9195 vs 0.8375 @ef=10).
+- **Resultado:** ✅
+- **Commit:** 7945e4c20
+
+### FIND-772: backfill idempotente de linaje + auditoria
+- **Fecha:** 2026-12-16
+- **Objetivo:** `lineage_audit --json` medible y `backfill_lineage` idempotente (~128 us/arista en probe de 2k records), sin backfill en reads.
+- **Resultado:** ✅
+- **Commit:** 838803d1d
+
+### FIND-685: CAS optimista (expected_version) en put/batch/MCP/HTTP
+- **Fecha:** 2026-12-17
+- **Objetivo:** conflicto de version tipado (409 / envelope MCP) y batch all-or-nothing, con dedup forzado a Off cuando hay CAS.
+- **Resultado:** ✅
+- **Commit:** d96b51db7
+
+### FIND-476: referencias a DIST-01.md reapuntadas a docs existentes
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 0c64465f2
+
+### FIND-687: deprecaciones con ventana; cli_server conservado como shim
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 86a24f717
+
+### FIND-175: telemetria local JSONL de los 3 eventos, red OFF por default y campos whitelisted
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 93900da0f
+
+### FIND-442: audit del Core Rust (VDB-02..08) — clamp de top_k, commit de txn inactiva, error de delete y techo del bitset
+- **Fecha:** 2026-12-17
+- **Objetivo:** cerrar el lote VDB-02..08 del ledger 2026-10-20: el SDK clampa `top_k`/window a `MAX_K` (VDB-05), `commit_transaction` de una txn inactiva devuelve `InvalidInput` sin escribir `Commit` (VDB-06), `delete` propaga el error de su sonda pre-delete (VDB-08) y el techo de 128 bits del bitset queda documentado con test (VDB-03); VDB-02 (refutada), VDB-04 (stale) y VDB-07 (no verificado) se cierran con veredicto.
+- **Resultado:** ✅
+- **Commit:** `fix: FIND-442 — audit del Core Rust (VDB-02..08)` (este commit)
+
+
+### FIND-460: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 43eda8157
+
+### FIND-462: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 90ffc824d
+
+### FIND-593: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 2cf7f2a33
+
+### FIND-182: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** b160cc24c
+
+### FIND-647: cierre del plan 6 con review P2-01
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** 6cd5c8fe9
+
+### FIND-444: arreglo de CI/repo cerrado (registro retroactivo)
+- **Fecha:** 2026-12-18
+- **Resultado:** ✅
+- **Commit:** n/a (arreglo registrado en el Backlog como MEDIDO antes de retirar su fila)
+
+### FIND-1057: StorageEngine 29 -> 21 campos en 2 sub-structs
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 4ef580b57
+
+### FIND-1107: EncryptionContext tipado con generacion y purga acotada
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 632adafcc
+
+### FIND-1106: atribucion de fsync (5,6% del coste de creacion) + Gate D propuesto
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** 731bfdb04
+
+### FIND-1105: insert_hnsw: techo declarado con atribucion (search_layer 73%, shrink 25%)
+- **Fecha:** 2026-12-19
+- **Resultado:** ✅
+- **Commit:** ca635065a
+
+### FIND-1111: HNSW insert wave 1 - especializacion const-generic del insert (3.72x, recall 0.9950)
+- **Fecha:** 2026-12-19
+- **Objetivo:** Bajar el hold de insert_lock en HNSW: la vista por slot sin locks no es sound in-zone (nodes pub, readers concurrentes, shards() tras raw-api); se implemento search_layer_impl<const INSERT> que monomorfiza vstore/mascara/acorn como constantes en el insert.
+- **Resultado:** ✅ Gate de velocidad superado (A/B b1_full 1.336 s -> 360 ms, 3.72x) con recall snapshot 0.9950 idéntico y determinismo 1.0000x3.
+- **Commit:** e4f32b98c
+
+### FIND-1112: HNSW insert wave 2 - SoA en memoria medido y revertido (SoA persistente bloqueado por API publica)
+- **Fecha:** 2026-12-19
+- **Objetivo:** Migrar el camino de insert a SoA en memoria (vecinos `[u32; M]` fijos + vectores contiguos) sin tocar el formato serializado v8/v9, con gate de velocidad (find1039_hold + hnsw_pure) y recall >= 0.9950.
+- **Resultado:** ? SoA persistente no implementable en la zona exclusiva (CPIndex struct literal en serialize/bytes.rs; HnswNode/NeighborVec publicos; rebuild paralelo). La variante local InsertNodeCache dio +13-15 % en find1039_hold pero -15 % en hnsw_pure/insert_10k => revert por Regla 9; recall 0.9950 x2 y determinismo 1.0000 x3 intactos; suites 454/454 lib, 3/3 storage, 8/8 quiesce, 9/9 compat_v090.
+- **Commit:** docs-only (este commit)
+
+### FIND-1110: wins baratos de HNSW insert medidos y revertidos
+- **Fecha:** 2026-12-19
+- **Objetivo:** prefetch cableado, pools de allocs y sin clones; gate: mejora fuera del ruido + recall intacto.
+- **Resultado:** ✅ (techo: +1,0% dentro de banda, revertido por Regla 9; prefetch bloqueado por API publica + modo Disabled)
+- **Commit:** cb9ddf15e
+
+### FIND-1109: scan_local_sources entrega HTML ya limpio al chunker
+- **Fecha:** 2026-12-20
+- **Objetivo:** enrutar el path por el registry (`Ingestor::render`) para que el worker no mande markup crudo al LLM ni gaste el budget de 28k.
+- **Resultado:** ✅
+- **Commit:** 07c5caaa1
+
+### FIND-648: read-only físico de fjall declarado upstream-blocked
+- **Fecha:** 2026-12-20
+- **Objetivo:** abrir la DB sin escritura; fjall 3.1.12 no expone modo read-only físico (lector-por-copia rechazado por rasgado/coste), con evidencia. 51/51.
+- **Resultado:** ✅ (bloqueado aguas arriba, declarado)
+- **Commit:** 3bd754793
+
+### FIND-672: la brecha de lectura publicada no se reproduce
+- **Fecha:** 2026-12-20
+- **Objetivo:** re-medir el bench BEIR: la brecha de lectura no se reproduce, la de escritura sí (7,7×); `candidate_k` explica ~49 % del p50; la calidad = fantasma.
+- **Resultado:** ✅
+- **Commit:** a410ab733
+
+### FIND-678: Support-Recall@k en graphrag_bench con soporte oro computable
+- **Fecha:** 2026-12-20
+- **Objetivo:** medir recall de soporte por hop con pins asserted: top-20 satura en hop 1 y la expansión en hop 2 (cap 100).
+- **Resultado:** ✅
+- **Commit:** 1ff9b8ad0
+
+### FIND-679: harness BEIR multi-dominio >10K con filtros y streaming
+- **Fecha:** 2026-12-20
+- **Objetivo:** dataset local mixto (18.732 docs) registrado y ACORN a N=20.000 con recall medido (0.6865 @10).
+- **Resultado:** ✅
+- **Commit:** 2e510b046
+
+### FIND-1108: ingestores pdf/docx sobre un seam ingest_bytes
+- **Fecha:** 2026-12-20
+- **Objetivo:** pdf-extract (META_PAGE real) y zip+quick-xml con caps anti-bomb; deps aprobadas por el owner en Gate D.
+- **Resultado:** ✅
+- **Commit:** 017d60165
+
+### FIND-1114: 3 fallas del perfil audit (DTO serde + schema + ruta TS) cerradas con evidencia
+- **Fecha:** 2026-12-21
+- **Objetivo:** re-medir el contrato de la fila (`cargo nextest run --profile audit -p vantadb --test sdk_serialization --test proptest_serialization_roundtrip`) antes de cerrarla: la fila la daba por 3 FAILED (2026-12-20: `test_memory_input_postcard_roundtrip`, `wire_schema_parity::ts_mirror_declares_same_wire_fields`, `wire_schema_parity::wire_dto_key_sets_match_canonical_schema`).
+- **Resultado:** ✅ 46/46 passed, 0 failed (28 de `sdk_serialization` + 18 de `proptest_serialization_roundtrip`; nextest run `5ce3a391`). Causa raíz de las 3 fallas, arregladas en `7611c14a0` (2026-12-21): (a) **defecto real de serialización del DTO `MemoryInput`** — `skip_serializing_if` en `quarantine_reason`/`quarantine_by` (introducido por `a8bdc976f`/FIND-280) rompía el roundtrip postcard y la paridad de claves JSON; se quitó el atributo (`src/sdk/types/record.rs:331,339`, código de producción); (b) **wire schema desactualizado** — faltaban `quarantine_reason`/`quarantine_by`/`expected_version` (`docs/api/wire-schema.json:52-63`); (c) **ruta del mirror TS en el test** — ahora `vantadb/ts/src/types.ts` (`tests/sdk_serialization.rs:412-419`). No fue un bug del motor (storage/engine): solo (a) tocó código de producción, y fue el serde del DTO del SDK. Deuda declarada (no arreglada acá): NaN con igualdad exacta en proptests (`arb_vanta_value_full` genera `any::<f64>()`, `tests/proptest_serialization_roundtrip.rs:71`, comparado con `assert_eq!`), redundancia de cobertura en `EdgeRecord` (`test_edge_record_json_roundtrip` `tests/proptest_serialization_roundtrip.rs:131` y `test_edge_record_json_roundtrip_int` `:719` — no es un duplicado exacto), `arb_query_result_full` bajo `#[expect(dead_code)]` (`tests/proptest_serialization_roundtrip.rs:624`), y el wire schema hand-written con drift latente (codegen diferido a slice 2 post-1.0).
+- **Commit:** `7611c14a0` (fix) + commit de este registro (retiro de la fila del Backlog)
+
+### FIND-1118: fsync real del vector store antes de avanzar el checkpoint
+- **Fecha:** 2026-12-21
+- **Objetivo:** que un power loss tras escribir `checkpoint_seq` no pierda páginas del vstore que el replay del WAL ya no vuelve a aplicar: `flush_locked` hacía solo msync (`File::flush`, que «stops at the OS page cache», `vfile_mmap.rs:155-157`). Ahora cada segmento del vstore recibe `sync_data()` (fsync) tras el msync y antes de `save_vector_index`/fsync del WAL/escritura del checkpoint; failpoint interno `vstore_sync_fail` disparado DESPUÉS del fsync para probar el orden. No hubo rename, así que el fsync de directorio (`sync_parent_dir`, no-op en Windows) no aplica. Test `flush_syncs_vector_store_before_advancing_checkpoint` (RED→GREEN) + control positivo; contrato del plan corregido a `--ignore-default-filter -E 'binary(durability_recovery) or binary(chaos_integrity) or binary(wal_resilience)'` → 21/21. Review P2-01 por `vanta-review`: APPROVE. Power-loss físico real queda para FIND-1123 (Plan 3).
+- **Resultado:** ✅
+- **Commit:** 8e3165286
+
+### CORE-03: evaluación de partición del core + ADR-0071 (solo evaluación)
+- **Fecha:** 2026-12-22
+- **Objetivo:** medir el core antes de decidir si partirlo: 298 ficheros / 195.090 L / 7,5 MB, 74 mods de primer nivel, 27 features, 6 clusters Leiden en el grafo repo-wide (0.6151-0.7445), gate acyclic rojo con primer ciclo NO estable (artefactos item-level), matriz de acoplamiento léxico y `cargo tree` (único dep de workspace: `vantadb-code`).
+- **Resultado:** ✅ ADR-0071 `proposed` con criterios C1-C7, 6 opciones preciadas y recomendación O1 (una crate hasta 1.0; orden post-1.0 si dispara un trigger medido: O5 adapters → O3 storage tras hoja `vfile` → O4 index → O2 kernel). Nunca: mover el registry de claves del core (ADR-0057:229), invertir `vantadb → vanta-memory` (ADR-0070:142), cortar por clusters, partir el contrato público sin paridad de re-export. Cero cambios de código (`git diff -- src` vacío). Review P2-01 por `vanta-review`: ronda 1 CHANGES (9 findings) → ronda 2 APPROVE. El owner decide.
+- **Commit:** este registro (retiro de la fila del Backlog)
+
+
+## MGR-17: GraphRAG multi-hop evaluado + capa causal-LLM especificada (2026-12-22)
+
+- **Objetivo:** evaluar el GraphRAG en 3 niveles y especificar la capa causal-LLM sin meter LLM en el core.
+- **Resultado:** OK support-recall 0.2500/0.3025/0.3025/0.3025 y reach 0.2500/0.5050/0.7550/0.7550 (hops 0-3, bench re-corrido; pins intactos). Hallazgo: la expansión alcanza soporte pero el ranking se satura en hops=2 -> el cuello es ranking (RES-16), no BFS. Coste: 894,8 tokens vs 210,2 del baseline (4,26x contexto por reach). Guard nextest nuevo pinnea la curva {0.25,0.50,0.75,1.00}. LongMemEval-S: GraphRAG 0.8489 vs RRF 0.8872 recall_all@5 (2 runs sin reconciliar: 0.1383 y 0.8489); LoCoMo multi-hop recall@10 0.7583. Capa causal-LLM = explicabilidad/procedencia (aristas propuestas por LLM con evidencia, adjudicadas, consultables why/consequences/counterfactual), NO inferencia causal estadística: vive en vanta-memory (política, LlmRunner:91) + vantadb-mcp (transporte), core solo tipa/traversal determinista; gated remote-inference/embed-local, default OFF, fallo -> pendiente. Slice LLM no construido (razón por evidencia: ADR-0070 accepted, MGR-08 dueño del dream) + 6 preguntas al owner. Contrato del score 0.6*seed+0.3*hop+0.1*degree pinneado por unit test.
+- **Review P2-01:** vanta-review ronda 1 cambios requeridos (4 cifras no reproducibles, latencias dependientes de máquina, DoD prematuro) -> corregidos -> ronda 2 APPROVE.
+- **Commit:** este registro (retiro de la fila del Backlog); trabajo en `1e18baeb9`
+
+### SCH-09: propiedades y ventana temporal (valid_at/invalid_at) en aristas
+- **Fecha:** 2026-12-23
+- **Objetivo:** añadir `properties` + ventana de validez a `Edge` sin un segundo breaking on-disk (ADR-0046 §D1c: envelope v2, nunca v3), copiando la ventana al par directo+reverse y cableando el filtro temporal del traversal.
+- **Resultado:** ✅ `Edge` gana 3 campos en memoria; su body postcard queda CONGELADO en 5 campos y la metadata viaja en un trailer `EdgeExt` versionado (magic `SCH9`, version 2) al final de `NodeMetadata` y `UnifiedNode` (un solo punto versionado, lectura v1→defaults). `Edge::mirror` hace estructural el invariante del par; `in_time_range` conserva `created_at_ms` y exige intersección de validez (legacy byte-idéntico). `EdgeRecord` expone los campos con serde defaults (wire-schema + EMBEDDED_SDK sincronizados). Contrato: 184/184; suite `-p vantadb` 3558 passed / 4 skipped; compat_v090 9/9; review P2-01 `vanta-review` 3 rondas → APPROVE.
+- **Commit:** este commit (local)
+
+## RES-16: Personalizacion query-aware del GraphRAG (2026-12-23)
+
+- **Objetivo:** integrar Personalized PageRank (HippoRAG-style) en el ranking de GraphRAG y medirlo.
+- **Resultado:** OK PPR con teleportacion = masa calibrada de seeds sobre el subgrafo de get_many. combined_score = 0.6*seed + 0.3*ppr + 0.1*degree (PPR reemplaza 1/(1+hop)). Medido con graphrag_bench: recall@20 en hops 2-3 0.3025 -> 0.5075 (+67.8%), reach intacto (0.2500/0.5050/0.7550/0.7550), latencia hops=3 1.393 -> 1.608 ms (budget <=5 ms). Sin simbolos publicos nuevos (GraphRagResult intacto, paridad 4 bindings). Limite declarado: corpus sintetico, no generalizado a corpus real.
+- **Review P2-01:** vanta-review contexto fresco -> APPROVE (premisa H-07 re-ejecutada, bench re-corrido).
+- **Commit:** `4b35d8d7e`
+
+## FIND-1120: contrato de garantias del WAL (2026-12-24)
+
+- **Objetivo:** declarar que se puede perder y que se puede leer por `SyncMode`, avisar al abrir con `Never`, unificar el cap de record escritor/lector (`MAX_WAL_RECORD_BYTES` = 10 MB) y decidir la politica de retencion de segmentos rotados.
+- **Resultado:** OK matriz de garantias + seccion de rotacion/retencion/purga en los docs de modulo de `src/wal.rs`; warn accionable en `open_impl` para `Never`; cap simetrico en `append`/`batch_append`/frame AEAD y en replay/recovery/verify (v3 y v5), con "oversized" distinguido de "corrupto" por razon/warn (sin variante nueva de `WalVerifyStatus` para no tocar `cli_handlers`); purga online diferida con techo (disco) y dueno (`FIND-1176`). Contrato 160/160; WAL con `encryption` 175/175 + 4/4 de los tests nuevos del cap AEAD. Review P2-01 por `vanta-review`: APPROVE (3 Low de cobertura + 3 nits de doc, aplicados).
+- **Commit:** este commit (local)
+
+## FIND-1121: recovery WAL con ruta unica y read_only pinneado (2026-12-24)
+
+- **Objetivo:** eliminar las dos rutas de recovery del WAL (loop inline en `recover_state` vs `ShardedWal::recover`), pinne la semantica de `read_only` (sin replay) y hacer determinista la resolucion de shards desde el sidecar.
+- **Resultado:** OK el loop de lectura vive solo en `ShardedWal::replay_records` (segmentos rotados + live, skip de checkpoint, guard ERR-011 antes de cualquier callback, orden causal FIND-354), consumido por `recover_state` y `recover` (adaptador test-only); la resolucion es `resolve_shard_count_with_default` = `max(sidecar, inferencia)` (monolitico -> 1, sidecar con bound 1024), compartida por writer, recovery, CLI y SDK; `read_only` sirve el estado con checkpoints y un registro durable sin checkpoint es invisible hasta un open writable (pin `read_only_open_does_not_replay_wal_records`, WAL byte-identico). Contrato 136/136 lib `test(/wal/)` + 9/9 `durability_recovery` (`--ignore-default-filter`); `cargo check --features encryption` OK. Review P2-01 por `vanta-review`: 1a vuelta CHANGES (sin defecto de codigo; build encryption sin confirmar, linea de contrato vacua, task file abierto, §6.9 faltante) -> 2a vuelta APPROVE.
+- **Commit:** este commit (local)
+
+## FIND-1123: crash de commit_transaction con oracle de prefijo acked (2026-12-24)
+
+- **Objetivo:** ejercitar con crash real la ventana apply -> marcador `Commit` de `commit_transaction` (WAL v2, RES-01), validando tras reopen KV, vstore (tombstones) y HNSW en los 3 `SyncMode` y en Windows (muerte = TerminateProcess).
+- **Resultado:** OK `crash_helper` gana modo `txn` (fase A inserts / fase B deletes en txn explícitas, `wal_shards: 1`, `SyncMode` parametrizable) que imprime `TX_BEGIN`/`ACK_I`/`TX_BEGIN_D`/`ACK_D` con flush por línea; nuevo `test_txn_crash_commit_window_prefix_oracle` (15 kills reales) con oracle tiered: `Always` exige todos los acks presentes y la txn en vuelo all-or-nothing (undo completo); `Periodic`/`Never` no exigen acked (el `BufWriter` del WAL puede perder el tail) y validan seguridad: ids ⊆ intentadas, KV/vstore/HNSW consistentes por id visible, irregularidad = un run contiguo + in-flight. El build anidado del helper se reemplaza por `CARGO_BIN_EXE_crash_helper` (causa raíz del `ignore` en Windows del 2º test, ahora habilitado y verde) y el census de vstore camina L0 verificando el stride del writer contra `write_cursor`. Hallazgo colateral ruteado: `FIND-1177` (`IndexPort::remove_node` no limpia vecinos del HNSW; `validate_index()` falla tras delete limpio) — preexistente, fuera de la zona, tolerado solo en esa clase. Contrato efectivo con `--ignore-default-filter`: el `default-filter` del profile `audit` excluye el target (`.config/nextest.toml:91`) y el `-E` se intersecta con él (`:198-200`), medido: la forma literal corre 0 tests. Review P2-01 por `vanta-review`: 1ª vuelta CHANGES-REQUIRED (solo documental: contrato literal vacío) -> corregido -> 2ª vuelta APPROVE.
+- **Commit:** este commit (local)
+
+## FIND-1122: sin fs2, el open writable falla cerrado en vez de abrir sin lock (2026-12-24)
+
+- **Objetivo:** `acquire_db_lock` devolvía `Ok(())` en silencio sin la feature `fs2` en ambas ramas (read_only y writer): un proceso writable abría la base sin ningún lock multi-proceso. Cerrar la capacidad ausente con error accionable en vez de ocultarla.
+- **Resultado:** OK `Error::Validation { field: "file_lock" }` (mismo patrón que `restore_requires_fs2`, `mod.rs:1098`) para todo open writable nativo sin `fs2`, ANTES de crear directorio o `.vanta.lock` (el test lo pinnea); exentos por decisión: `read_only` (shared-lock advisory, decisión declarada de la fila), wasm32 (sin proceso hermano; `fs2` no aplica) e InMemory (nunca llega a `acquire_db_lock`). Tests: `test_writable_open_without_fs2_fails_closed` + hermano `test_snapshot_restore_and_pending_open_require_fs2` reescrito en `snapshot_certification.rs` y módulo `no_fs2_lock_tests` en `init.rs`; los tests que abren DB writable quedan gateados tras `fs2` (sin fs2 no hay open writable). Contrato del plan con `--ignore-default-filter` (la forma literal corre 0 tests por el `default-filter`, `.config/nextest.toml:101`): 8/8 sin fs2; con fs2 el mismo target 45/45; lib no-fs2 3/3; clippy wasm32 y host `-D warnings` OK. Review P2-01 por `vanta-review`: APPROVE.
+- **Commit:** este commit (local)
+## FIND-1124: sección crítica de insert_lock — decisión medida de no tocar (2026-12-24)
+
+- **Objetivo:** decidir si la sección crítica del `insert_lock` global se puede acortar sin tocar la política de durabilidad, con bench before/after o spec razonada (acceptance del plan batch 3, Task 8).
+- **Resultado:** OK decisión medida de no tocar. La atribución del hold ya publicada (FIND-1039: 97.8 % inserción HNSW, ~4 % WAL append, fsync ~0, floor 9 µs/op) deja ≤4 % teórico fuera del HNSW; ADR-0037 rechazó la granularidad fina (5 invariantes load-bearing: ERR-010, topología HNSW, drain del batch, delete↔consolidate, checkpoint) y FIND-1110 intentó optimizar el término dominante: +1.0 % mediano → revertido por Regla 9. Los candidatos restantes dentro de `storage/engine/` (clone del record WAL fuera del guard, segundo drain no-op, fase de cache fuera del guard) suman ≤1 % del hold (estimación aritmética µs/ms, no medido) y caen dentro del ruido. Premisa re-medida: 290 ocurrencias de `insert_lock` en `src` (259 líneas) — la fila decía 213, stale (ya re-basado por el Paso 0 del plan). Bench `bench_concurrent` baseline registrado (mixed_rw insert 224-574/s t1 con dispersión ±44 %, muy por encima del techo ≤4 % ⇒ el instrumento no puede certificar un cambio de esa magnitud); contrato nextest `concurrency_primitives`+`durability_recovery` 15/15 con `--ignore-default-filter` (el default-filter del profile audit excluye `durability_recovery`), fmt y clippy OK.
+- **Commit:** este commit (local)
+
+## FIND-1127: update de nodo en HNSW — re-link de vecindad sin desinsertar (2026-12-24)
+
+- **Objetivo:** `add()` sobre un id existente sobrescribía bitset/vector/offset in-place y retornaba `Ok` sin tocar el grafo: el nodo conservaba las aristas seleccionadas para su vector VIEJO. Medido con `flat_threshold: None` a escala de certificación (5000×64d): recall@10 0.9980 de baseline → **0.6120** tras actualizar todos los nodos.
+- **Resultado:** OK `validate_node` retorna `NodeWrite` y decide el re-link comparando la vista del grafo del vector ANTES del overwrite; `relink_node` re-corre por capa la fase de conexión de un insert (descenso desde el entry point, `search_layer_insert`, top-M, reverse links, `set_neighbors` + inline cache) SIN remover el nodo de `nodes`: FIND-831 intacto (la entry sobrevive a un rollback de txn), `total_nodes`/`max_layer`/entry point/nivel del nodo sin cambios, y un lector lock-free nunca ve el nodo ausente. `keep_last_inbound` preserva INV-024 M-8 y no re-añade targets borrados (FIND-1177). Recall@10 tras update: **0.6120 → 0.9970** (baseline 0.9980). Contrato: `hnsw_recall_certification` 5/5 con `--ignore-default-filter` (la forma literal corre 0 tests: `.config/nextest.toml:70`), `graph::tests` 79/79, lib 3130/3130, clippy `--all-targets -D warnings` y fmt OK. Review P2-01 por `vanta-review` (contexto fresco): ronda 1 APPROVE con 4 recomendaciones aplicadas (el early-return de `ep == id` era un no-op real) → ronda 2 APPROVE con los mutantes re-producidos por el revisor.
+- **Commit:** este commit (local)
+
+## FIND-1128: parámetros de query cuantizada en HNSW - decisión medida de no cablear (2026-12-24)
+
+- **Objetivo:** decidir si los parámetros `q_1bit`/`q_3bit` que viajan de `index_port` a `nearest.rs` se cablean hasta el scoring o se retiran.
+- **Resultado:** OK no cablear. Los parámetros mueren en `search_nearest_with_metric`: `search_layer`/`fast_similarity` nunca los reciben (`git log -S q_1bit` sobre esas partes → 0). Binary/Turbo son storage-only: `insert_hnsw`/`insert_hnsw_with_level` las guardan con listas vacías sin tocar entry point ni capas (`core.rs:488-518,659-689`) y `relink_node` retorna temprano (`:825-830`), así que no hay candidato alcanzable en el grafo que puntuar; el flat scan las escanea y las descarta por NaN (`flat.rs:29-50,73`). 0 productores de vectores Binary/Turbo (`rabitq_quantize`/`turbo_quant_quantize` solo en tests; el governor solo hace SQ8; `fwht` solo en tests). El retiro es breaking de API pública (`public-api.txt:3769,3946,4050,8837`) y `DEPRECATIONS.md` exige ≥1 MINOR: queda declarado en deuda. Se implementó lo máximo verificable: guard de ancho en las ramas Binary/Turbo (`Some` con ancho distinto → NaN centinela, antes score plausible truncado) + pin de que un nodo Binary no es alcanzable en el grafo ni con query cuantizada. Contrato: 75/75 (baseline 73 + 2); lib index+quantization 356/356; fmt/clippy OK; docs coverage 0 gaps. Review P2-01 por `vanta-review` (contexto fresco): APPROVE (1 Low de redacción aplicado).
+- **Commit:** este commit (local)
+## FIND-1134: pipeline post-plan único de SELECT y QUERY (2026-12-24)
+
+- **Objetivo:** `execute_select` no aplicaba `filter_low_confidence_summaries` mientras `execute_query` sí: el mismo summary almacenado se devolvía u ocultaba según el spelling de la query.
+- **Resultado:** OK unificado en `finish_read` (confianza → valid-time, el orden que QUERY ya tenía), usado por ambas ramas; consts `LOW_CONFIDENCE`/`SUMMARY_TYPE` (antes `0.4` y `"SemanticSummary"` literales) y guard de fila sintética (`SYNTHETIC_ROW_ID`) para que los agregados no se intercepten. Tests: paridad SELECT/QUERY (incluye proyección), orden (observable vía warning capturado) y agregados (`COUNT(*)` global y `GROUP BY type` + pin directo del guard). Contrato `executor::tests` 76/76; lib 3135/3135; clippy/fmt OK; `docs/api/IQL.md:377-378,386-390` sincronizado. Review P2-01 por `vanta-review` (contexto fresco): APPROVE.
+- **Commit:** b54f9b986
+
+## FIND-1125: read-guard del vstore en la búsqueda HNSW — decisión medida (2026-12-24)
+
+- **Objetivo:** decidir si el `l0.read()` que `PhysicalVectorSearch::open` retiene durante todo `search_nearest` se puede acortar sin reintroducir materialización, con bench before/after o spec medida (acceptance del plan batch 3, Task 12).
+- **Resultado:** OK decisión medida. El guard cubre exactamente la búsqueda y es necesario: `read_full_vector_shared` plaintext devuelve un borrow del mmap atado a `&File` (invariante del guard), y el recorrido lee el store por nodo durante toda la travesía. Sonda temporal de `vstore0` (revertida) en `mixed_rw/t1`: 15 250 adquisiciones = 15 250 inserts, espera marginal media **1 780 µs** por adquisición (48 % >1 ms, máx 13.7 ms) contra 0.1 µs sin búsquedas concurrentes → **82 % del tiempo de pared del writer** esperando el read-guard (insert rate 459/s). Acortar por-nodo exige `VectorStoreAccess::with_store` en `index_port` (símbolo público nuevo → Gate D) + `LockedVectorStore` en storage, fuera de la zona exclusiva de la fila y con review de arquitectura de locks: se escala como `FIND-1179` con GO del owner. Premisa re-medida: 2 sitios de producción del guard (`physical_plan/vector.rs:219`, `sdk/api/search.rs:57`); los `sdk/search/vector.rs:315,1187,1282` del plan son `cardinality_stats` en tests, no vstore. Bench baseline `bench_concurrent` (read_only t1 488 QPS p50 1.76 ms; mixed t1 insert 213-622/s, mediana 484) y `hnsw_recall_ef` (recall@10 0.988 @ ef100, 0.997 @ ef200) registrados; contrato nextest `--lib physical_plan index::search` 152/152; fmt y clippy OK.
+- **Commit:** este commit (local)
+
+## FIND-1129: IVF/SCANN perezoso - pico de rebuild medido y metrica IVF corregida (2026-12-24)
+
+- **Objetivo:** medir el pico p99 del primer query tras escrituras en los backends IVF/SCANN perezosos (`alternate.rs:35-64,92-124`), corregir la metrica del backend (la fila afirmaba `nlist=√n`; el codigo usa `⌊√n⌋+1`, `:47`) y el mapeo del tag de metrica al deserializar el IVF (`ivf.rs:498-501` mapeaba `≠1` a Cosine aunque `:421` serializa SparseDot=2).
+- **Resultado:** OK decision medida. Seccion nueva en `benches/ivf_bench.rs` (guard `VANTA_BENCH_LAZY_ONLY`) sobre un `CPIndex` real N=10k D=128 k=10: IVF steady p50 133.0-209.8 µs / p99 411.0-2159.2 µs, recall@10 0.343, vs 1er query tras 1 escritura 1355-1413/1381-1424 ms (k-means completo, nlist=101) -> el pico es ~1e4x el p50; SCANN steady p50 4189.5-4253.9 µs / p99 7263.3-12423.8 µs, recall@10 0.956-0.973, vs 1er query 17.4-19.6/19.8-22.2 ms (re-add O(N)+SQ8) -> en mezcla read-heavy el costo dominante de SCANN es el query (alloc por candidato en `scann.rs:164-171,216-223`, ruteado como FIND-1180), no el rebuild. Se mantiene el rebuild perezoso: IVF/DiskANN/ScaNN estan congelados (EXPERIMENTAL_FEATURES.md § Explicitly frozen) y un rebuild incremental es feature nueva con cambio de semantica de recall; FIND-1046 ya dejo lock-free el fast path. Limitaciones declaradas: bounds SQ8 crecen online sin re-cuantizar codigos (scann.rs:79-100), ScannIndex no serializa (FUT-14), semilla 42 (FUT-24). Fix de metrica: `0=>Cosine,1=>Euclidean,2=>SparseDot,_=>None` + tests de roundtrip de las 3 metricas y tag desconocido; formato on-disk intacto. Doc de `IvfConfig.nlist` corregida (default 100, clamp [1,n], lazy √n+1). Contrato: nextest `-E 'test(ivf) or test(scann)'` 56/56; `cargo build --release --bench ivf_bench -j 1` OK (RUST_MIN_STACK=33554432); fmt y clippy `--all-targets -D warnings` OK; docs coverage 0 gaps.
+- **Commit:** el commit local de cierre que incluye este archivo (FIND-1129)
+
+## FIND-1130: flat scan con top-k acotado en vez de ordenar todo (2026-12-24)
+
+- **Objetivo:** `finalize_flat_results` materializaba todos los scores y los ordenaba completos (`sort_unstable_by`) para truncar después a `top_k`: O(n log n) donde alcanza O(n) promedio. Dos call sites comparten la función: `flat_search` (DashMap) y `FlatIndex::search`.
+- **Resultado:** OK `select_nth_unstable_by(top_k)` + `truncate` + sort solo de los k sobrevivientes, bajo un orden total nuevo `rank_flat_results` (score DESC, id ASC entre empates: el mismo de `NodeSimMin::Ord` del path HNSW, `graph/types.rs`). «Resultados idénticos» = mismo multiconjunto de scores que el sort completo (qué id caía en un empate del borde nunca estuvo especificado: `sort_unstable` sobre una iteración de `DashMap`) + top-k exacto canónico. Se preserva el orden de operaciones (NaN fuera y conversión Euclidean antes de seleccionar: la conversión es monótona) y `top_k == 0` devuelve vacío sin particionar en ambos call sites. Tests: empates pinneados (finalize y end-to-end vía `FlatIndex`), equivalencia contra la referencia de sort completo para k ∈ {0,1,3,10,512,1012,1013,1014} × {Cosine, Euclidean} con NaN/±0.0/negativos, y top-k = prefijo del ranking completo con N=20 000 (> `flat_threshold` default 10k). Medición release N=1M k=10 (harness `#[ignore]` `flat_topk_measurement_large_n`, min de 3 rondas alternadas, `cargo test --release -p vantadb --lib -- flat_topk_measurement --ignored --nocapture`): sort completo 57.58 ms → 13.61 ms = **4.23×**; baseline pre-cambio de las mismas columnas 61.32/52.11 ms y control post-cambio 57.58 ms (52–61 ms entre corridas), el delta lo excede. Contrato: `--lib index::flat` 15/15 y `--test dimension_mismatch` 7/7 (la forma literal de un solo comando intersecta el filtro y corre 0 de esos 7: contrato partido en dos); clippy `--all-targets -D warnings` y fmt OK; docs coverage 0 gaps. Review P2-01 por `vanta-review` (contexto fresco): APPROVE, con 1 Medium (contrato inerte) y 3 Low (contadores del task file, precisión del doc de «idénticos», claim OCR sin artefacto) corregidos; nit del orden de rondas declarado como limitación. El reviewer re-corrió la lib completa: 3142/3142 passed, 3 skipped.
+- **Commit:** este commit (local)
+
+## FIND-1133: filtros del SDK en IQL (valid_window, min_confidence, cuarentena, supersesión) (2026-12-24)
+
+- **Objetivo:** dar sintaxis IQL a los 4 filtros de vista del SDK (`valid_window`, `min_confidence`, `include_quarantined`, `exclude_superseded`) con semántica exacta (no dos `AS OF`, defaults no invertidos, `min_confidence` ≠ intercepción fija 0.4), tests de equivalencia IQL↔SDK y doc.
+- **Resultado:** OK cláusula `VALID FROM <a> TO <b>` · `MIN CONFIDENCE <c>` · `KEEP|HIDE QUARANTINED` · `KEEP|HIDE SUPERSEDED` (una vez cada una, en la cola antes de `LIMIT`/`OFFSET`, sobre FROM/MATCH/SELECT; IQL v5, `IQL_VERSION_MIN_MEMORY_FILTERS`). Ausente = sin filtro (compat); `HIDE QUARANTINED`/`KEEP SUPERSEDED` son los defaults del SDK (nombres invertidos documentados). AST: `MemoryFilters` (value object) en `Query`/`SelectStatement`; executor `finish_read` → `filter_memory_view` (solapamiento half-open, piso de confianza con la normalización v1/v2 del SDK, cuarentena, supersesión con `invalid_at <= now` leído una vez); `SYSTEM_METADATA_FIELDS` extendido con `__vanta_namespace`/`__vanta_quarantined_at_ms`/`__vanta_superseded_by` para que `FETCH` no desactive los filtros (clase FIND-552). Equivalencia: 7 tests sobre `Embedded` real comparando `db.list` contra `db.query` (ventana solapada vs dos probes, confianza, cuarentena, supersesión con y sin link, composición, SELECT) + pins de normalización v1 y de proyección en el executor. Contrato: `--test logic_suite` 35/35 (el target real es `logic_suite`, no `logic`), `-E 'test(parser)'` 203/203, lib `test(memory_filter)` 19/19; suite completa `-p vantadb` 3620/3620 (excluido `tests/storage_guard.rs:100` → FIND-1178, ajeno); fmt/clippy `--all-targets -D warnings` OK; `cargo check --workspace --all-targets` OK; docs gates OK y `validate-docs-coverage` 0 gaps. Review P2-01 por `vanta-review` (contexto fresco): ronda 1 REQUEST CHANGES (1 Required: brazo `invalid_at <= now` sin pin independiente; 2 Optional; 4 Nits) → fixes (test con `ForgetMode::Soft` verificado por mutación, openapi v5, mensaje de duplicado) → ronda 2 **APPROVE**.
+- **Commit:** este commit (local)
+
+## FIND-1131: `min` en un único espacio de similitud entre ANN/refine y entre métricas (2026-12-24)
+
+- **Objetivo:** `min = <score>` (IQL, dominio `[0,1]`) cortaba dos escalas distintas: refine puntúa siempre cosine (`vector.rs:390`), ANN puntúa con la métrica del índice (Euclidean: `-distancia ≤ 0`, `nearest.rs:223-228`) y con filtro relacional todo `~` va a refine (`planner.rs:577-610`): con índice Euclidean, `min > 0` descartaba TODO en ANN (hasta el match exacto) y la misma query con filtro relacional filtraba por cosine.
+- **Resultado:** OK `min` queda definido sobre cosine similarity para toda métrica. Path Cosine bit-idéntico (misma comparación, mismo score). Si la métrica ≠ Cosine, los candidatos ANN (≤ top_k, misma ventana y mismo `ensure_materialization_cap`) se conservan en `open` y se re-escoran en `next` con la MISMA llamada de refine (`VectorRepresentations::cosine_similarity`); la ANN sigue seleccionando y rankeando con la métrica del índice (no se re-rankea). Rango `[0,1]` consolidado en `api::scores` (`MIN_SIMILARITY`/`MAX_SIMILARITY`/`is_valid_min_score`, usado por `grammar.rs:107`). Docs: `IQL.md` § `~` ahora dice que el piso es cosine en todas las ramas y que la métrica solo decide candidatos/orden ANN. Tests: `vector_min_euclidean_index_search_and_refine_agree` (instala un índice real y asserta `distance_metric() == Euclidean`; compara conjuntos ANN vs refine para `min ∈ {0.0,0.5,0.9}`; RED observado antes del fix: `min=0` ANN `[1]` vs refine `[1,2,3]`), `vector_min_cosine_index_search_and_refine_agree` y `vector_min_score_domain_is_the_unit_interval`. Contrato `-E "test(parser) or test(vector)"` 434/434 (re-ejecutado por el revisor); fmt/clippy `--all-targets -D warnings` OK; docs gates exit 0; validate-docs-coverage 0 gaps. Review P2-01 por `vanta-review` (contexto fresco): APPROVE. Decisión de espacio: A (cosine unificado) sobre B (normalizar por métrica: `min` seguiría dependiendo de la métrica y del filtro relacional) y C (rechazar `min` en índices no-cosine: rompe queries aceptadas).
+- **Commit:** este commit (local)
+
+## FIND-1132: validación de dimensión/finitud en el path IQL (2026-12-24)
+
+- **Objetivo:** el path IQL no validaba dimensión ni finitud del vector (solo el SDK): `PhysicalVectorSearch::open` pasaba el vector del embedder a `search_nearest` (0 filas silenciosas vía el centinela NaN que `nearest.rs` descarta) y `INSERT`/`UPDATE ... VECTOR` escribían a storage sin chequeo (el índice registra la primera dimensión y acepta las demás en silencio).
+- **Resultado:** OK validación en los entry points IQL con la regla del SDK reusada: `validate_query_vector` (finitud con el mismo wording + `sdk::serialization::validate_vector_dimension`) en `PhysicalVectorSearch::open` (dimensión de `IndexPort::vector_dimension`, FIND-411) y en `PhysicalVectorRefine::open` (dimensión solo cuando el planner la provee vía `with_index_dimension`; el path filtrado `Scan → Filter → Refine` no tiene ANN y el refine era el único entry point), y `validate_write_vector` en `execute_insert` (vector explícito o auto-embebido) y `execute_update` antes de `storage.insert`. Zero-norm queda como caso distinto (warn + vacío, AUDREP-55: no es error de validación); NaN/±Inf → `InvalidInput`; mismatch → `DimensionMismatch { expected, got }`; sin panic en ningún caso. Tests: 6 en `vector.rs` (NaN/±Inf, mismatch de search, zero-norm vacío sin error, refine NaN, refine mismatch, cadena search+refine), 4 en `executor.rs` (INSERT/UPDATE × mismatch/no finito, con el rechazo probado como no-persistente y RED observado neutralizando la validación) y 2 de integración en `dimension_mismatch.rs` por `db.query`; el test del planner `vector_filtered_path_rejects_mismatched_query_dimension` con control positivo 2d y RED observado retirando el wiring. Contrato: `--test dimension_mismatch` 9/9, `--lib -E 'test(vector)'` 239/239; lib completa 3172/3172; `logic_suite` 35/35; fmt y clippy `--all-targets -D warnings` OK; docs coverage 0 gaps. Review P2-01 adversarial por `vanta-review` (contexto fresco): ronda 1 REQUEST CHANGES (1 Required: el path filtrado no tenía ANN que validara; 2 Optional; 2 Nits) → Finding 1 cerrado, doc aclarada, `FIND-1181` registrado por `INSERT MESSAGE` → ronda 2 **APPROVE**.
+- **Commit:** este commit (local)
+
+## FIND-1150: endurecimiento del backend Fjall (`swap_and_reopen`, errores con `source`, `read_dir`) (2026-12-26)
+
+- **Objetivo:** hacer reversible `swap_and_reopen` con fsync de directorio y rollback ante error/panic, eliminar errores aplanados `io::Error::other` preservando `source`, propagar errores de `read_dir` y documentar la copia en `get()`.
+- **Resultado:** OK `SwapProgress` + backup hermano `.{db}.fjall_compaction_bak_{pid}` + `sync_dir` POSIX (no-op Windows) + rollback pre-`reopen` en `catch_unwind` + `warn!` sobre backups previos/otros PIDs + limpieza de `tmp_path` tras rollback completo; 22 sitios de producción migrados a `Error::Backend(ChainedError::with_source(...))` (0 `io::Error::other` en prod; `read_only`/`DatabaseBusy` intactos); `get()` documentado (`src/backend.rs:284`). Tests: `backends::fjall` default **18/18**, `--features failpoints` **22/22** (incl. rollback y panic mid-swap), `clippy -D warnings` 0. Review P2-01 adversarial: ronda 1 `REQUEST_CHANGES` (1H/2M/3L) → ronda 2 **`APPROVE`**.
+- **Commit:** fa6dc38de (local, sin push)
+
+## FIND-1151: log warn-once y métrica en recuperación de poison locks (2026-12-26)
+
+- **Objetivo:** eliminar la recuperación silenciosa en `src/sync_ext.rs` preservando el contrato B2b sin pánicos ni overhead en el camino sano.
+- **Resultado:** OK `#[cold] fn record_poison_recovery` con `POISON_RECOVERY_COUNT: AtomicU64`, `POISON_WARNED: AtomicBool` (warn una sola vez por proceso) y `POISON_RECOVERIES_PROM` bajo `#[cfg(feature = "prometheus")]`. Tests `recovers_from_poison`/`sync_ext` **9/9**, `clippy -D warnings` 0, `cargo check --features prometheus` OK, API pública intacta. P2-01 `APPROVE`.
+- **Commit:** 0db801616 (local, sin push)
+
+## FIND-1152: paginación real por cursor keyset en `Scannable` y `PhysicalScan` (2026-12-26)
+
+- **Objetivo:** eliminar la materialización completa de la partición `Default` en `FjallBackend::scan` y `PhysicalScan`, sin romper los 6 impls ni `FIND-567`/`FIND-524`.
+- **Resultado:** OK método default `Scannable::scan_page` (`pub(crate)`) + overrides nativos en `FjallBackend` (`Keyspace::range(Bound::Excluded(cursor))`, snapshot fresco por página, `RwLock::read` liberado antes de materializar), `EncryptedBackend` (evita regresión `O(N²/1024)`), `InMemoryBackend` y `RocksDbBackend`; guardia `first <= prev || last <= prev` en `PhysicalScan::fill_batch` + `ensure_materialization_cap`. Tests **38/38**, `clippy -D warnings` 0. Review P2-01: ronda 1 `REQUEST_CHANGES` (1H/2M/3L) → ronda 2 **`APPROVE`**.
+- **Commit:** bae8af127 (local, sin push)
+
+## FIND-1153: split de `StorageEngine` (`snapshot.rs` + `GovernorsState`) y diagnóstico `cargo-modules` (2026-12-26)
+
+- **Objetivo:** continuar el split de `StorageEngine` sin mover locks (orden `concurrency-async.md:54`) y diagnosticar `cargo modules dependencies -p vantadb --lib --acyclic`.
+- **Resultado:** OK `src/storage/engine/mod.rs` **2417 → 931 L** (extraído `snapshot.rs`, 1525 L, sin cambios de lógica ni API pública); god files `src/**/*.rs` >2000L **18 → 17** totales (**16 → 15** no vacías); campos directos de `StorageEngine` **21 → 20** (`GovernorsState`, 7/7 locks intactos). Documentado `BND-03X2` en `BOUNDARIES.md` (self-edges no deterministas de `cargo-modules 0.27.0` sin distorsionar `crypto.rs` y sin encubrir el ciclo real `sdk <-> executor`). Tests `storage::engine` **467/467**, `clippy -D warnings` 0. Review P2-01 adversarial: **`APPROVE`**.
+- **Commit:** ae05b6095 (local, sin push)
+
+## Post-Batch-4 Hotfix: visibilidad `is_pending_restore_tmp` bajo `encryption` (2026-12-26)
+
+- **Resultado:** OK `pub(super) fn is_pending_restore_tmp` en `src/storage/engine/snapshot.rs:307` y `#[cfg(feature = "encryption")] use self::snapshot::is_pending_restore_tmp;` en `src/storage/engine/mod.rs:27` (corrige build de `vanta-proxy` con `encryption` y evita warning `unused_imports` bajo `fs2` solo).
+- **Commit:** 589c10410 (+ ajuste `cfg` en 5d9653fa6, local, sin push)
+
+## Post-Batch-4 Fix 2: recuperación automática de backups huérfanos en `FjallBackend::open()` (2026-12-26)
+
+- **Objetivo:** mitigar power-loss duro mid-`compact()` sin romper layout `v0.9.0`, evitando rollback silencioso sobre escrituras post-compactación (`FIND-343`).
+- **Resultado:** OK marcador durable `.vanta_swap_state` (`in_progress` / `committed` / `phase2_unsynced`) vía `write_atomic_unique`, fail-closed ante múltiples backups o estados ambiguos/faltantes, barrera `read_only` (`FIND-632`) intacta, precondición `.vanta.lock` documentada, 5 unit tests. `rustfmt`, `clippy -D warnings` 0, `backends::fjall` default **25/25**, `--features failpoints` **29/29**. Review P2-01: ronda 1 `REQUEST_CHANGES` (crítico post-commit/unsynced) → ronda 2 **`APPROVE`**.
+- **Commit:** 5d9653fa6 (local, sin push)
+
+## Post-Batch-4 Fix 3: ruptura del ciclo real `sdk <-> executor` (2026-12-26)
+
+- **Objetivo:** eliminar las aristas `executor -> sdk` (y `node -> sdk`) preservando al 100 % la API pública.
+- **Resultado:** OK extraídos `src/node/memory_schema.rs` y `src/node/tsfmt.rs` (`pub(crate)`), re-exports exactos en `src/sdk/serialization/{mod,tsfmt}.rs`, `field_value_canonical_repr` con test de paridad (13 variantes), `BOUNDARIES.md` actualizado. `rg -n "crate::sdk" src/executor.rs` → **0 hits**; `rg -n "crate::(sdk|executor)" src/node/` → **0 hits** en código; `clippy -D warnings` 0, `nextest` **357/357**. P2-01 `APPROVE`.
+- **Commit:** 8757b96d3 (local, sin push)
+
+## Post-Batch-4 Fix 4: verificación live `--features prometheus` y test `RocksDbBackend::scan_page` (2026-12-26)
+
+- **Resultado:** OK `cargo nextest run --profile audit -p vantadb --lib --features prometheus --build-jobs 2 -E 'test(sync_ext)'` → **10/10 passed** (incluye `poison_recovery_increments_prometheus_counter`). Añadido `test_rocksdb_scan_page_cursor_progression_and_limits` en `src/backends/rocksdb_backend.rs` (`rustfmt --check` 0; pendiente ejecución Linux CI). P2-01 estático `APPROVE`.
+- **Commit:** 6ec8f40a8 (local, sin push)
+
+### FIND-1154: cotas anti-OOM y overflow-safety en deserialización, locks y WAL tail
+- **Fecha:** 2026-12-26
+- **Objetivo:** acotar `read_lock_metadata`, proteger `from_raw_parts`/`vector_layout` contra overflow, añadir caps de 128 MiB en `text_index.rs` y `version_history.rs` sin acoplar capas, y acotar copia en `wal.rs::quarantine_corrupt_tail`.
+- **Resultado:** ✅ `MAX_LOCK_METADATA_BYTES = 64 KiB` + `checked_posix_pid` (`lock.rs`), `checked_vector_byte_len` + `Error::VectorLenOverflow` (`ops.rs`), `MAX_TEXT_INDEX_ENTRY_BYTES` (`text_index.rs`), `MAX_VERSION_SNAPSHOT_BYTES` (`version_history.rs`), `src.take(MAX_WAL_RECORD_BYTES)` (`wal.rs`; `MAX_WAL_RECORD_BYTES` ya unificado por `FIND-1120`). Tests `nextest` **263/263**, `clippy -D warnings` 0, `cargo check --features encryption,fs2` 0. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
+- **Commit:** `683767df9` (local, sin push)
+
+### FIND-1155: HNSW diversidad real, esquema compacto CSR `u32` v1, `auto_tune` por instancia, repair vía `owners` y clamp `visited.reserve`
+- **Fecha:** 2026-12-26
+- **Objetivo:** resolver U-28/U-29/U-30/U-32/U-34 en `src/index/` sin romper `CPIndex::nodes` ni `tests/api/public-api.txt` (decisión A2).
+- **Resultado:** ✅ Algorithm 4 diversidad real (`ef=100` Recall@10 `0.9880 → 0.9975`, `ef=50` QPS `514 → 1072` **+108.6%**, Criterion `ef=20` **−65.47%**), `HnswNeighborIndex` con slots `u32` + `Header::schema_version = 1` backward-compatible con v0 (v8/v9), `AutoTune::active`/`ef_if_active` con fallback a `AutoTune::current_ef()` (evita regresión en `src/sdk/search/vector.rs`), `repair_orphan_links_using_owners` con `slot_table` estrictamente hoja, y `visited_reserve_capacity` clamped a `MAX_K * 3`. `nextest` **341/341**, `clippy -D warnings` 0, `public-api.txt` vacío. Review P2-01 adversarial (waiver A1): Ronda 1 `REQUEST_CHANGES` (3 High, 4 Medium, 2 Low) → Ronda 2 **`APPROVE`**.
+- **Commit:** `9155e3806` (local, sin push)
+
+### FIND-1156: IQL — deudas de documentación, `PROFILE` warn y tests `PhysicalTextFilter`
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir rutas falsas en `docs/api/IQL.md`, emitir `tracing::warn!` cuando `PROFILE keyword/vector` descarta cláusulas, documentar `WITH TEMPERATURE`/agregados y cubrir `PhysicalTextFilter`.
+- **Resultado:** ✅ `IQL.md:11,834-836` corregidas (`grammar.rs`/`lexer.rs`/`mod.rs`; conservada `:703` real), `op = "iql_profile"` warn en `planner.rs:460-486` (+3 tests), 10 tests `#[cfg(test)]` en `physical_plan/filter.rs`, `full_vector_from_bytes` NO renombrado (precedente `FIND-545`), 3 sub-ítems ya resueltos verificados. `test(parser)` **203/203**, `fuzz_proptest` **11/11**, `filter/profile` **14/14**, `clippy -D warnings` 0, `check-docs`/`check-links` 0. Review P2-01 adversarial (waiver A1): **`APPROVE`**.
+- **Commit:** `eb7c1f59b` (local, sin push)
+
+### FIND-1167: benchmarks — clasificación 27/27, dedupe `gen_f32`, `param_sweep` y docs
+- **Fecha:** 2026-12-26
+- **Objetivo:** clasificar los 11 benches sin workflow, eliminar los 6 `generate_vectors` duplicados, documentar RAM de `canonical_p99`, evitar panic en `param_sweep` y actualizar `BENCHMARKS.md`.
+- **Resultado:** ✅ `common::gen_unit_f32` delegando en `gen_f32` (`rg fn generate_vectors benches/` **6 → 0**), `traverse_graph_bfs_10k` en `vfile_search.rs`, `param_sweep::try_load_dataset` sin panic, `hybrid_rrf_recall` sintético aditivo (techo `beir-scifact` 5,183 docs), `FIND-666` (`1024` Zipf) intacta, `BENCHMARKS.md` §11/§26/§30 actualizado (`27/16`, `11` sin workflow, handoffs `FIND-1169`/`FIND-1172`/`U-142`/`U-149`). `cargo check --benches`, `clippy --benches -D warnings`, 9× `cargo bench --no-run` EXIT=0. Review P2-01 (waiver A1): **`APPROVE`**.
+- **Commit:** `3127a7b51` (local, sin push)
+
+### FIND-1168: observabilidad (`MatchedPath`, `MS_BUCKETS`) y hot paths (`cache_warmer`, `get_many_where`)
+- **Fecha:** 2026-12-26
+- **Objetivo:** acotar cardinalidad HTTP con `MatchedPath`, alinear `http_buckets()` con `MS_BUCKETS`, reducir lookups en `CacheWarmer::record_co_access` y eliminar allocs/clones evitables en `get_many_where` sin romper `UnifiedNode`, `public-api.txt` ni `prometheus` opt-in.
+- **Resultado:** ✅ `http_buckets()` alineado a `MS_BUCKETS` (0 hits `exponential_buckets`, `is_finite()` verificado, doc comments `method, route`), `metric_route_label` con `MatchedPath` + fallback `"<unmatched>"` (test afirma `after > before` en `("GET", "<unmatched>", "404")`; desviación Risk Register documentada), single `Entry` match en `record_co_access` (`warm_us` **-50.9%..-55.3%**, `fresh_us` **-20.4%..-38.2%**) + `#[tracing::instrument]` debug en `decay()`, `[u8; 16]` solo en misses + `hnsw.contains_node(id)` en no-legacy + paridad AEAD restaurada en rama legacy (`vstore.node_bytes(local_off)?`, plaintext zero-alloc mmap). `nextest` **55/55** (`prometheus`), **8/8** (`server,prometheus`), **20/20** (sin `prometheus`), `clippy -D warnings` y `rustfmt` exit 0. Review P2-01 adversarial R2 (waiver A1): **`APPROVE`**.
+- **Commit:** `b8d82e4a0` (local, sin push)
+
+### MEMG-22: procedencia multi-fuente por campo (`property_sources`, Opción B `B6-A1`)
+- **Fecha:** 2026-12-26
+- **Objetivo:** añadir `pub property_sources: BTreeMap<String, String>` a `MemoryRecord` y `MemoryExportLine` (`serde default` + `skip_serializing_if`), persistencia en `__vanta_property_sources` (reservado) con cotas y unión determinista en `merge_record_inner` sin tocar `src/sdk/merge.rs`.
+- **Resultado:** ✅ helpers `track_property_source` / `with_property_source` / `property_source`, `validate_property_sources` (`≤256` entradas, clave `≤256 B`, valor `≤1024 B`, sin vacía ni `\0`), `get_property_sources_field` con `tracing::warn!` en JSON inválido o tipo no-string, unión estrictamente en `MergeDecision::Store` (no-write estricto en `KeepExisting`/`Unchanged`), `SnapshotRecord` V2 postcard congelado documentado, `MEMORY_INTERCHANGE_FORMAT.md` actualizado y 6 snapshots `insta` actualizados. `fmt` 0, `clippy -D warnings` 0, **95/95** integración, **18/18** unitarios, **9/9** `public_api` limpio. Drift pre-existente de `public-api.txt` aislado en `c8b5b720f`. Review P2-01 Adversarial R2 (waiver `B6-A4`): **`APPROVE`**.
+- **Commit:** `c300a7be5` (local, sin push)
+
+### FIND-1182: fix de aridad en `BackendKvCrypto::open` (`kv_crypto.rs:1427`) y re-verificación `vantadb --lib`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1182](../../tasks/complete/FIND-1182.md)
+- **Objetivo:** quitar el tercer argumento sobrante `, None` introducido por `bae8af127` (`FIND-1152`) en el test de `src/backends/kv_crypto.rs:1427`, desbloqueando `cargo check --workspace --tests` y `cargo nextest run --profile audit -p vantadb --lib`.
+- **Resultado:** ✅ `cargo fmt --check` exit 0, `cargo check --workspace --tests` exit 0 (`2m 31s`), `cargo clippy -p vantadb --all-targets -- -D warnings` exit 0 (`1m 33s`), `cargo nextest run --profile audit -p vantadb --lib` **`3224 passed, 3 skipped`** (`103.037s`, run ID `75fe6e5a-c656-4cf4-802e-9d7900c92415`). Cero fallos ocultos en Batches 4–6. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `46d00664d` (local, sin push)
+
+### FIND-1178: `storage_guard` adaptado al cap `MAX_WAL_RECORD_BYTES` (`skip_wal: true` + pin WAL)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1178](../../tasks/complete/FIND-1178.md)
+- **Objetivo:** restaurar `tests/storage_guard.rs` tras `FIND-1120` (`MAX_WAL_RECORD_BYTES = 10_000_000 < 128 MiB`) manteniendo cobertura E2E del guard de lectura (`get(9)` → `"exceeds"`) y fijando el rechazo WAL en `insert()`.
+- **Resultado:** ✅ `batch_insert_with_opts` + `skip_wal: true` para el nodo `Cold` >128 MiB, nuevo test `oversized_write_guard_insert_rejects_over_wal_cap` y comentarios actualizados. `cargo nextest run --profile audit -p vantadb --test storage_guard oversized_write_guard` **`3 passed, 0 skipped`** (`4.768s`), `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `a14bbe206` (local, sin push)
+
+### FIND-1181: validación de vector en `execute_insert_message` (`src/executor.rs`)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1181](../../tasks/complete/FIND-1181.md)
+- **Objetivo:** cerrar la tercera frontera de validación vectorial (`FIND-1132`) en `execute_insert_message` con la misma política `Err` que `INSERT`/`UPDATE`.
+- **Resultado:** ✅ `execute_insert_message_with_vec` invoca `validate_write_vector` (`4` líneas en `src/executor.rs`: `:727,:856,:897,:1016`), test determinista `test_execute_insert_message_validates_provider_vector` (`NaN`, `INFINITY`, 2D válido, mismatch 3D) sin `remote-inference`. `nextest` **`30 passed`** (default) y **`8 passed`** (`--features remote-inference`), `fmt` y `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `d4b5a6cc9` (local, sin push)
+
+### FIND-1180: scoring SQ8 sin alloc `Vec<f32>` en SCANN (`src/index/scann.rs`)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1180](../../tasks/complete/FIND-1180.md)
+- **Objetivo:** eliminar la materialización `Vec<f32>` por candidato en `approximate_distance`/`full_distance` y precomputar `query_norm` en `ScannIndex::search`.
+- **Resultado:** ✅ helper único `score_sq8_code` con reconstrucción al vuelo (`orig_norm_sq: Option<f32>`). `ivf_bench` (`N=10000, D=128, k=10`, `recall@10 = 0.964` idéntico): SCANN steady **p50 `4145.4 → 2842.3 µs` (-31.4%)**, **p99 `10704.9 → 9527.2 µs` (-11.0%)**, build **`25.02 → 21.15 ms` (-15.5%)**. `nextest` **`30 passed`**, `fmt` y `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `9d4f97ae8` (local, sin push)
+
+### FIND-1177: eliminación de vecinos huérfanos en `IndexPort::remove_node`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1177](../../tasks/complete/FIND-1177.md)
+- **Objetivo:** evitar referencias muertas en HNSW al borrar nodos vía `IndexPort::remove_node` (delete limpio y undo de recovery) preservando firma pública (`public-api.txt:3754`).
+- **Resultado:** ✅ extraído `pub(crate) fn remove_node_checked(&self, id: u128) -> bool` en `src/index/graph/core.rs`, delegado `IndexPort::remove_node` en `src/index/port_impl.rs`, eliminado workaround en `tests/storage/crash_injection.rs`. `remove_node` **`4/4 passed`**, `crash_injection` **`3/3 passed`** con `validate_index()` estricto (`hnsw_hard_validation_certification` 1K `1.0000`, 10K `0.9980`, timeout 180s en 50K debug). `clippy -D warnings` exit 0. Review P2-01 Fast: **`APPROVE`**.
+
+### FIND-1176: purga online segura de segmentos WAL rotados
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1176](../../tasks/complete/FIND-1176.md)
+- **Objetivo:** habilitar purga online crash-safe de segmentos `<shard>.wal.<millis>` preservando `checkpoint_seq`, `verify_shard_counts`, soporte `wal-shipping` multi-shard, WAL cifrados v5 y pinning de snapshots.
+- **Resultado:** ✅ sidecar atómico `<base>.purged` (`write`+`sync_all`+`rename`+`sync_parent_dir` estrictamente antes de `remove_file`, `Err` ruidoso ante corrupción/desalineación), `ShipMarker.shipped_by_shard` con comparación numérica `u128` por prefijo y filtro estricto contra sidecars, `open_rotated_reader` con `WalKey`, `WalSnapshotPin` RAII en `create_snapshot_inner`, `total_durable_record_count() -> Result<u64>` con lock de shard y `purge_rotated_wal_segments`. `nextest` default **`233/233`**, `wal_sharded`/`wal_shipping` **`56/56`**, `--features wal-shipping` **`8/8`**, `clippy --all-targets -D warnings` y `fmt --check` exit 0. Review P2-01 Adversarial R2: **`APPROVE`**.
+- **Commit:** `0400d0cc1` (local, sin push)
+
+### FIND-1179: read-guard de `vstore` acortado por batch en búsqueda HNSW (`VectorStoreAccess`)
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1179](../../tasks/complete/FIND-1179.md)
+- **Objetivo:** eliminar la inanición del writer en búsquedas concurrentes (`FIND-1125`: 82% de espera) adquiriendo `vstore.read()` por batch de candidatos en lugar de retenerlo todo `search_nearest`, preservando zero-copy (`FIND-598`) y evitando deadlock AB-BA.
+- **Resultado:** ✅ `VectorStoreAccess`, `LockedVectorStore`, `StorageEngine::vector_store_access`, `IndexPort::search_nearest_with_access`, `IndexReader::search_nearest_with_access`, `search_layer_with_access` (guards `DashMap` liberados antes de `with_store`, guardia `h.id == m.id` contra aliasing por compactación concurrente, `header_checked` y skip en tombstones), callers migrados (`physical_plan/vector.rs`, `sdk/api/search.rs`, `benches/bench_concurrent.rs`) y `tests/api/public-api.txt` aditivo. `bench_concurrent`: read-only `t=1` `606.5 → 607.1 QPS`; `mixed_rw/t1` Insert Rate `111.1–274.5 → 163.2–482.7 /s`, QPS `+5.5%`, p99 `-15.4%`; `mixed_rw/t4` Insert Rate **`99.3–101.2 → 626.5–894.4 /s` (6.3×–8.8×)** (QPS lectores `-10.3%` por writer activo). `hnsw_recall_ef`: `ef=100` `0.9940`, `ef≥200` `1.0000`. `nextest` **`178/178`** (con `compact_layout_bfs` concurrente), `public_api` **`9/9`**, `clippy --all-targets -D warnings`, `fmt --check` y `validate-docs-coverage.ps1` (`0 gaps`) exit 0. Review P2-01 Adversarial R2: **`APPROVE`**.
+- **Commit:** `d15e74980` (local, sin push)

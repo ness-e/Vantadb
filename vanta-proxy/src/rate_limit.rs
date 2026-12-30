@@ -1,9 +1,11 @@
 //! In-process rate limiter (D24: no Redis, D35: default 60 req/min).
 //!
-//! Sliding window of 60s keyed by `space_id×model` (specification parity:
-//! redis-store.ts:324-326 bucket dimension). Thread-safe via a single Mutex
-//! over the window map; fail-open when the mechanism is degraded (Vanta memory engine
-//! guard.ts:40-51): degraded → allow + warn log, never block the wire.
+//! Sliding window of 60s keyed by `user_id×space_id×model` (FIND-1146:
+//! scoped to the authenticated identity, not client-supplied headers alone).
+//! Thread-safe via a single Mutex over the window map; fail-open on upstream
+//! `5xx` outages (Vanta memory engine guard.ts:40-51): degraded → allow + warn
+//! log, never block the wire. Upstream `429` never flips degraded (disabling
+//! our limiter during a `429` amplifies the storm).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -32,6 +34,16 @@ struct Bucket {
     hits: VecDeque<u64>,
 }
 
+/// Composite bucket key scoped by authenticated identity + space + model.
+/// Structured fields eliminate delimiter-collision bugs from untrusted
+/// `space_id` / JSON `model` values.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct BucketKey {
+    user_id: String,
+    space_id: String,
+    model: String,
+}
+
 /// In-process sliding-window limiter. Local-first by design (D37 accepted:
 /// state is lost across instances — single-instance deployment).
 pub struct RateLimiter {
@@ -39,7 +51,7 @@ pub struct RateLimiter {
     window_ms: u64,
     /// Conscience flag (D24/Vanta memory engine guard.ts): true → allow everything + warn.
     degraded: AtomicBool,
-    buckets: Mutex<HashMap<String, Bucket>>,
+    buckets: Mutex<HashMap<BucketKey, Bucket>>,
     /// Total 429 decisions ever returned (monotonic, `/snapshot` telemetry).
     hits: AtomicU64,
 }
@@ -51,15 +63,18 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn bucket_key(space_id: &str, model: &str) -> String {
-    // Unit separator: cannot appear in header-derived ids.
-    format!("{space_id}\u{1f}{model}")
+fn bucket_key(user_id: &str, space_id: &str, model: &str) -> BucketKey {
+    BucketKey {
+        user_id: user_id.to_string(),
+        space_id: space_id.to_string(),
+        model: model.to_string(),
+    }
 }
 
 /// Drop a fully-expired bucket if any, else the bucket whose oldest hit is
 /// stalest (empty buckets sort first). Single linear scan, only on the
 /// insert that overflows the cap — steady state pays nothing.
-fn evict_oldest_bucket(buckets: &mut HashMap<String, Bucket>, now: u64, window_ms: u64) {
+fn evict_oldest_bucket(buckets: &mut HashMap<BucketKey, Bucket>, now: u64, window_ms: u64) {
     let victim = buckets
         .iter()
         .min_by_key(|(_, b)| {
@@ -106,13 +121,14 @@ impl RateLimiter {
         self.degraded.load(Ordering::Relaxed)
     }
 
-    /// Consume one slot for (`space_id`, `model`) if under the limit.
+    /// Consume one slot for (`user_id`, `space_id`, `model`) if under the limit.
     ///
     /// Fail-open contract (guard.ts:40-51): a degraded mechanism allows the
     /// request through with a warning instead of failing the wire.
-    pub fn check(&self, space_id: &str, model: &str) -> RateDecision {
+    pub fn check(&self, user_id: &str, space_id: &str, model: &str) -> RateDecision {
         if self.is_degraded() {
             tracing::warn!(
+                user_id = %user_id,
                 space_id = %space_id,
                 model = %model,
                 "rate-limiter degraded — allowing request (fail-open)"
@@ -130,7 +146,7 @@ impl RateLimiter {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let key = bucket_key(space_id, model);
+        let key = bucket_key(user_id, space_id, model);
         if !buckets.contains_key(&key) && buckets.len() >= MAX_BUCKETS {
             evict_oldest_bucket(&mut buckets, now, self.window_ms);
         }
@@ -160,18 +176,19 @@ impl RateLimiter {
     }
 }
 
-/// Consecutive upstream failures (429/5xx) that flip the limiter into
-/// degraded (PRX-01, decisión 6).
+/// Consecutive upstream failures (`5xx`) that flip the limiter into
+/// degraded (PRX-01, decisión 6; FIND-1146: `429` never degrades).
 pub const DEGRADED_ENTER_FAILURES: u32 = 3;
 /// Consecutive upstream successes (< 400) that recover out of degraded
 /// (PRX-01, decisión 6).
 pub const DEGRADED_EXIT_SUCCESSES: u32 = 5;
 
-/// Upstream health tracker (PRX-01 S4): observes upstream HTTP statuses and
-/// tells the caller when to flip [`RateLimiter::set_degraded`].
-/// - failure = 429 or 5xx → failures+=1, successes reset
-/// - success = status < 400 → successes+=1, failures reset
-/// - neutral = other 4xx → no state change (streaks preserved)
+/// Upstream health tracker (PRX-01 S4 + FIND-1146): observes upstream HTTP
+/// statuses and tells the caller when to flip [`RateLimiter::set_degraded`].
+/// - failure = `5xx` → failures+=1, successes reset
+/// - success = `status < 400` → successes+=1, failures reset
+/// - neutral = `4xx` (including `429`) → no state change (streaks preserved;
+///   an upstream `429` must never disable our own limiter and amplify the storm)
 ///
 /// Atomics shared via `Arc` across tasks: a lost race only delays the flip
 /// by one observation — acceptable for a heuristic flag.
@@ -192,7 +209,7 @@ impl UpstreamHealth {
     /// should enter degraded, `Some(false)` when it should recover,
     /// `None` otherwise (idempotent past the threshold — safe to re-apply).
     pub fn observe(&self, status: u16) -> Option<bool> {
-        if status == 429 || (500..600).contains(&status) {
+        if (500..600).contains(&status) {
             self.successes.store(0, Ordering::Relaxed);
             let failures = self.failures.fetch_add(1, Ordering::Relaxed) + 1;
             return (failures >= DEGRADED_ENTER_FAILURES).then_some(true);
@@ -259,19 +276,19 @@ mod tests {
     fn sliding_window_blocks_excess_and_sets_retry_after() {
         let rl = RateLimiter::new(3);
         assert!(matches!(
-            rl.check("sp1", "gpt-x"),
+            rl.check("u1", "sp1", "gpt-x"),
             RateDecision::Allowed { remaining: 2 }
         ));
         assert!(matches!(
-            rl.check("sp1", "gpt-x"),
+            rl.check("u1", "sp1", "gpt-x"),
             RateDecision::Allowed { remaining: 1 }
         ));
         assert!(matches!(
-            rl.check("sp1", "gpt-x"),
+            rl.check("u1", "sp1", "gpt-x"),
             RateDecision::Allowed { remaining: 0 }
         ));
         assert!(matches!(
-            rl.check("sp1", "gpt-x"),
+            rl.check("u1", "sp1", "gpt-x"),
             RateDecision::Limited {
                 retry_after_secs: 1..
             }
@@ -281,8 +298,8 @@ mod tests {
     #[test]
     fn limited_response_carries_429_retry_after_and_ratelimit_headers() {
         let rl = RateLimiter::new(1);
-        let _ = rl.check("s", "m");
-        let decision = rl.check("s", "m");
+        let _ = rl.check("u1", "s", "m");
+        let decision = rl.check("u1", "s", "m");
         let resp = limited_response("s", "m", 1, decision);
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         let h = resp.headers();
@@ -311,7 +328,10 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 let mut allowed = 0usize;
                 for _ in 0..CHECKS {
-                    if matches!(rl.check("shared", "model-a"), RateDecision::Allowed { .. }) {
+                    if matches!(
+                        rl.check("u1", "shared", "model-a"),
+                        RateDecision::Allowed { .. }
+                    ) {
                         allowed += 1;
                     }
                 }
@@ -328,14 +348,23 @@ mod tests {
         rl.set_degraded(true);
         assert!(rl.is_degraded());
         for _ in 0..10 {
-            assert!(matches!(rl.check("d", "m"), RateDecision::Allowed { .. }));
+            assert!(matches!(
+                rl.check("u1", "d", "m"),
+                RateDecision::Allowed { .. }
+            ));
         }
         // Recovering the conscience restores enforcement.
         rl.set_degraded(false);
-        assert!(matches!(rl.check("d", "m"), RateDecision::Allowed { .. }));
-        assert!(matches!(rl.check("d", "m"), RateDecision::Allowed { .. }));
         assert!(matches!(
-            rl.check("d", "m"),
+            rl.check("u1", "d", "m"),
+            RateDecision::Allowed { .. }
+        ));
+        assert!(matches!(
+            rl.check("u1", "d", "m"),
+            RateDecision::Allowed { .. }
+        ));
+        assert!(matches!(
+            rl.check("u1", "d", "m"),
             RateDecision::Limited {
                 retry_after_secs: 1..
             }
@@ -345,10 +374,60 @@ mod tests {
     #[test]
     fn different_space_or_model_gets_independent_bucket() {
         let rl = RateLimiter::new(1);
-        assert!(matches!(rl.check("a", "m1"), RateDecision::Allowed { .. }));
-        assert!(matches!(rl.check("a", "m1"), RateDecision::Limited { .. }));
-        assert!(matches!(rl.check("a", "m2"), RateDecision::Allowed { .. }));
-        assert!(matches!(rl.check("b", "m1"), RateDecision::Allowed { .. }));
+        assert!(matches!(
+            rl.check("u1", "a", "m1"),
+            RateDecision::Allowed { .. }
+        ));
+        assert!(matches!(
+            rl.check("u1", "a", "m1"),
+            RateDecision::Limited { .. }
+        ));
+        assert!(matches!(
+            rl.check("u1", "a", "m2"),
+            RateDecision::Allowed { .. }
+        ));
+        assert!(matches!(
+            rl.check("u1", "b", "m1"),
+            RateDecision::Allowed { .. }
+        ));
+    }
+
+    #[test]
+    fn different_user_id_gets_independent_bucket() {
+        let rl = RateLimiter::new(1);
+        assert!(matches!(
+            rl.check("user-a", "sp1", "gpt-x"),
+            RateDecision::Allowed { remaining: 0 }
+        ));
+        assert!(matches!(
+            rl.check("user-a", "sp1", "gpt-x"),
+            RateDecision::Limited { .. }
+        ));
+        assert!(matches!(
+            rl.check("user-b", "sp1", "gpt-x"),
+            RateDecision::Allowed { remaining: 0 }
+        ));
+        assert!(matches!(
+            rl.check("user-b", "sp1", "gpt-x"),
+            RateDecision::Limited { .. }
+        ));
+    }
+
+    #[test]
+    fn separator_in_space_or_model_cannot_collide_buckets() {
+        let rl = RateLimiter::new(1);
+        assert!(matches!(
+            rl.check("u1", "a\u{1f}b", "c"),
+            RateDecision::Allowed { remaining: 0 }
+        ));
+        assert!(matches!(
+            rl.check("u1", "a", "b\u{1f}c"),
+            RateDecision::Allowed { remaining: 0 }
+        ));
+        assert!(matches!(
+            rl.check("u1\u{1f}a", "b", "c"),
+            RateDecision::Allowed { remaining: 0 }
+        ));
     }
 
     #[test]
@@ -357,10 +436,19 @@ mod tests {
         // and deterministic: 20ms window, wait 30ms.
         let mut rl = RateLimiter::new(1);
         rl.window_ms = 20;
-        assert!(matches!(rl.check("t", "m"), RateDecision::Allowed { .. }));
-        assert!(matches!(rl.check("t", "m"), RateDecision::Limited { .. }));
+        assert!(matches!(
+            rl.check("u1", "t", "m"),
+            RateDecision::Allowed { .. }
+        ));
+        assert!(matches!(
+            rl.check("u1", "t", "m"),
+            RateDecision::Limited { .. }
+        ));
         std::thread::sleep(Duration::from_millis(30));
-        assert!(matches!(rl.check("t", "m"), RateDecision::Allowed { .. }));
+        assert!(matches!(
+            rl.check("u1", "t", "m"),
+            RateDecision::Allowed { .. }
+        ));
     }
 
     #[test]
@@ -368,32 +456,47 @@ mod tests {
         let rl = RateLimiter::new(2);
         assert_eq!(rl.limit(), 2);
         assert_eq!(rl.hits_total(), 0);
-        let _ = rl.check("s", "m");
-        let _ = rl.check("s", "m");
+        let _ = rl.check("u1", "s", "m");
+        let _ = rl.check("u1", "s", "m");
         assert_eq!(rl.hits_total(), 0, "allowed decisions don't count");
-        let _ = rl.check("s", "m");
-        let _ = rl.check("s", "m");
+        let _ = rl.check("u1", "s", "m");
+        let _ = rl.check("u1", "s", "m");
         assert_eq!(rl.hits_total(), 2, "each 429 decision counts");
     }
 
-    // PRX-01 S4 (RED): upstream health — 3×429/5xx → degraded, 5×éxito → recover.
+    // PRX-01 S4 + FIND-1146: upstream health — 3×5xx → degraded, 5×éxito → recover;
+    // 429 is neutral and must NEVER trip degraded.
 
     #[test]
-    fn three_consecutive_failures_trip_degraded() {
+    fn three_consecutive_5xx_trip_degraded() {
         let h = UpstreamHealth::new();
         assert_eq!(h.observe(503), None);
-        assert_eq!(h.observe(429), None);
+        assert_eq!(h.observe(502), None);
         assert_eq!(h.observe(500), Some(true));
     }
 
     #[test]
-    fn neutral_4xx_preserves_streaks() {
+    fn consecutive_429_never_trip_degraded() {
+        let h = UpstreamHealth::new();
+        for _ in 0..10 {
+            assert_eq!(h.observe(429), None, "upstream 429 must never degrade");
+        }
+    }
+
+    #[test]
+    fn neutral_4xx_including_429_preserves_streaks() {
         let h = UpstreamHealth::new();
         assert_eq!(h.observe(503), None);
         assert_eq!(h.observe(500), None);
         assert_eq!(h.observe(400), None, "neutral touches nothing");
+        assert_eq!(h.observe(429), None, "429 neutral touches nothing");
         assert_eq!(h.observe(499), None, "neutral touches nothing");
-        assert_eq!(h.observe(500), Some(true), "streak survived neutrals");
+        assert_eq!(h.observe(500), Some(true), "5xx streak survived neutrals");
+        for _ in 0..4 {
+            assert_eq!(h.observe(200), None);
+        }
+        assert_eq!(h.observe(429), None, "429 must not count as success");
+        assert_eq!(h.observe(200), Some(false), "5th success recovers");
     }
 
     #[test]
@@ -434,15 +537,16 @@ mod tests {
 
     #[test]
     fn status_boundaries_classify_per_spec() {
-        // éxito = status < 400; fracaso = 429 o 5xx; resto neutral.
+        // éxito = status < 400; fracaso = 5xx; resto (incl. 429) neutral.
         let h = UpstreamHealth::new();
         assert_eq!(h.observe(399), None, "399 is success (streak 1)");
         assert_eq!(h.observe(400), None, "400 neutral");
         assert_eq!(h.observe(428), None, "428 neutral");
+        assert_eq!(h.observe(429), None, "429 neutral (never degrades)");
         assert_eq!(h.observe(430), None, "430 neutral");
-        assert_eq!(h.observe(429), None, "429 failure (streak 1)");
+        assert_eq!(h.observe(500), None, "500 failure (streak 1)");
         assert_eq!(h.observe(599), None, "599 failure (streak 2)");
-        assert_eq!(h.observe(500), Some(true), "third failure trips");
+        assert_eq!(h.observe(503), Some(true), "third 5xx trips degraded");
     }
 
     #[test]
@@ -451,12 +555,12 @@ mod tests {
         let rl = RateLimiter::new(1_000_000);
         for i in 0..=MAX_BUCKETS {
             assert!(matches!(
-                rl.check(&format!("space-{i}"), "m"),
+                rl.check("u1", &format!("space-{i}"), "m"),
                 RateDecision::Allowed { .. }
             ));
         }
         let buckets = rl.buckets.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(buckets.len(), MAX_BUCKETS);
-        assert!(buckets.contains_key(&bucket_key("space-10000", "m")));
+        assert!(buckets.contains_key(&bucket_key("u1", "space-10000", "m")));
     }
 }

@@ -4,9 +4,7 @@
 //! with the global `METRICS_REGISTRY`, and HTTP request recording.
 
 #[cfg(feature = "prometheus")]
-use prometheus::{
-    exponential_buckets, Histogram, HistogramVec, IntCounter, IntCounterVec, IntGauge, Registry,
-};
+use prometheus::{Histogram, HistogramVec, IntCounter, IntCounterVec, IntGauge, Registry};
 #[cfg(feature = "prometheus")]
 use std::sync::LazyLock;
 use web_time::Instant;
@@ -87,6 +85,75 @@ pub static CACHE_HITS: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
         Ok(_) => Some(counter),
         Err(e) => {
             tracing::warn!("Failed to register CACHE_HITS: {e}");
+            None
+        }
+    }
+});
+
+/// Connection pool wait histogram (FIND-1061): time spent waiting for a permit.
+#[cfg(feature = "prometheus")]
+pub static POOL_ACQUIRE_WAIT_MS: LazyLock<Option<Histogram>> = LazyLock::new(|| {
+    let hist = match Histogram::with_opts(
+        prometheus::HistogramOpts::new(
+            "vanta_pool_acquire_wait_ms",
+            "Connection pool permit wait times in ms",
+        )
+        .buckets(MS_BUCKETS.to_vec()),
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::warn!("Failed to create POOL_ACQUIRE_WAIT_MS histogram: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(hist.clone())) {
+        Ok(_) => Some(hist),
+        Err(e) => {
+            tracing::warn!("Failed to register POOL_ACQUIRE_WAIT_MS: {e}");
+            None
+        }
+    }
+});
+
+/// Pool acquisitions that timed out (FIND-1061): the contention was real.
+#[cfg(feature = "prometheus")]
+pub static POOL_TIMEOUTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
+    let counter = match IntCounter::new(
+        "vanta_pool_timeouts_total",
+        "Connection pool acquisitions that hit the timeout",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("Failed to create POOL_TIMEOUTS_TOTAL counter: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(counter.clone())) {
+        Ok(_) => Some(counter),
+        Err(e) => {
+            tracing::warn!("Failed to register POOL_TIMEOUTS_TOTAL: {e}");
+            None
+        }
+    }
+});
+
+/// Requests rejected by the HTTP rate limiter, 429 (FIND-1061).
+#[cfg(feature = "prometheus")]
+pub static RATE_LIMITED_REQUESTS_TOTAL: LazyLock<Option<IntCounter>> = LazyLock::new(|| {
+    let counter = match IntCounter::new(
+        "vanta_rate_limited_requests_total",
+        "HTTP requests rejected by the rate limiter",
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("Failed to create RATE_LIMITED_REQUESTS_TOTAL counter: {e}");
+            return None;
+        }
+    };
+    match METRICS_REGISTRY.register(Box::new(counter.clone())) {
+        Ok(_) => Some(counter),
+        Err(e) => {
+            tracing::warn!("Failed to register RATE_LIMITED_REQUESTS_TOTAL: {e}");
             None
         }
     }
@@ -823,16 +890,14 @@ pub static CACHE_WARMER_PREFETCH_HITS: LazyLock<Option<IntGauge>> = LazyLock::ne
 
 #[cfg(feature = "prometheus")]
 fn http_buckets() -> Option<Vec<f64>> {
-    match exponential_buckets(0.5, 2.0, 12) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            tracing::warn!("Failed to create http_buckets: {e}");
-            None
-        }
-    }
+    // FIND-1168: align HTTP latency bounds with MS_BUCKETS (FIND-1016) so
+    // requests slower than 1024 ms no longer saturate into +Inf.
+    // Dashboard migration note: recalibrate `histogram_quantile` queries and
+    // alerts that assumed the old 12-bucket exponential bounds (0.5..=1024 ms).
+    Some(MS_BUCKETS.to_vec())
 }
 
-/// HTTP request duration histogram (labelled by method, path).
+/// HTTP request duration histogram (labelled by method, route).
 #[cfg(feature = "prometheus")]
 pub static HTTP_REQUEST_DURATION_MS: LazyLock<Option<HistogramVec>> = LazyLock::new(|| {
     let buckets = match http_buckets() {
@@ -862,7 +927,7 @@ pub static HTTP_REQUEST_DURATION_MS: LazyLock<Option<HistogramVec>> = LazyLock::
     }
 });
 
-/// HTTP request total counter (labelled by method, path, status).
+/// HTTP request total counter (labelled by method, route, status).
 #[cfg(feature = "prometheus")]
 pub static HTTP_REQUESTS_TOTAL: LazyLock<Option<IntCounterVec>> = LazyLock::new(|| {
     let counter = match IntCounterVec::new(
@@ -1277,18 +1342,36 @@ mod tests {
     #[test]
     fn test_http_buckets_returns_valid_buckets() {
         let buckets = http_buckets().expect("http_buckets should succeed");
-        assert_eq!(buckets.len(), 12, "expected 12 exponential buckets");
-        // First bucket should be 0.5, last should be 0.5 * 2^11
-        assert!((buckets[0] - 0.5).abs() < 1e-6);
-        assert!((buckets[11] - 0.5 * 2.0f64.powi(11)).abs() < 1e-4);
+        assert_eq!(
+            buckets.as_slice(),
+            MS_BUCKETS,
+            "HTTP buckets must reuse shared MS_BUCKETS (FIND-1016/FIND-1168)"
+        );
+        assert!(
+            buckets.iter().all(|b| b.is_finite()),
+            "HTTP buckets must be finite"
+        );
+        assert!(
+            buckets.windows(2).all(|w| w[0] < w[1]),
+            "HTTP buckets must be strictly increasing"
+        );
+        assert!(
+            matches!(buckets.first(), Some(&min) if min <= 0.5),
+            "HTTP buckets must preserve sub-millisecond resolution"
+        );
+        assert!(
+            matches!(buckets.last(), Some(&max) if max >= 300_000.0),
+            "HTTP buckets ceiling must exceed 1 s and cover long-tail latencies up to 300 s"
+        );
     }
 
     #[test]
     fn test_http_request_duration_histogram_init() {
         let hist_vec = init_metric(&HTTP_REQUEST_DURATION_MS);
-        hist_vec
-            .with_label_values(&["GET", "/api/search"])
-            .observe(15.0);
+        let get_hist = hist_vec.with_label_values(&["GET", "/api/search"]);
+        get_hist.observe(15.0);
+        get_hist.observe(2_500.0);
+        assert_ms_buckets("http_request_duration", &get_hist);
         hist_vec
             .with_label_values(&["POST", "/api/insert"])
             .observe(42.0);

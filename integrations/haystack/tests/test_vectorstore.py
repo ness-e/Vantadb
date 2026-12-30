@@ -312,3 +312,53 @@ def test_delete_pop_does_not_mutate_caller_dict(store):
     original = dict(filters)  # snapshot
     store.delete_documents(filters=filters)
     assert filters == original, "caller's dict was mutated"
+
+
+def test_count_documents_with_filters(store):
+    """count_documents(filters=...) applies flat and Haystack DSL filters."""
+    store.write_documents([
+        {"id": "1", "content": "cat", "meta": {"kind": "animal", "score": 2}},
+        {"id": "2", "content": "dog", "meta": {"kind": "animal", "score": 8}},
+        {"id": "3", "content": "car", "meta": {"kind": "vehicle", "score": 5}},
+    ])
+    assert store.count_documents() == 3
+    assert store.count_documents(filters={"kind": "animal"}) == 2
+    assert store.count_documents(filters={"kind": "plant"}) == 0
+    assert (
+        store.count_documents(
+            filters={"field": "meta.score", "operator": ">", "value": 3}
+        )
+        == 2
+    )
+    assert (
+        store.count_documents(
+            filters={
+                "operator": "AND",
+                "conditions": [
+                    {"field": "meta.kind", "operator": "==", "value": "animal"},
+                    {"field": "meta.score", "operator": ">=", "value": 5},
+                ],
+            }
+        )
+        == 1
+    )
+
+
+def test_filter_documents_unknown_operator_raises(store):
+    """Unsupported filter operators must fail explicitly even on empty stores."""
+    with pytest.raises(ValueError, match="Unsupported filter operator"):
+        store.filter_documents(
+            filters={"field": "meta.kind", "operator": "regex", "value": "c.*"}
+        )
+    with pytest.raises(ValueError, match="Unsupported compound filter operator"):
+        store.filter_documents(filters={"operator": "XOR"})
+    with pytest.raises(ValueError, match="requires a 'conditions' list"):
+        store.filter_documents(filters={"operator": "AND"})
+
+    store.write_documents([{"id": "1", "content": "cat", "meta": {"kind": "animal"}}])
+    with pytest.raises(ValueError, match="Unsupported filter operator"):
+        store.filter_documents(
+            filters={"field": "meta.kind", "operator": "regex", "value": "c.*"}
+        )
+    with pytest.raises(ValueError, match="Unsupported compound filter operator"):
+        store.filter_documents(filters={"operator": "XOR", "conditions": []})

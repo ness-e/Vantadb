@@ -1,18 +1,16 @@
 //! Conversion helpers between internal VantaDB types and Python objects.
 #![allow(deprecated)]
 
-use lru::LruCache;
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyListMethods};
-use std::cell::RefCell;
-use std::num::NonZeroUsize;
 use vantadb::graph::TraversalDirection;
 use vantadb::sdk::{
-    Bm25TermContribution, Capabilities, ExportIntegrityVerification, ExportReport, FilterOp,
-    HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
+    Bm25TermContribution, Capabilities, ExportIntegrityVerification, ExportReport, FilterAny,
+    FilterOp, HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
     NodeRecord, OperationalMetrics, QueryResult, RuntimeProfile, SearchExplanation,
     SearchExplanationHit, StorageTier, TextIndexAuditReport, TextIndexRepairReport, Value,
+    MAX_FILTER_ANY_BRANCHES,
 };
 use vantadb::{SparseVector, MAX_VEC_DIM};
 
@@ -44,19 +42,6 @@ create_exception!(vantadb_py, ResourceLimitError, Error);
 create_exception!(vantadb_py, BusyError, Error);
 create_exception!(vantadb_py, NoVectorError, Error);
 create_exception!(vantadb_py, TimeoutError, Error);
-
-thread_local! {
-    static LRU_CACHE: RefCell<LruCache<String, std::collections::BTreeMap<String, Value>>> =
-        RefCell::new(LruCache::new(CACHE_CAPACITY));
-}
-
-/// Cache capacity for small-dict metadata reuse in `py_dict_to_metadata` (CODE-014).
-/// 64 is a compile-time constant — the match cannot fail.
-const CACHE_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
-    Some(cap) => cap,
-    // 64 is a compile-time constant; unreachable!() without args is const-compatible.
-    None => unreachable!(),
-};
 
 pub(crate) fn py_any_to_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if value.is_none() {
@@ -298,21 +283,43 @@ pub(crate) fn set_python_value(
     key: &str,
     value: &Value,
 ) -> PyResult<()> {
+    dict.set_item(key, value_to_py(py, value)?)
+}
+
+/// Recursive `Value` → native Python object (EGO-10): `Map` becomes a `dict`
+/// and `Array` a `list`, so nested metadata crosses the boundary intact.
+fn value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
     match value {
-        Value::String(value) => dict.set_item(key, value),
-        Value::Int(value) => dict.set_item(key, value),
-        Value::Float(value) => dict.set_item(key, value),
-        Value::Bool(value) => dict.set_item(key, value),
-        Value::DateTime(value) => dict.set_item(key, value),
-        Value::ListString(value) => dict.set_item(key, value),
-        Value::ListInt(value) => dict.set_item(key, value),
-        Value::ListFloat(value) => dict.set_item(key, value),
-        Value::ListBool(value) => dict.set_item(key, value),
-        Value::ListDateTime(value) => {
-            let py_list = pyo3::types::PyList::new(py, value.iter())?;
-            dict.set_item(key, py_list)
+        Value::String(value) => value.into_py_any(py),
+        Value::Int(value) => value.into_py_any(py),
+        Value::Float(value) => value.into_py_any(py),
+        Value::Bool(value) => value.into_py_any(py),
+        Value::DateTime(value) => value.into_py_any(py),
+        Value::ListString(value) => value.into_py_any(py),
+        Value::ListInt(value) => value.into_py_any(py),
+        Value::ListFloat(value) => value.into_py_any(py),
+        Value::ListBool(value) => value.into_py_any(py),
+        Value::ListDateTime(value) => Ok(PyList::new(py, value.iter())?.into_any().unbind()),
+        Value::Null => Ok(py.None()),
+        Value::Map(map) => {
+            let dict = PyDict::new(py);
+            for (key, value) in map {
+                dict.set_item(key, value_to_py(py, value)?)?;
+            }
+            Ok(dict.into_any().unbind())
         }
-        Value::Null => dict.set_item(key, py.None()),
+        Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        // #[non_exhaustive]: a future core variant has no Python mapping yet.
+        other => Err(PyTypeError::new_err(format!(
+            "unsupported Value variant: {other:?}"
+        ))),
     }
 }
 
@@ -741,93 +748,82 @@ pub(crate) fn operational_metrics_to_pydict(
     )
 }
 
+/// Convert an optional Python metadata dict directly into a `BTreeMap<String, Value>`.
+///
+/// Historically (CODE-014) this used a thread-local 64-entry LRU cache keyed by
+/// unescaped `"{k}={repr(v)}\n"`. That caused silent key collisions (e.g.
+/// `{"a": 1, "b": 2}` vs `{"a=1\nb": 2}` both hashed to `"a=1\nb=2\n"`),
+/// invoked arbitrary `value.repr()` on every call, retained unbounded memory
+/// per thread, and produced no speedup in micro-benchmarks (FIND-1161).
 pub(crate) fn py_dict_to_metadata(
     fields: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<std::collections::BTreeMap<String, Value>> {
     let mut metadata = std::collections::BTreeMap::new();
     if let Some(extra) = fields {
-        if extra.is_empty() {
-            return Ok(metadata);
-        }
-
-        // Build value-aware cache key for small/common dicts (1..=4 entries)
-        let mut use_cache = extra.len() <= 4;
-        let cache_key = if use_cache {
-            let mut entries: Vec<(String, String)> = Vec::with_capacity(extra.len());
-            for (key, value) in extra.iter() {
-                if let (Ok(k), Ok(repr)) = (key.extract::<String>(), value.repr()) {
-                    if let Ok(v) = repr.to_str() {
-                        entries.push((k, v.to_string()));
-                        continue;
-                    }
-                }
-                use_cache = false;
-                break;
-            }
-            if use_cache {
-                entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                let mut buf = String::with_capacity(64);
-                for (k, v) in entries {
-                    buf.push_str(&k);
-                    buf.push('=');
-                    buf.push_str(&v);
-                    buf.push('\n');
-                }
-                buf
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-
-        // Check cache first (CODE-014)
-        if use_cache {
-            let cached = LRU_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                cache.get(&cache_key).cloned()
-            });
-            if let Some(meta) = cached {
-                return Ok(meta);
-            }
-        }
-
         for (key, value) in extra.iter() {
             let k: String = key.extract()?;
             metadata.insert(k, py_any_to_value(&value)?);
-        }
-
-        // Cache the result for small dicts
-        if use_cache && metadata.len() <= 4 {
-            LRU_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                // O(1) eviction: lru evicts the least-recently-used entry at capacity
-                // (AUD-039) — the old hand-rolled cache scanned with min_by_key (O(n)).
-                let _ = cache.put(cache_key, metadata.clone());
-            });
         }
     }
     Ok(metadata)
 }
 
 /// Build a core `MemoryFilter` (operator filter_ops) from a Python dict,
-/// following the canonical cross-SDK wire format used by CLI/MCP/TS:
+/// following the canonical cross-SDK wire format used by CLI/MCP/TS, plus an
+/// optional `$or` group (`FilterAny`, FIND-180):
 ///
 /// - Flat value → implicit `$eq`: `{"field": "value"}`
 /// - Operator object → one item per `$op` key: `{"field": {"$eq": v, "$gte": v2}}`
+/// - `$or` → `{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}`:
+///   OR of AND-clauses; one level only, at least one non-empty branch, at most
+///   `MAX_FILTER_ANY_BRANCHES`.
 ///
 /// Supported operators: `$eq`, `$neq`, `$gt`, `$gte`, `$lt`, `$lte`.
 /// An unknown operator raises `ValueError` (same error contract as the CLI/MCP
 /// channels — never silently ignored). Values are converted with
 /// `py_any_to_value` (str/int/float/bool/datetime/list/None).
-pub(crate) fn py_dict_to_filter_ops(filters: Option<&Bound<'_, PyDict>>) -> PyResult<MemoryFilter> {
+pub(crate) fn py_dict_to_filter_ops(
+    filters: Option<&Bound<'_, PyDict>>,
+) -> PyResult<(MemoryFilter, Option<FilterAny>)> {
     let mut ops: MemoryFilter = Vec::new();
+    let mut any_branches: Vec<MemoryFilter> = Vec::new();
+    let mut saw_or = false;
     let Some(dict) = filters else {
-        return Ok(ops);
+        return Ok((ops, None));
     };
 
     for (field, spec) in dict.iter() {
         let field: String = field.extract()?;
+        if field == "$or" {
+            saw_or = true;
+            let branches = spec
+                .cast::<PyList>()
+                .map_err(|_| PyValueError::new_err("'$or' must be a list of filter dicts"))?;
+            if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                return Err(PyValueError::new_err(format!(
+                    "'$or' accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                    branches.len()
+                )));
+            }
+            for branch in branches.iter() {
+                let branch_dict = branch.cast::<PyDict>().map_err(|_| {
+                    PyValueError::new_err("each '$or' branch must be a filter dict")
+                })?;
+                let (branch_ops, nested) = py_dict_to_filter_ops(Some(branch_dict))?;
+                if nested.is_some() {
+                    return Err(PyValueError::new_err(
+                        "'$or' cannot be nested inside a '$or' branch",
+                    ));
+                }
+                any_branches.push(branch_ops);
+            }
+            continue;
+        }
+        if field.starts_with('$') {
+            return Err(PyValueError::new_err(format!(
+                "Unknown filter operator '{field}'. Supported: $or (group), $eq, $neq, $gt, $gte, $lt, $lte"
+            )));
+        }
         // Flat value → implicit equality, matching the CLI/MCP flat form.
         if spec.cast::<PyDict>().is_err() {
             ops.push(MemoryFilterItem {
@@ -861,7 +857,15 @@ pub(crate) fn py_dict_to_filter_ops(filters: Option<&Bound<'_, PyDict>>) -> PyRe
             });
         }
     }
-    Ok(ops)
+    let any = if saw_or {
+        let any = FilterAny::Any(any_branches);
+        any.validate()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Some(any)
+    } else {
+        None
+    };
+    Ok((ops, any))
 }
 
 /// Build a core `SparseVector` (dimension id → weight) from a Python dict.
@@ -919,10 +923,10 @@ pub(crate) fn py_dict_to_sparse_vector(
 /// Mapping (variant core → subclase Python):
 /// - `NotFound` / `NodeNotFound` → `NotFoundError`
 /// - `Validation`, `DuplicateNode`, `DimensionMismatch`,
-///   `Serialization`, `InvalidInput`, `Schema`, `NodeIdCollision`,
-///   `IqlParse`, `Iql` → `ValidationError`
-/// - `IncompatibleFormat`, `WALVersionMismatch`, `Wal` → `CorruptError`
-/// - `Io`, `Backend` → `StorageError`
+///   `InvalidInput`, `NodeIdCollision`, `IqlParse`, `Iql` → `ValidationError`
+/// - `IncompatibleFormat`, `WALVersionMismatch`, `Serialization`,
+///   `Schema` → `CorruptError`
+/// - `Io`, `Backend`, `Wal` → `StorageError`
 /// - `ExecutionConflict`, `CycleDetected` → `ConflictError`
 /// - `UnsupportedOperation` → `UnsupportedError`
 /// - `ResourceLimit` → `ResourceLimitError`
@@ -934,7 +938,9 @@ pub(crate) fn py_dict_to_sparse_vector(
 pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
     use vantadb::error::Error as CoreError;
     let py_err = match &err {
-        CoreError::Io(_) | CoreError::Backend(_) => StorageError::new_err(err.to_string()),
+        CoreError::Io(_) | CoreError::Backend(_) | CoreError::Wal(_) => {
+            StorageError::new_err(err.to_string())
+        }
         CoreError::NotFound { .. } | CoreError::NodeNotFound(_) => {
             NotFoundError::new_err(err.to_string())
         }
@@ -948,8 +954,7 @@ pub(crate) fn map_vanta_error(err: vantadb::error::Error) -> PyErr {
         CoreError::IncompatibleFormat { .. }
         | CoreError::WALVersionMismatch { .. }
         | CoreError::Serialization(_)
-        | CoreError::Schema(_)
-        | CoreError::Wal(_) => CorruptError::new_err(err.to_string()),
+        | CoreError::Schema(_) => CorruptError::new_err(err.to_string()),
         CoreError::Timeout { .. } => TimeoutError::new_err(err.to_string()),
         CoreError::ResourceLimit(_) => ResourceLimitError::new_err(err.to_string()),
         CoreError::ExecutionConflict { .. } | CoreError::CycleDetected => {

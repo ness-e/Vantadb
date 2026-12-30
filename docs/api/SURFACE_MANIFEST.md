@@ -24,11 +24,12 @@ tags: [vantadb, surface, release]
 | `vantadb-python` | `vantadb_py` | 0.10.0 (workspace) | **PUBLIC** | `publish = false` (non-crates.io channel) | `v*.*.*` (wheels-60 → PyPI `vantadb-py`) | PyPI `vantadb-py` wheels (`release-wheels-60.yml`); `publish = false` (PyO3 cdylib — PyPI is the product channel) |
 | `vantadb-server` | `vantadb-server` | 0.10.0 (workspace) | **PUBLIC** | `publish = false` (non-crates.io channel) | GitHub Release assets (binaries-63) | GitHub Release binaries, 5 targets (`release-binaries.yml`); `publish = false` (binary product, not a crate) |
 | `vantadb-mcp` | `vantadb-mcp` | 0.10.0 (workspace) | **INTERNAL** | `publish = false` (non-crates.io channel) | transitive via server binaries | library embedded in `vantadb-server` (`--mcp`); no independent distribution |
-| `vantadb-wasm` | `vantadb-wasm` | 0.10.0 (workspace) | **PUBLIC** | release-plz `release = false` | `v*.*.*` (npm-61) | npm `vantadb-wasm` via wasm-pack (`release-npm-wasm.yml`); release-plz `release = false` (npm channel, not crates.io) |
+| `vantadb/wasm` | `vantadb-wasm` | 0.10.0 (workspace) | **PUBLIC** | release-plz `release = false` | `v*.*.*` (npm-61) | npm `vantadb-wasm` via wasm-pack (`release-npm-wasm.yml`); release-plz `release = false` (npm channel, not crates.io) |
 | `vantadb-ffi-core` | `vantadb-ffi-core` | 0.10.0 (workspace) | **INTERNAL** | `publish = false` (non-crates.io channel) | none (compiled into bindings) | std-only FFI leaf shared by node/python/wasm; zero external consumers (dependency-only crate) |
 | `vanta-memory` | `vanta-memory` | 0.10.0 (workspace) | **EXPERIMENTAL** | release-plz `release = false` | `v*.*.*` (held — DIST-01) | DIST-01 hold: manifest publishable, release-plz `release = false` until Trusted Publishing bootstrap (owner) |
-| `vanta-proxy` | `vanta-proxy` | 0.10.0 (workspace) | **FROZEN** | `publish = false` (non-crates.io channel) | none until 1.0 (frozen) | Freeze List until 1.0 (DIST-18 re-scoped); source build only, no publish |
-| `vantadb-node` | `vantadb-node (npm)` | 0.10.0 | **PUBLIC** | npm (`release-npm-node.yml`) | `node-v*.*.*` (npm-node) | npm `vantadb-node` published via napi-rs (`release-npm-node.yml`); native Node.js binding |
+| `vanta-proxy` | `vanta-proxy` | 0.10.0 (workspace) | **EXPERIMENTAL** | crates.io (release-plz managed) | `v*.*.*` (held — DIST-18 first token publish) | DIST-18 (owner A4, 2026-12-27): manifest publishable for v0.10.0; release-plz `release = false` hold until first token publish bootstrap |
+| `vantadb-code` | `vantadb-code` | 0.10.0 (workspace) | **EXPERIMENTAL** | crates.io (release-plz managed) | `v*.*.*` (held — DIST-18 first token publish) | DIST-18 (owner A4, 2026-12-27): manifest publishable for v0.10.0; release-plz `release = false` hold until first token publish bootstrap |
+| `vantadb/native` | `vantadb-node (npm)` | 0.10.0 | **PUBLIC** | npm (`release-npm-node.yml`) | `node-v*.*.*` (npm-node) | npm `vantadb-node` published via napi-rs (`release-npm-node.yml`); native Node.js binding |
 | `providers/openai` | `vantadb-openai` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (manual dispatch — `release-providers.yml`) | PyPI `vantadb-openai` published at 0.9.0 (`release-providers.yml`, 2026-10-20); EXPERIMENTAL maturity |
 | `providers/ollama` | `vantadb-ollama` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (manual dispatch — `release-providers.yml`) | PyPI `vantadb-ollama` published at 0.9.0 (`release-providers.yml`, 2026-10-20); EXPERIMENTAL maturity |
 | `providers/litellm` | `vantadb-litellm` | see manifest | **EXPERIMENTAL** | `publish = false` (non-crates.io channel) | `providers-v*.*.*` (manual dispatch — `release-providers.yml`) | PyPI `vantadb-litellm` published at 0.9.0 (`release-providers.yml`, 2026-10-20); EXPERIMENTAL maturity |
@@ -40,8 +41,8 @@ tags: [vantadb, surface, release]
 | `integrations/dspy` | `vantadb-dspy` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-dspy` adapter (`release-adapters.yml`, manual dispatch) |
 | `integrations/haystack` | `vantadb-haystack` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-haystack` adapter (`release-adapters.yml`, manual dispatch) |
 | `integrations/letta` | `vantadb-letta` | 0.10.0 | **PUBLIC** | PyPI (`release-adapters.yml`) | manual dispatch (`release-adapters.yml`) | PyPI `vantadb-letta` adapter (`release-adapters.yml`, manual dispatch) |
-| `integrations/openai` | `vantadb-openai` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/openai` (`vantadb-openai`) |
-| `integrations/ollama` | `vantadb-ollama` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/ollama` (`vantadb-ollama`) |
+| `integrations/openai` | `vantadb-openai-adapter` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/openai` (`vantadb-openai`) |
+| `integrations/ollama` | `vantadb-ollama-adapter` | 0.10.0 | **RETIRED** | retired (see `providers/`) | none (retired — FIND-273) | FIND-273: retired from release-adapters.yml; superseded by Rust provider `providers/ollama` (`vantadb-ollama`) |
 | `skills/vantadb` | `vantadb` | n/a (skill bundle) | **PUBLIC** | repository / skill mirror | distributed with repo / release checkout | Agent skill bundle (`skills/vantadb/SKILL.md`, mirrored to `.opencode/skills/vantadb/`) |
 | `skills/vantadb-mcp` | `vantadb-mcp` | n/a (skill bundle) | **PUBLIC** | repository / skill mirror | distributed with repo / release checkout | MCP agent skill bundle (`skills/vantadb-mcp/SKILL.md`, mirrored to `.opencode/skills/vantadb-mcp/`) |
 
@@ -65,7 +66,7 @@ Gates: `node scripts/docs/check-npm-versions.mjs` (npm) + `tests/version_coheren
 | Binding method surface (per-SDK) | `docs/api/BINDINGS_NAMESPACES.md` |
 | Surface status (this file) | `docs/api/SURFACE_MANIFEST.md` — generated by this script, never hand-edited |
 | Crate versions | root `Cargo.toml` `[workspace.package] version` (gate: `tests/version_coherence.rs`) |
-| npm package versions | `vantadb-ts/package.json`, `vantadb-node/package.json` (gate: `check-npm-versions.mjs`) |
+| npm package versions | `vantadb/ts/package.json`, `vantadb/native/package.json` (gate: `check-npm-versions.mjs`) |
 | Python wheel version | `vantadb-python/pyproject.toml` `dynamic = ["version"]` via maturin (gate: `version_coherence.rs`) |
 | Distribution channels + tag namespaces | `docs/dev/workflow/PUBLISH.md` (+ `release-plz.toml` invariant §DIST-06) |
 | Task state (pending) | `docs/dev/Backlog.md` + `docs/dev/tasks/` |

@@ -5,7 +5,7 @@ use crate::node::{LabelIntern, UnifiedNode, VectorRepresentations};
 use serde::{Deserialize, Serialize};
 
 /// Stable graph edge representation for external SDKs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EdgeRecord {
     /// Target node id this edge points to.
     #[serde(with = "u128_serde")]
@@ -23,6 +23,17 @@ pub struct EdgeRecord {
     /// Logical creation timestamp (Unix-ms). `0` when unknown (legacy data).
     #[serde(default)]
     pub created_at_ms: u64,
+    /// Arbitrary edge properties (empty for edges without metadata).
+    /// `#[serde(default)]` — legacy JSON without the field keeps parsing.
+    #[serde(default)]
+    pub properties: Fields,
+    /// Valid-time window start (Unix-ms), inclusive; `0` = unset (normalized
+    /// to `created_at_ms` when the window is evaluated). ADR-0046 §D3/§D8.
+    #[serde(default)]
+    pub valid_at_ms: u64,
+    /// Valid-time window end (Unix-ms), exclusive; `None` = open-ended.
+    #[serde(default)]
+    pub invalid_at_ms: Option<u64>,
 }
 
 /// Stable node payload accepted by external SDKs.
@@ -117,6 +128,13 @@ pub(crate) fn unified_to_record(node: UnifiedNode, label_intern: &LabelIntern) -
             weight: edge.weight,
             reverse: edge.reverse,
             created_at_ms: edge.created_at_ms,
+            properties: edge
+                .properties
+                .into_iter()
+                .map(|(key, value)| (key, value.into()))
+                .collect(),
+            valid_at_ms: edge.valid_at_ms,
+            invalid_at_ms: edge.invalid_at_ms,
         })
         .collect();
 
@@ -223,6 +241,7 @@ mod tests {
             weight: 0.75,
             reverse: false,
             created_at_ms: 1234,
+            ..Default::default()
         };
         let json = serde_json::to_string(&edge).unwrap();
         let deserialized: EdgeRecord = serde_json::from_str(&json).unwrap();
@@ -241,6 +260,33 @@ mod tests {
         assert_eq!(edge.label, "knows");
         assert!(!edge.reverse);
         assert_eq!(edge.created_at_ms, 0);
+        assert!(edge.properties.is_empty());
+        assert_eq!(edge.valid_at_ms, 0);
+        assert_eq!(edge.invalid_at_ms, None);
+    }
+
+    #[test]
+    fn test_edge_record_carries_properties_and_validity_from_node() {
+        let mut intern = LabelIntern::new();
+        let knows_id = intern.intern("knows");
+        let mut node = UnifiedNode::new(1);
+        let mut edge = crate::node::Edge::with_weight(42, knows_id, 0.9);
+        edge.properties.insert(
+            "source".into(),
+            crate::node::FieldValue::String("zep".into()),
+        );
+        edge.valid_at_ms = 100;
+        edge.invalid_at_ms = Some(200);
+        node.edges.push(edge);
+
+        let record = unified_to_record(node, &intern);
+        assert_eq!(record.edges.len(), 1);
+        assert_eq!(
+            record.edges[0].properties.get("source"),
+            Some(&Value::String("zep".into()))
+        );
+        assert_eq!(record.edges[0].valid_at_ms, 100);
+        assert_eq!(record.edges[0].invalid_at_ms, Some(200));
     }
 
     #[test]
@@ -260,6 +306,7 @@ mod tests {
                 weight: 1.0,
                 reverse: false,
                 created_at_ms: 0,
+                ..Default::default()
             }],
             confidence_score: 0.8,
             importance: 0.3,

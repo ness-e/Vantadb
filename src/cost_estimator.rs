@@ -258,6 +258,7 @@ impl<'a> CostEstimator<'a> {
     /// cannot diverge (P2-01 R2, FIND-562).
     fn live_dims(&self) -> usize {
         self.storage
+            .indexes
             .hnsw
             .load()
             .vector_dimension()
@@ -281,7 +282,7 @@ impl<'a> CostEstimator<'a> {
         let row_bytes = self.node_bytes() as f64;
         match op {
             LogicalOperator::Scan { .. } => {
-                let rows = self.storage.hnsw.load().node_count() as f64;
+                let rows = self.storage.indexes.hnsw.load().node_count() as f64;
                 // Floor at 1 row so a scan always yields a positive byte cost.
                 let bytes = (rows.max(1.0) * row_bytes) as usize;
                 OperatorCost {
@@ -304,7 +305,7 @@ impl<'a> CostEstimator<'a> {
             LogicalOperator::VectorSearch { .. } => {
                 // No top-k on the operator itself (Limit follows); assume a
                 // default candidate pool capped by the index size.
-                let rows = (self.storage.hnsw.load().node_count() as f64).min(100.0);
+                let rows = (self.storage.indexes.hnsw.load().node_count() as f64).min(100.0);
                 let bytes =
                     (rows * self.live_dims() as f64 * std::mem::size_of::<f32>() as f64) as usize;
                 OperatorCost {
@@ -395,7 +396,7 @@ impl<'a> CostEstimator<'a> {
     /// routing identically (flat_threshold + config.index_type); this is the
     /// single authority for the decision so callers can record/EXPLAIN it.
     pub(crate) fn select_index_strategy(&self) -> IndexType {
-        let index = self.storage.hnsw.load();
+        let index = self.storage.indexes.hnsw.load();
         if index.index_kind() != IndexType::Hnsw {
             return index.index_kind();
         }
@@ -666,6 +667,7 @@ mod tests {
             ..Default::default()
         };
         engine
+            .indexes
             .hnsw
             .store(std::sync::Arc::new(index_with_n(100, cfg)));
         assert_eq!(
@@ -683,6 +685,7 @@ mod tests {
             ..Default::default()
         };
         engine
+            .indexes
             .hnsw
             .store(std::sync::Arc::new(index_with_n(IVF_NODE_THRESHOLD, cfg)));
         assert_eq!(
@@ -699,7 +702,10 @@ mod tests {
             index_type: IndexType::Ivf,
             ..Default::default()
         };
-        engine.hnsw.store(std::sync::Arc::new(index_with_n(3, cfg)));
+        engine
+            .indexes
+            .hnsw
+            .store(std::sync::Arc::new(index_with_n(3, cfg)));
         assert_eq!(
             CostEstimator::new(&engine).select_index_strategy(),
             IndexType::Ivf
@@ -720,7 +726,7 @@ mod tests {
             engine.insert(&node_with_color(i, "red")).expect("insert");
         }
         // The index holds 1 node while the store holds 10.
-        engine.hnsw.store(std::sync::Arc::new(index_with_n(
+        engine.indexes.hnsw.store(std::sync::Arc::new(index_with_n(
             1,
             crate::index::graph::HnswConfig::default(),
         )));

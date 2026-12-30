@@ -72,7 +72,7 @@ CRUD operations for persistent memory records identified by `(namespace, key)` p
 | Method | Description |
 |--------|-------------|
 | `put(input: MemoryInput)` | Insert or update a memory record. Returns `MemoryRecord` |
-| `put_batch(inputs: Vec<MemoryInput>)` | Batch insert/update (parallel, up to 5x faster). Returns `Vec<MemoryRecord>` |
+| `put_batch(inputs: Vec<MemoryInput>)` | Batch insert/update (parallel via Rayon; amortizes WAL flush and index updates; see `docs/user/operations/BENCHMARKS.md` for measured `put_batch_1000` latency). Returns `Vec<MemoryRecord>` |
 | `merge_record(record: MemoryRecord)` | Multi-writer merge (MEMG-05, [ADR-0055](../dev/architecture/adr/ADR-0055-multi-writer-merge-lww.md)): resolve an incoming writer's record deterministically - explicit LWW over `(updated_at_ms, canonical content bytes)` with conflict detection at equal time. Returns `MergeResult { outcome, conflict, winner_updated_at_ms }` (`Inserted`/`Updated`/`StaleRejected`/`AlreadyCurrent`); never silent. See [Multi-writer merge](#multi-writer-merge-memg-05--adr-0055) |
 | `get(namespace, key)` | Retrieve a record by namespace+key. Returns `Option<MemoryRecord>` |
 | `get_version(namespace, key, version)` | Retrieve the record as it was at the given version (VS-CORE-07). Returns `Option<MemoryRecord>` — `None` if that version was never persisted (unknown key, purged by the retention cap, or deleted). Snapshot durability is best-effort post-commit, so a crash window can leave a version gap — degraded but never corrupt |
@@ -81,6 +81,9 @@ CRUD operations for persistent memory records identified by `(namespace, key)` p
 | `delete_by_filter(namespace, filter)` | Delete all records in a namespace matching a metadata filter. Returns `u64` count of deleted records. Filter uses `MemoryFilter` (equality + operators). Empty filter rejected to prevent accidental full-namespace deletion |
 | `count(namespace, filter)` | Count memory records in a namespace, optionally filtered by metadata. Returns `u64`. Filter uses `MemoryFilter` (equality + operators). `None` counts all records |
 | `list(namespace, options)` | List records in a namespace with cursor pagination. Returns `MemoryListPage` |
+| `list_with_filter_any(namespace, options, filter_any)` | `list` plus an optional `$or` group (FIND-180): `filter_any` is an OR of AND-clauses (each a `MemoryFilter`), ANDed with `options.filter_ops`/`options.filters`. Validated at the boundary (at most `MAX_FILTER_ANY_BRANCHES` = 64 branches, no empty branch). Returns `MemoryListPage` |
+| `count_with_filter_any(namespace, filter, filter_any)` | `count` plus the same `$or` group: a record is counted once even when it matches several branches |
+| `delete_by_filter_with_any(namespace, filter, filter_any)` | `delete_by_filter` plus the same `$or` group: deletes the union once. The empty-filter guard applies only when no `$or` group is given |
 | `list_namespaces()` | List all namespaces. Returns `Vec<String>` |
 | `search(request: MemorySearchRequest)` | Hybrid search (vector + lexical) search. Returns `Vec<MemorySearchHit>` |
 | `search_page(request: MemorySearchRequest)` | Same pipeline as `search` with cursor-based pagination (WIRE-08). Returns `MemorySearchPage { hits, next_cursor, abstained, abstention_reason }`: `next_cursor` is `Some` only when the page is full (`hits.len() == top_k`); a short page is the last page. `abstained`/`abstention_reason` carry the selective-abstention signal (ADR-0046 §D2, SCH-07) when the configured `confidence_threshold` empties the page. Resume by passing the token back in `MemorySearchRequest::cursor` — the next page returns hits after the last returned hit's identity in the current ranking. Resume is **best-effort, not a snapshot**: a hit returned in a previous page can be returned again (or skipped) when interleaved writes reorder its rank across the anchor (BM25/IDF are recalculated corpus-wide on every write); writes that rank *before* the anchor are never duplicated. This is the accepted contract, not an open defect (FIND-183 closed WONTFIX 2026-12-06): an exact cursor needs the already-returned identities — up to the 10 000-record fetch window (≈400 KB of JSON) in the token, or server-side state with TTL and write invalidation; a partial dedupe trades duplicates for false-positive omissions. The token is bound to the request's plan fingerprint (mismatch → `SEARCH_CURSOR_INVALID`) and to the current process; pagination is rejected with `mmr`/`group_by`. See [SEARCH_PARITY](./SEARCH_PARITY.md) for the Milvus/Qdrant mapping |
@@ -126,6 +129,11 @@ semantics are unchanged, and the WAL/shipping paths are untouched.
   need to carry it.
 - `merge_record` goes through the raw transport (`put_record_exact`): like imports, it does **not**
   write version-history snapshots (see [Version History](#version-history-vs-core-07)).
+- **Surfaces:** the same policy is exposed over HTTP (`POST /api/v2/records/merge`, see
+  [HTTP_API.md](./HTTP_API.md)) and MCP (`memory_merge`, `full` profile, see [MCP.md](./MCP.md));
+  both are thin adapters over `merge_record` and serialize `MergeResult` with the wire tokens
+  `inserted` | `updated` | `stale_rejected` | `already_current`. Python/WASM/TS bindings are not
+  exposed yet (declared in ADR-0055).
 
 ### Version History (VS-CORE-07)
 
@@ -134,6 +142,10 @@ Every `put`/`put_batch` snapshots the new record into a `Versions` partition key
 ### Bulk Import
 
 Bulk import operations bypass per-record validation for maximum throughput. Records are committed in batches sized by `Config::bulk_commit_interval` (default 10,000). The binary format (`.vdbdump`) uses magic `VDBJSON\n`, version `0x01`, LE record count, then JSON-serialized `Vec<MemoryInput>`.
+
+### Sharing and bulk reads
+
+`Embedded::check_access(namespace, key)` returns `PermDecision { allowed, reason }`. `PermDecision::permits_bulk_read()` is the tolerant policy of bulk surfaces (the server router and `vanta-memory` recall share it): only an **explicit deny on an available asset** hides a record. `asset_not_available` (never shared, or archived) still permits the read, and boundary validation failures surface as `Error::Validation`; checked shared operations (`get_shared`/`put_shared`) stay strict (fail-closed).
 
 ### `MemoryInput`
 
@@ -189,8 +201,8 @@ pub struct MemorySearchRequest {
 
 | Field | Contract |
 |-------|----------|
-| `as_of_ms: Option<u64>` | Valid-time point: keep only records valid at that instant, `valid_at_ms <= T < invalid_at_ms` (start inclusive, end exclusive). The **valid-time** axis — not transaction time. `None` = no filter (default unchanged) |
-| `valid_window: ValidWindow { from_ms, to_ms }` | Valid-time window **overlap** filter: keep records whose `[valid_at_ms, invalid_at_ms)` intersects `[from_ms, to_ms)`. `from_ms < to_ms` is validated at the boundary (`SEARCH_OPTIONS_INVALID`). `None` = no filter |
+| `as_of_ms: Option<u64>` | Valid-time point: keep only records valid at that instant, `valid_at_ms <= T < invalid_at_ms` (start inclusive, end exclusive). The **valid-time** axis — not transaction time. `None` = no filter (default unchanged). In a temporal view, hits with **equal** relevance score are ordered by `valid_at_ms` descending (the state that became valid most recently first) before the key tie-break (MGR-11) |
+| `valid_window: ValidWindow { from_ms, to_ms }` | Valid-time window **overlap** filter: keep records whose `[valid_at_ms, invalid_at_ms)` intersects `[from_ms, to_ms)`. `from_ms < to_ms` is validated at the boundary (`SEARCH_OPTIONS_INVALID`). `None` = no filter. Same equal-score tie-break as `as_of_ms` (MGR-11) |
 | `min_confidence: Option<f32>` | Opt-in confidence floor: keep only hits whose record `confidence >= min_confidence` (finite, within `[0, 1]`; rejected otherwise — never clamped). Does **not** emit the abstention signal (that is `Config::confidence_threshold`) |
 | `include_quarantined: bool` | Quarantine view: `false` (default) excludes quarantined records from search/list/retrieval; `true` includes them. `get` always returns a quarantined record with visible state — never a silent 404 |
 | `exclude_superseded` (extended) | Beyond ADR-0028 supersession, also drops records whose validity window ended (`invalid_at_ms <= now`). The reference instant is read once per request |
@@ -237,8 +249,17 @@ pub struct MemoryRecord {
     pub quarantine_reason: Option<String>,   // explicit_write | unreviewed_import | ...
     pub quarantined_by: Option<String>,      // principal or system:<op>
     pub quarantine_review_due_ms: Option<u64>, // T3 review deadline (never auto-promotes)
+    pub property_sources: BTreeMap<String, String>, // MEMG-22: per-field provenance map
 }
 ```
+
+#### Field-level provenance helpers (`MEMG-22`)
+
+- `record.track_property_source(field, source)` — record (or overwrite) the provenance source string for a specific field (`&mut self`).
+- `record.with_property_source(field, source) -> Self` — builder-style helper calling `track_property_source` and returning `self`.
+- `record.property_source(field) -> Option<&str>` — look up the recorded provenance source for `field`.
+
+Validation limits (`validate_property_sources`): at most 256 entries; keys must be non-empty, `<= 256` bytes, and contain no NUL bytes; values must be `<= 1024` bytes and contain no NUL bytes. See [MEMORY_INTERCHANGE_FORMAT.md](./MEMORY_INTERCHANGE_FORMAT.md) for interchange persistence (`__vanta_property_sources`).
 
 ### `ReinforceOutcome`
 
@@ -279,34 +300,41 @@ A **scene** is the L2 memory unit that groups an episode of conversation. The
 scene NODE is the LLM-free anchor the L2 strategy reads/writes when it updates
 the graph (CREATE/UPDATE/MERGE). Each node carries the META contract
 `{created, updated, summary, heat}` plus its identity: `namespace`
-(deployment/tenant), `session_id` (L0/L1 session), and `scene_name`.
+(deployment/tenant), `session_id` (L0/L1 session), and `name` (the scene name,
+e.g. `2026-08-21-10-00` from the L1 scene segment). Records persisted by older
+versions stored this field as `scene_name`; `SceneNode` still deserializes that
+legacy JSON through `#[serde(alias = "scene_name")]`, but always writes `name`.
 
 Storage reuses the `EntityStore` partition pattern: a JSON record in the
 `InternalMetadata` partition under key
-`scene:{namespace}:{session_id}::{scene_name}`.
+`scene:{namespace}:{session_id}::{name}`.
 
 ```rust
-use vantadb::entity::scene::{SceneNode, SceneNodePage, SceneNodeStore};
+use vantadb::entity::scene::{SceneNode, SceneNodePage, SceneNodeStore, SceneNodeWrite};
 
 let store = SceneNodeStore::new(&engine);
 
 // Insert or replace (wholesale — caller computes META; store never mutates it)
-let node = store.scene_node_set(
-    "default",                    // namespace
-    "session-42",                 // session_id
-    "2026-08-21-10-00",           // scene_name
-    "2026-08-21T10:00:00.000Z",   // created (RFC 3339 UTC)
-    "2026-08-21T10:05:00.000Z",   // updated (bumped by the L2 strategy)
-    "Debugging WAL replay",       // summary
-    3,                            // heat (CREATE = 1, UPDATE = old + 1)
-)?;
+let node: SceneNode = store.set(SceneNodeWrite {
+    namespace: "default",                // deployment/tenant
+    session_id: "session-42",            // L0/L1 session
+    name: "2026-08-21-10-00",            // scene name (L1 segment)
+    created: "2026-08-21T10:00:00.000Z", // RFC 3339 UTC
+    updated: "2026-08-21T10:05:00.000Z", // bumped by the L2 strategy
+    summary: "Debugging WAL replay",
+    heat: 3,                            // CREATE = 1, UPDATE = old + 1
+})?;
 
-store.scene_node_get("default", "session-42", "2026-08-21-10-00")?; // Option<SceneNode>
-let existed = store.scene_node_delete("default", "session-42", "2026-08-21-10-00")?;
+let got: Option<SceneNode> = store.get("default", "session-42", "2026-08-21-10-00")?;
+let existed: bool = store.delete("default", "session-42", "2026-08-21-10-00")?;
 
-// Paginated listing ordered by scene_name; total = full session size pre-pagination
-let page: SceneNodePage = store.scene_node_list("default", "session-42", 20, 0)?;
+// Paginated listing ordered by name; total = full session size pre-pagination
+let page: SceneNodePage = store.list("default", "session-42", 20, 0)?;
 ```
+
+`set` returns the stored node, `get` returns `Option<SceneNode>`, `delete`
+returns whether the record existed, and `list` orders by `name` and computes
+`total` before applying `offset`/`limit`.
 
 **Semantics:** the store is intentionally dumb CRUD. META semantics
 (preserve `created` on update, bump `updated`, heat increment) live in the L2
@@ -366,6 +394,11 @@ assert_eq!(report.clusters[0].canonical, "usr-1");
 
 Entity fields can be mapped to signals with `signals_from_fields(&fields, &map)`
 (`FieldValue::String` for text kinds, `FieldValue::ListFloat` for embeddings).
+
+The report is the resolved view: `LinkReport::canonical_of(member)` returns the
+cluster's canonical id for a resolved member (the canonical maps to itself), or
+`None` for unresolved ids (singletons, review-band-only pairs, unknown ids) —
+the primitive for canonicalizing mentions (`.unwrap_or(member)` for identity).
 
 ### Opt-in RRF entity boost
 
@@ -467,6 +500,60 @@ let reached = db.graph_bfs(&[decision.node_id], 2, TraversalDirection::Both)?;
 // `reached` contains decision-v2's node id; the why is its payload:
 let why = db.get("agent/main", "decision-v2")?.expect("record");
 ```
+
+### Edge evidence (FIND-1075)
+
+`add_edge` carries only label/weight/timestamp. The *memory of why* an edge
+exists (resolution strategy, competing candidates, producer-reported
+confidence) is attached separately — never encoded in the weight or the label:
+
+| Method | Description |
+|--------|-------------|
+| `put_edge_evidence(source_id, target_id, label, evidence)` | Attach (upsert) evidence to an existing directed edge. Requires both endpoint nodes alive and the forward edge present; `confidence` is validated finite in `[0,1]` and is **never** propagated to the record's canonical confidence. Errors: `NodeNotFound` (an endpoint), `Validation` (no such edge, invalid evidence, key limit) |
+| `get_edge_evidence(source_id, target_id, label)` | Read the evidence back with its live status: `Attached` (same edge generation), `Stale` (edge re-created with a different generation), `Orphaned` (edge or an endpoint gone). `None` when no evidence was written; a corrupt record is an error, never `None` |
+| `reconcile_edge_evidence()` | Sweep the sidecar: deletes evidence whose edge is gone, keeps and reports `stale`/`corrupt`/`foreign`, returns `EdgeEvidenceReport` counters. Not a hot path |
+
+Storage: one memory record per edge identity in the reserved namespace
+`__vanta_edge_evidence`, key `{source:032x}:{target:032x}:{label}` (reversible).
+The evidence travels through the normal memory path (WAL, audit, export), so it
+survives reopen and appears in `list_namespaces` / `export_all`. The status is
+computed on read against the live edge, never persisted.
+
+Reported values are evidence, not truth: `EdgeEvidence.confidence` is the
+producer's number (a range, NOT a calibrated probability) and
+`reported_weight` is a suggested edge weight — a different axis from
+confidence. A rebuild that deletes and re-creates edges leaves
+`Orphaned`/`Stale` evidence, which is detectable and reconciled: orphans are
+swept, stale is kept and reported; a producer that re-writes the evidence after
+re-creating the edge lands back on `Attached`. A re-creation with the same
+`created_at_ms` is indistinguishable from the original (declared limit).
+
+```rust
+pub struct EdgeEvidence {
+    pub origin: EvidenceOrigin,             // Ast | Heuristic | Model | Unknown
+    pub strategy: Option<String>,
+    pub candidates: Vec<EvidenceCandidate>,  // { target, reason?, score? }
+    pub confidence: Option<f32>,             // reported; never canonical
+    pub reported_weight: Option<f32>,        // ≠ confidence
+    pub span: Option<EvidenceSpan>,          // { start_line, end_line }
+    pub producer: Option<String>,
+}
+```
+
+### Memory ↔ code links (FIND-1087)
+
+A memory record can be linked to the code record it is about, with an `about`
+edge (memory → code) that traversal reads in both directions:
+
+| Method | Description |
+|--------|-------------|
+| `link_memory_to_code(namespace, key, code_namespace)` | Links the memory record `namespace/key` to a code record of `code_namespace`. Deterministic: the record's `code_path` metadata narrows the index, and a symbol is linked only when it has a single candidate (ambiguous → no edge, never a guess). Idempotent |
+| `reconcile_code_links(namespace, code_namespace)` | Re-links from the stored `code_path`/`code_symbol` metadata after a reindex and prunes orphan halves (memory or code gone). Returns `CodeLinkReconcileReport` with counters |
+
+The record metadata (`code_path`, `code_symbol`) is the canonical data; the edge
+is derived navigability. A reindex that deletes and re-creates code records is
+repaired by `reconcile_code_links`, the same ownership pattern as the edge
+evidence above.
 
 ### `NodeInput`
 
@@ -628,6 +715,7 @@ per `(owner_agent, name)` while a head exists. Content is stored as-is
 |--------|-------------|
 | `flush()` | Flush WAL + HNSW to disk for durability |
 | `compact_wal()` | Flush, reset `checkpoint_seq` to `0`, re-open the WAL shard files (same paths) and compact the backend. It does **not** archive or truncate segments: rotation to `<shard>.wal.<millis>` is automatic at 256 MiB per shard and rotated segments are kept. The only WAL space it reclaims is the deleted nodes' payloads it erases (`redact_erased`). Source: `rotate_all`, `try_auto_rotate` |
+| `wal_records_written()` | Number of WAL records (frames) in the live WAL segments, summed across shards. Returns `0` when the WAL is disabled (in-memory backend) or the engine is closed. Read-only counter — the exact unit `checkpoint_seq` numbers, so benchmarks can attribute a delta to WAL work instead of using an index proxy. Declared limits: a shard auto-rotating at 256 MiB restarts its counter (the total can drop across a rotation), and records recovered at open are included — use it for same-process deltas, not as a lifetime total |
 | `vacuum()` | Purge tombstoned nodes from the HNSW index. Returns a `VacuumReport` with counts and timing |
 | `pipeline()` | Run the segment optimizer pipeline (vacuum → merge → reindex). Each phase is logged independently; a phase failure does not abort subsequent phases |
 | `optimizer_config()` | Return the current segment optimizer configuration |
@@ -636,6 +724,7 @@ per `(owner_agent, name)` while a head exists. Content is stored as-is
 | `rebuild_index()` | Rebuild ANN (HNSW), derived, and text indexes. Returns `IndexRebuildReport` |
 | `reindex_hnsw_from_text(namespace, page_size)` | Rebuild the vector index from text records using cursor-based pagination (`page_size` default 1000, max 1000). Safe alternative to unbounded enumeration |
 | `compact_layout()` | BFS-order physical compaction of vector store. Returns nodes compacted |
+| `verify_wal_chain()` | Verify this database's on-disk WAL hash-chain (VER-01): read-only walk of every shard, reusing the same core verification as `vanta-cli verify`. Returns `WalChainReport` (`vantadb::wal`) with the aggregate `ok`, per-shard status/records/first-offending-position and the declared limits. `incomplete_tail` is not tamper (live append or crash tail); `legacy` is a pre-chain file. The MCP `wal_verify` tool is its thin wrapper |
 
 ## Export / Import
 
@@ -682,6 +771,7 @@ The integrity manifest sidecar (deterministic sha256 over the export bytes + dec
 ### `Value`
 
 ```rust
+#[non_exhaustive]
 pub enum Value {
     String(String),
     Int(i64),
@@ -694,8 +784,15 @@ pub enum Value {
     ListBool(Vec<bool>),
     ListDateTime(Vec<jiff::Timestamp>),
     Null,
+    Map(BTreeMap<String, Value>),
+    Array(Vec<Value>),
 }
 ```
+
+`Map`/`Array` are the recursive composites (JSON object/array): metadata can
+carry nested structures. They are appended **after** `Null` on purpose —
+the postcard wire addresses variants by declaration index, so existing
+snapshot bytes keep their meaning.
 
 ### `MemoryListOptions`
 
@@ -721,6 +818,37 @@ pub struct MemoryListPage {
     pub next_cursor: Option<usize>,
 }
 ```
+
+`next_cursor` is `Some` while the underlying scan may still have candidates, so
+a page with fewer than `limit` records (or none) can still carry a cursor:
+follow it until `None` for a complete traversal. Filters are applied per
+record, so the cursor tracks scan position, not match count.
+
+### `FilterAny` (FIND-180)
+
+```rust
+/// OR of AND-clauses, additive to the flat AND `MemoryFilter`.
+#[non_exhaustive]
+pub enum FilterAny {
+    Any(Vec<MemoryFilter>),
+}
+pub const MAX_FILTER_ANY_BRANCHES: usize = 64;
+```
+
+Wire (JSON, untagged): the bare array of clauses, e.g.
+`[[{field,op,value}, ...], ...]`. The bindings' `$or` DSL
+`{"$or": [{"kind": "note"}, {"kind": "task", "n": {"$gt": 2}}]}` normalizes to
+exactly this shape in Python `count`/`delete_by_filter`, MCP
+`memory_list`/`memory_delete_by_filter` and the CLI `count`/`delete-by-filter`.
+`$or` is one level only (a branch is a flat AND clause), must have at least one
+non-empty branch, and at most `MAX_FILTER_ANY_BRANCHES`.
+
+Violations are `Error::Validation` in the core; each binding maps them to its
+native error (`ValidationError` in Python for core-originated errors, plain
+`ValueError` for parser-shape errors; an `invalid_params`/validation error in
+MCP; `InvalidInput` in the CLI). The same `$`-reserved rule applies to every
+flat metadata filter: a `$`-prefixed key (`$or`, `$and`, …) is rejected
+explicitly, never read as a metadata field name.
 
 ### `MemorySearchHit`
 
@@ -752,8 +880,21 @@ pub struct EdgeRecord {
     pub reverse: bool,
     /// Logical creation timestamp (Unix-ms); `0` when unknown (legacy data).
     pub created_at_ms: u64,
+    /// Arbitrary edge properties (empty for edges without metadata).
+    pub properties: Fields,
+    /// Valid-time window start (Unix-ms), inclusive. `0` = unset
+    /// (normalized to `created_at_ms` when the window is evaluated).
+    pub valid_at_ms: u64,
+    /// Valid-time window end (Unix-ms), exclusive; `None` = open-ended.
+    pub invalid_at_ms: Option<u64>,
 }
 ```
+
+The valid-time window follows ADR-0046 §D3: an edge is valid at `t` iff
+`valid_at_ms <= t < invalid_at_ms`. Traversal time filters (`time_range`) keep
+their `created_at_ms` meaning and additionally require the window to intersect
+the range; edges written before these fields existed carry no window and behave
+exactly as before.
 
 ### `RuntimeProfile` / `StorageTier`
 
@@ -958,6 +1099,7 @@ which can change without a major bump. The HTTP error envelopes in
 - `Error::NotInitialized` — engine not open
 - `Error::ResourceLimit(String)` — resource limit exceeded (backpressure)
 - `Error::QuotaExceeded { namespace, limit_bytes, current_bytes }` — namespace storage quota exceeded (TEC-14)
+- `Error::AdmissionRejected { code: RejectionCode, field: Option<String>, detail: String }` — memory-governance (proof-of-write) policy rejected the write; `code` is the stable machine-readable code (`payload_too_large`, `namespace_denied`, `governance_unavailable`), `field` names the offending input when there is one. See `docs/user/operations/CONFIGURATION.md` § `memory_governance`
 - `Error::VectorLenOverflow { id, len, limit }` — serialized vector length exceeds the u32 on-disk header field (ERR-CORE-01)
 - `Error::EdgeCountOverflow { id, count, limit }` — edge count exceeds the u16 `DiskNodeHeader` field (ERR-CORE-01, hardens ERR-029)
 - `Error::NodeIdCollision(u128)` — two nodes have colliding IDs

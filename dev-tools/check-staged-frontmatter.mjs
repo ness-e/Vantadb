@@ -67,7 +67,12 @@ function checkFile(path) {
   }
 
   // Los task files son los únicos donde el estado es contrato de cierre (H-04).
-  if (rel.startsWith("docs/dev/tasks/")) {
+  // FIND-274: solo los VIVOS (raíz). El archivo ya codifica el estado (complete/
+  // = completed, closed/ = failed), y un movimiento masivo de históricos
+  // re-stagea decenas de legacy sin `**Estado:**` canónico: falso positivo por
+  // construcción. Misma regla que check-closure.ps1:125 ("complete/ y closed/
+  // son archivo: su estado es histórico, no vivo").
+  if (/^docs\/dev\/tasks\/[^/]+\.md$/.test(rel)) {
     const estado = estadoOf(text);
     if (!estado) problems.push(`${rel}: task file has no '**Estado:**' field`);
     else if (!ESTADOS.some((e) => estado.includes(e)))
@@ -122,6 +127,19 @@ function selfTest() {
     const ok = got === expected;
     if (!ok) failed++;
     console.log(`${ok ? "ok  " : "FAIL"}  ${name} (esperado ${expected}, obtenido ${got})`);
+  }
+
+  // FIND-274: un task file ARCHIVADO no re-juzga su estado (el archivo lo codifica).
+  {
+    const dir = `${tmp}/docs/dev/tasks/complete`;
+    fs.mkdirSync(dir, { recursive: true });
+    const file = `${dir}/probe.md`;
+    fs.writeFileSync(file, '---\ntitle: "x"\n---\n');
+    const got = checkFile(file).length > 0 ? 1 : 0;
+    const ok = got === 0;
+    if (!ok) failed++;
+    cases.push(["archivado sin Estado", 0]);
+    console.log(`${ok ? "ok  " : "FAIL"}  archivado sin Estado (esperado 0, obtenido ${got})`);
   }
 
   // Filas del Backlog: 11 celdas, ni 10 ni 12.

@@ -276,7 +276,7 @@ The `vanta-cli migrate` command exists (`src/cli_handlers/migrate.rs`) but only 
 
 Changes to any binary-serialized struct (adding optional fields, changing field types, reordering) cause silent deserialization failures or data corruption. Current examples:
 
-- `UnifiedNode` in `src/node.rs` — serialized as part of VantaFile
+- `UnifiedNode` in `src/node/unified.rs` — serialized as part of VantaFile
 - `Mutation` enum in WAL records — serialized as postcard payloads
 - `WalHeader` — hardcoded 20-byte layout
 

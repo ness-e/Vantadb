@@ -4,6 +4,7 @@
 //! `crate::sdk::types::X` are preserved via re-exports in `super`.
 
 use super::{u128_serde, MemoryMetadata, Value};
+use crate::admission::{CONTENT_KIND_KEY, ORIGIN_KEY};
 use crate::node::SparseVector;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -54,6 +55,84 @@ pub struct MemoryFilterItem {
 /// Lista de filtros combinados con AND lógico.
 pub type MemoryFilter = Vec<MemoryFilterItem>;
 
+/// Maximum number of branches accepted inside one [`FilterAny`] group
+/// (FIND-180). Groups above the cap are rejected with
+/// [`Error::Validation`](crate::error::Error::Validation) at the boundary and
+/// again at evaluation time.
+pub const MAX_FILTER_ANY_BRANCHES: usize = 64;
+
+/// OR of AND-clauses (FIND-180), additive to the flat AND [`MemoryFilter`].
+///
+/// Each branch is a full AND clause ([`MemoryFilter`]); a record matches the
+/// group when it matches **any** branch. When combined with a flat
+/// `MemoryFilter` / `filter_ops`, both groups are ANDed.
+///
+/// Wire (JSON, untagged): the bare array of clauses, e.g.
+/// `[[{field,op,value}, ...], ...]`. The bindings' `$or` DSL
+/// (`{"$or": [{"kind": "note"}, {"kind": "message", "lang": "en"}]}`)
+/// normalizes to exactly this shape.
+///
+/// `#[non_exhaustive]`: more group kinds (`And`, `Not`) may be added without a
+/// breaking change (api-contract R-6). The untagged wire is stable only while
+/// this enum has a single variant: a second group kind must land with an
+/// explicitly tagged wire (a breaking wire change) or a redesign, never as a
+/// silent untagged ambiguity. Nesting is NOT representable today: a branch is
+/// a flat AND clause.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FilterAny {
+    /// OR of AND-clauses (each clause is a [`MemoryFilter`]).
+    Any(Vec<MemoryFilter>),
+}
+
+impl FilterAny {
+    /// The AND-clauses of this group.
+    pub fn branches(&self) -> &[MemoryFilter] {
+        match self {
+            FilterAny::Any(branches) => branches,
+        }
+    }
+
+    /// Validate the group at a trust boundary (FIND-180):
+    ///
+    /// - at least one branch,
+    /// - at most [`MAX_FILTER_ANY_BRANCHES`] branches,
+    /// - no empty branch (an empty AND clause would match everything).
+    ///
+    /// Returns [`Error::Validation`](crate::error::Error::Validation) with
+    /// `field = "filter_any"` on violation; bindings map it to their native
+    /// error type.
+    pub fn validate(&self) -> crate::error::Result<()> {
+        match self {
+            FilterAny::Any(branches) => {
+                if branches.is_empty() {
+                    return Err(crate::error::Error::Validation {
+                        field: "filter_any".into(),
+                        reason: "$or requires at least one branch".into(),
+                    });
+                }
+                if branches.len() > MAX_FILTER_ANY_BRANCHES {
+                    return Err(crate::error::Error::Validation {
+                        field: "filter_any".into(),
+                        reason: format!(
+                            "$or accepts at most {MAX_FILTER_ANY_BRANCHES} branches, got {}",
+                            branches.len()
+                        ),
+                    });
+                }
+                if branches.iter().any(|branch| branch.is_empty()) {
+                    return Err(crate::error::Error::Validation {
+                        field: "filter_any".into(),
+                        reason: "each $or branch must contain at least one filter item".into(),
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Half-open valid-time query window `[from_ms, to_ms)` (ADR-046 §D3, SCH-03).
 ///
 /// Semantics: a record matches when its own validity window
@@ -89,6 +168,22 @@ pub const META_AI_GENERATED: &str = "ai_generated";
 pub const META_SYNTHESIZER_MODEL: &str = "synthesizer_model";
 pub const META_CONFIDENCE_SCORE: &str = "confidence_score";
 pub const META_PROMPT_HASH: &str = "prompt_hash";
+
+/// Writer-declared content class of a memory record (proof-of-write §4.1):
+/// `content` | `instruction` | `unclassified`. Stored in the reserved metadata
+/// key [`crate::admission::CONTENT_KIND_KEY`]; absent or unrecognized value ⇒
+/// [`ContentKind::Unclassified`] (a valid state, not a violation — D3).
+/// `#[non_exhaustive]` — the vocabulary may grow without a breaking change.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentKind {
+    /// Plain content.
+    Content,
+    /// An instruction; its declared origin is read via [`MemoryRecord::origin`].
+    Instruction,
+    /// No class declared, or an unrecognized value (e.g. a legacy record).
+    Unclassified,
+}
 
 /// Provenance class of a memory record (ADR-046 §D2):
 /// `Asserted` = direct claim from a writer; `Derived` = computed by the engine
@@ -225,12 +320,38 @@ pub struct MemoryInput {
     /// of an already-quarantined key preserves the state either way (I2).
     #[serde(default)]
     pub quarantine: bool,
+    /// Reason code stamped when this write enters quarantine (T1b, ADR-046
+    /// §D5): the stable set is ``explicit_write`` | ``unreviewed_import`` |
+    /// ``derived_promotion`` | ``policy_match`` (open: lowercase snake_case,
+    /// validated at the boundary; ``policy_match`` is reserved for admission
+    /// decisions). Validated whenever declared, consumed only when the write
+    /// actually enters quarantine (the flag above or an admission decision);
+    /// ``None`` keeps the historical default (``explicit_write`` for the
+    /// flag). An admission decision always wins over a caller-declared value.
+    #[serde(default)]
+    pub quarantine_reason: Option<String>,
+    /// Principal that applied the quarantine, paired with
+    /// [`Self::quarantine_reason`] (e.g. ``system:dream_promote``). Like a
+    /// writer's `origin`, it is a **declaration, not an identity**
+    /// (proof-of-write D1/D3). ``None`` keeps the historical default
+    /// (``system:put`` / ``system:put_batch``); a declared value must be a
+    /// non-empty, control-character-free principal of at most 128 bytes.
+    #[serde(default)]
+    pub quarantine_by: Option<String>,
     /// Optional merge policy for multi-writer / update resolution.
     #[serde(default)]
     pub merge_policy: Option<crate::sdk::merge::MergePolicy>,
     /// Optional deduplication policy (FastGate).
     #[serde(default)]
     pub dedup_policy: Option<DedupPolicy>,
+    /// Optional optimistic-concurrency check (CAS): when `Some(v)`, the write
+    /// only commits if the current record version equals `v` (`Some(0)` = the
+    /// record must not exist yet); otherwise it fails with
+    /// `Error::ExecutionConflict` and leaves the record untouched. When set,
+    /// dedup short-circuits are skipped so the version check is authoritative.
+    /// `None` preserves the existing upsert behavior.
+    #[serde(default)]
+    pub expected_version: Option<u64>,
 }
 
 /// Policy for duplicate detection and FastGate pre-LLM routing.
@@ -271,8 +392,11 @@ impl MemoryInput {
             confidence: None,
             derived_from: None,
             quarantine: false,
+            quarantine_reason: None,
+            quarantine_by: None,
             merge_policy: None,
             dedup_policy: None,
+            expected_version: None,
         }
     }
 
@@ -396,6 +520,12 @@ pub struct MemoryRecord {
     /// Review-deadline signal (never auto-promotes; ADR-046 §D5d).
     #[serde(default)]
     pub quarantine_review_due_ms: Option<u64>,
+    /// Multi-source field-level provenance mapping (`field_name -> source_id`,
+    /// MEMG-22). Preserved across storage round-trips, JSONL v2 export/import,
+    /// and deterministic LWW merges (`merge_record` unions keys without
+    /// altering the `payload + metadata` conflict fingerprint).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub property_sources: BTreeMap<String, String>,
 }
 
 impl Default for MemoryRecord {
@@ -428,6 +558,7 @@ impl Default for MemoryRecord {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: BTreeMap::new(),
         }
     }
 }
@@ -485,6 +616,53 @@ impl MemoryRecord {
             Value::String(s) => Some(s.as_str()),
             _ => None,
         })
+    }
+
+    /// Writer-declared content class (proof-of-write §4.1). Reads the reserved
+    /// [`crate::admission::CONTENT_KIND_KEY`] metadata; absent or unrecognized
+    /// value ⇒ [`ContentKind::Unclassified`] (a legacy record reads
+    /// `unclassified` with no migration).
+    pub fn content_kind(&self) -> ContentKind {
+        match self.metadata.get(CONTENT_KIND_KEY).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        }) {
+            Some("content") => ContentKind::Content,
+            Some("instruction") => ContentKind::Instruction,
+            _ => ContentKind::Unclassified,
+        }
+    }
+
+    /// The declared origin of an `instruction` record, if present (proof-of-write
+    /// §4.1). Reads the reserved [`crate::admission::ORIGIN_KEY`] metadata
+    /// verbatim; the origin is a writer declaration, not an identity (D1/D3).
+    pub fn origin(&self) -> Option<&str> {
+        self.metadata.get(ORIGIN_KEY).and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Record the provenance source for a specific field (MEMG-22).
+    /// Overwrites any previous source recorded for `field`.
+    pub fn track_property_source(&mut self, field: impl Into<String>, source: impl Into<String>) {
+        self.property_sources.insert(field.into(), source.into());
+    }
+
+    /// Builder-style helper that records the provenance source for a specific
+    /// field and returns `self` (MEMG-22).
+    pub fn with_property_source(
+        mut self,
+        field: impl Into<String>,
+        source: impl Into<String>,
+    ) -> Self {
+        self.track_property_source(field, source);
+        self
+    }
+
+    /// Returns the recorded provenance source for `field`, if any (MEMG-22).
+    pub fn property_source(&self, field: &str) -> Option<&str> {
+        self.property_sources.get(field).map(String::as_str)
     }
 }
 
@@ -738,6 +916,11 @@ pub struct MemoryExportLine {
     /// Review-deadline signal (v2).
     #[serde(default)]
     pub quarantine_review_due_ms: Option<u64>,
+    /// Multi-source field-level provenance mapping (`field_name -> source_id`,
+    /// MEMG-22). Absent in v1 lines ⇒ empty map; omitted on serialization when
+    /// empty so existing v2 exports remain byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub property_sources: BTreeMap<String, String>,
 }
 
 impl Default for MemoryExportLine {
@@ -768,8 +951,217 @@ impl Default for MemoryExportLine {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: BTreeMap::new(),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// MEMG-25: multi-level memory scope (spec: docs/api/memory-scopes.md)
+// ---------------------------------------------------------------------------
+
+/// Default `agent` coordinate of a [`MemoryScope`]: matches the
+/// `ProfileIsolation.agent_id` default (`"default"`) used by vanta-memory.
+fn default_scope_agent() -> String {
+    "default".to_string()
+}
+
+/// Multi-level scope descriptor for memory records and queries (MEMG-25,
+/// spec: `docs/api/memory-scopes.md`).
+///
+/// A **pure descriptor**: it says where a record belongs (tenant → org →
+/// project → principal → agent → session → task) and carries advisory
+/// visibility/trust/authority/provenance/validity/retention/owner/writer
+/// coordinates. The engine stores and echoes it; it does **not** gate reads or
+/// writes on it until MGR-04 / FIND-301. It never alters identity: a record is
+/// still addressed by `memory_node_id(namespace, key)`.
+///
+/// It complements, and does not replace, the isolation types it maps onto
+/// (all in vanta-memory):
+/// - `RecallScope` (`Session`/`Agent`/`Team`) is the cross-session *reach* of
+///   the L1 recall pool that a host derives from [`Self::session`] /
+///   [`Self::agent`].
+/// - `ProfileIsolation` (`team_id`, `agent_id`) is the L2/L3 tenancy;
+///   [`Self::agent`] shares its `"default"` default.
+/// - `InjectionPolicy` + `RecallGovernance` are the real injection ACL;
+///   [`Self::visibility`] / [`Self::trust`] are advisory inputs, never a
+///   permission.
+///
+/// Wire: a flat JSON object under the `scope` key (unknown keys ignored,
+/// missing keys take the defaults below). Every field is additive and
+/// defaulted, so a legacy record reads as an all-defaults scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScope {
+    /// Top isolation root. Empty = unset. Maps to the namespace root by
+    /// convention (`{tenant}/...`).
+    pub tenant: String,
+    /// One level below tenant. Empty = tenant scope.
+    pub org: String,
+    /// One level below org. Empty = org scope.
+    pub project: String,
+    /// `user:{id}` / `service:{id}`. Empty = unattributed (legacy records).
+    pub principal: String,
+    /// Agent within the principal. Defaults to `"default"` (the
+    /// `ProfileIsolation.agent_id` default).
+    pub agent: String,
+    /// Session key (L1 `l1/<session>` semantics). Empty = none.
+    pub session: String,
+    /// Host task id. Empty = outside any task.
+    pub task: String,
+    /// Advisory reach. Never a permission: the ACL is `InjectionPolicy`.
+    pub visibility: ScopeVisibility,
+    /// Advisory trust of the content. Feeds future ranking (FIND-320),
+    /// never gates injection.
+    pub trust: ScopeTrust,
+    /// The writer's declared standing, not a permission.
+    pub authority: ScopeAuthority,
+    /// Lineage coordinates (mirrors the MEMG-03 edges).
+    pub provenance: MemoryScopeProvenance,
+    /// Valid-time window (mirrors the v2 record fields, ADR-046 §D3).
+    pub validity: MemoryScopeValidity,
+    /// Advisory retention. No sweeper reads it yet.
+    pub retention: MemoryScopeRetention,
+    /// Owning principal. Empty = unowned.
+    pub owner: String,
+    /// Last writer. Empty = unknown (legacy).
+    pub writer: String,
+}
+
+impl Default for MemoryScope {
+    fn default() -> Self {
+        Self {
+            tenant: String::new(),
+            org: String::new(),
+            project: String::new(),
+            principal: String::new(),
+            agent: default_scope_agent(),
+            session: String::new(),
+            task: String::new(),
+            visibility: ScopeVisibility::default(),
+            trust: ScopeTrust::default(),
+            authority: ScopeAuthority::default(),
+            provenance: MemoryScopeProvenance::default(),
+            validity: MemoryScopeValidity::default(),
+            retention: MemoryScopeRetention::default(),
+            owner: String::new(),
+            writer: String::new(),
+        }
+    }
+}
+
+/// Lineage coordinates of a [`MemoryScope`] (MEMG-25): the serialized mirror
+/// of the MEMG-03 lineage edges.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScopeProvenance {
+    /// Namespace (or URI) the content came from. Empty = unknown.
+    pub source: String,
+    /// Parent keys this record derives from (same shape as
+    /// [`MemoryRecord::derived_from`]).
+    pub derived_from: Vec<String>,
+}
+
+/// Valid-time window of a [`MemoryScope`] (MEMG-25): mirrors the v2 record
+/// [`MemoryRecord::valid_at_ms`] / [`MemoryRecord::invalid_at_ms`] fields
+/// (ADR-046 §D3). `invalid_at_ms = None` is open-ended; `valid_at_ms = 0` is
+/// the "unset" sentinel of the v1 boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScopeValidity {
+    /// Start of the window, inclusive (unix ms).
+    pub valid_at_ms: u64,
+    /// End of the window, exclusive (unix ms); `None` = open.
+    pub invalid_at_ms: Option<u64>,
+}
+
+/// Advisory retention of a [`MemoryScope`] (MEMG-25): no sweeper reads it yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryScopeRetention {
+    /// Declared time-to-live in ms; `None` = no expiry declared.
+    pub ttl_ms: Option<u64>,
+    /// What the host intends to do when the TTL elapses.
+    pub policy: ScopeRetentionPolicy,
+}
+
+impl Default for MemoryScopeRetention {
+    fn default() -> Self {
+        Self {
+            ttl_ms: None,
+            policy: ScopeRetentionPolicy::Keep,
+        }
+    }
+}
+
+/// Advisory visibility of a [`MemoryScope`] (MEMG-25). Never a permission: the
+/// injection ACL is `InjectionPolicy` in vanta-memory.
+///
+/// `#[non_exhaustive]`: the vocabulary may grow without a breaking change
+/// (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeVisibility {
+    /// Only the writer's own scope (default).
+    #[default]
+    Private,
+    /// The writer's team.
+    Team,
+    /// The whole organization.
+    Org,
+    /// Anyone who can read the namespace.
+    Public,
+}
+
+/// Advisory trust class of a [`MemoryScope`] (MEMG-25): feeds future ranking
+/// (FIND-320), never gates injection (`InjectionPolicy` decides that).
+///
+/// `#[non_exhaustive]`: the vocabulary may grow (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeTrust {
+    /// Declared but not verified (default).
+    #[default]
+    Unverified,
+    /// Verified by the host.
+    Verified,
+    /// Authoritative source for its subject.
+    Authoritative,
+}
+
+/// The writer's declared standing in a [`MemoryScope`] (MEMG-25): a
+/// declaration, not a permission.
+///
+/// `#[non_exhaustive]`: the vocabulary may grow (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeAuthority {
+    /// Owns the scoped data.
+    Owner,
+    /// Writes into the scope (default).
+    #[default]
+    Writer,
+    /// Reads only.
+    Reader,
+}
+
+/// Advisory retention policy of a [`MemoryScope`] (MEMG-25).
+///
+/// `#[non_exhaustive]`: the vocabulary may grow (api-contract R-6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeRetentionPolicy {
+    /// Keep until explicitly removed (default).
+    #[default]
+    Keep,
+    /// Expire when the TTL elapses.
+    Expire,
+    /// Archive instead of deleting.
+    Archive,
 }
 
 #[cfg(test)]
@@ -1210,6 +1602,31 @@ mod tests {
         assert_eq!(input.confidence, None);
         assert_eq!(input.derived_from, None);
         assert!(!input.quarantine, "v1 absent quarantine flag ⇒ false (T1)");
+        assert_eq!(
+            input.quarantine_reason, None,
+            "v1 absent reason ⇒ historical default (T1b)"
+        );
+        assert_eq!(
+            input.quarantine_by, None,
+            "v1 absent applier ⇒ historical default (T1b)"
+        );
+    }
+
+    #[test]
+    fn memory_input_declared_quarantine_stamps_roundtrip() {
+        // T1b (ADR-046 §D5): a caller may declare the reason/applier of a
+        // quarantine entry; both are additive wire fields.
+        let input = MemoryInput {
+            quarantine: true,
+            quarantine_reason: Some("derived_promotion".into()),
+            quarantine_by: Some("system:dream_promote".into()),
+            ..MemoryInput::new("ns", "k", "p")
+        };
+        let json = serde_json::to_string(&input).unwrap();
+        let back: MemoryInput = serde_json::from_str(&json).unwrap();
+        assert!(back.quarantine);
+        assert_eq!(back.quarantine_reason.as_deref(), Some("derived_promotion"));
+        assert_eq!(back.quarantine_by.as_deref(), Some("system:dream_promote"));
     }
 
     #[test]
@@ -1271,5 +1688,287 @@ mod tests {
     #[test]
     fn confidence_class_default_is_asserted() {
         assert_eq!(ConfidenceClass::default(), ConfidenceClass::Asserted);
+    }
+
+    // ---- proof-of-write §4.1: content_kind / origin accessors ----
+
+    fn record_with_meta(entries: &[(&str, &str)]) -> MemoryRecord {
+        let mut meta = MemoryMetadata::new();
+        for (k, v) in entries {
+            meta.insert((*k).into(), Value::String((*v).into()));
+        }
+        MemoryRecord {
+            metadata: meta,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn content_kind_reads_content_instruction_unclassified() {
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "content")]).content_kind(),
+            ContentKind::Content
+        );
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "instruction")]).content_kind(),
+            ContentKind::Instruction
+        );
+        assert_eq!(
+            record_with_meta(&[]).content_kind(),
+            ContentKind::Unclassified,
+            "absent reserved key reads as unclassified (legacy record, no migration)"
+        );
+    }
+
+    #[test]
+    fn content_kind_unrecognized_or_non_string_is_unclassified() {
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "bogus")]).content_kind(),
+            ContentKind::Unclassified
+        );
+        let mut meta = MemoryMetadata::new();
+        meta.insert(CONTENT_KIND_KEY.to_string(), Value::Int(7));
+        assert_eq!(
+            MemoryRecord {
+                metadata: meta,
+                ..Default::default()
+            }
+            .content_kind(),
+            ContentKind::Unclassified
+        );
+    }
+
+    #[test]
+    fn origin_reads_declared_origin_or_none() {
+        assert_eq!(
+            record_with_meta(&[
+                (CONTENT_KIND_KEY, "instruction"),
+                (ORIGIN_KEY, "vanta-memory:skills"),
+            ])
+            .origin(),
+            Some("vanta-memory:skills")
+        );
+        assert_eq!(
+            record_with_meta(&[(CONTENT_KIND_KEY, "content")]).origin(),
+            None
+        );
+    }
+
+    // ---- FilterAny (FIND-180) ----
+
+    fn eq_item(field: &str, value: Value) -> MemoryFilterItem {
+        MemoryFilterItem {
+            field: field.into(),
+            op: FilterOp::Eq,
+            value,
+        }
+    }
+
+    #[test]
+    fn filter_any_serde_wire_is_untagged_array_of_clauses() {
+        let any = FilterAny::Any(vec![
+            vec![eq_item("kind", Value::String("note".into()))],
+            vec![
+                eq_item("kind", Value::String("message".into())),
+                eq_item("lang", Value::String("en".into())),
+            ],
+        ]);
+        let json = serde_json::to_value(&any).expect("serialize FilterAny");
+        assert!(
+            json.is_array(),
+            "wire is the bare array of clauses (untagged), got {json}"
+        );
+        assert_eq!(json.as_array().map(Vec::len), Some(2));
+        let back: FilterAny = serde_json::from_value(json).expect("deserialize FilterAny");
+        assert_eq!(back, any);
+    }
+
+    #[test]
+    fn filter_any_validate_enforces_nonempty_and_branch_cap() {
+        let branch = vec![eq_item("kind", Value::String("note".into()))];
+
+        assert!(
+            FilterAny::Any(vec![]).validate().is_err(),
+            "an empty $or group is rejected, never a silent no-op"
+        );
+        assert!(
+            FilterAny::Any(vec![vec![]]).validate().is_err(),
+            "an empty AND branch matches everything - rejected"
+        );
+        assert!(
+            FilterAny::Any(vec![branch.clone(); MAX_FILTER_ANY_BRANCHES])
+                .validate()
+                .is_ok(),
+            "the cap itself is accepted"
+        );
+        let err = FilterAny::Any(vec![branch; MAX_FILTER_ANY_BRANCHES + 1])
+            .validate()
+            .expect_err("65 branches exceed the cap");
+        assert!(matches!(
+            err,
+            crate::error::Error::Validation { ref field, .. } if field == "filter_any"
+        ));
+    }
+
+    // ---- MEMG-25: MemoryScope (spec: docs/api/memory-scopes.md) ----
+
+    /// Every field set, mirroring the spec's example object.
+    fn full_scope() -> MemoryScope {
+        MemoryScope {
+            tenant: "acme".into(),
+            org: "atlas".into(),
+            project: "ego-desktop".into(),
+            principal: "user:ada".into(),
+            agent: "sub-ego-3".into(),
+            session: "sess-9f2".into(),
+            task: "task-51".into(),
+            visibility: ScopeVisibility::Team,
+            trust: ScopeTrust::Verified,
+            authority: ScopeAuthority::Owner,
+            provenance: MemoryScopeProvenance {
+                source: "l1/sess-9f2".into(),
+                derived_from: vec!["ns:parent".into()],
+            },
+            validity: MemoryScopeValidity {
+                valid_at_ms: 1_760_572_800_000,
+                invalid_at_ms: None,
+            },
+            retention: MemoryScopeRetention {
+                ttl_ms: Some(86_400_000),
+                policy: ScopeRetentionPolicy::Expire,
+            },
+            owner: "user:ada".into(),
+            writer: "sub-ego-3".into(),
+        }
+    }
+
+    #[test]
+    fn memory_scope_defaults_match_the_spec_table() {
+        let scope = MemoryScope::default();
+        assert_eq!(scope.tenant, "");
+        assert_eq!(scope.org, "");
+        assert_eq!(scope.project, "");
+        assert_eq!(scope.principal, "");
+        assert_eq!(
+            scope.agent, "default",
+            "matches the ProfileIsolation.agent_id default"
+        );
+        assert_eq!(scope.session, "");
+        assert_eq!(scope.task, "");
+        assert_eq!(scope.visibility, ScopeVisibility::Private);
+        assert_eq!(scope.trust, ScopeTrust::Unverified);
+        assert_eq!(scope.authority, ScopeAuthority::Writer);
+        assert_eq!(scope.provenance, MemoryScopeProvenance::default());
+        assert_eq!(scope.validity.valid_at_ms, 0);
+        assert_eq!(scope.validity.invalid_at_ms, None);
+        assert_eq!(scope.retention.ttl_ms, None);
+        assert_eq!(scope.retention.policy, ScopeRetentionPolicy::Keep);
+        assert_eq!(scope.owner, "");
+        assert_eq!(scope.writer, "");
+    }
+
+    #[test]
+    fn memory_scope_json_roundtrips_every_field() {
+        let scope = full_scope();
+        let json = serde_json::to_string(&scope).expect("scope serializes");
+        let back: MemoryScope = serde_json::from_str(&json).expect("scope parses");
+        assert_eq!(back, scope);
+    }
+
+    #[test]
+    fn memory_scope_missing_keys_take_defaults_and_unknown_keys_are_ignored() {
+        // Wire rule: missing keys take the defaults (no sparse-map special
+        // cases); unknown keys are ignored (forward compatibility).
+        let back: MemoryScope = serde_json::from_str("{}").expect("empty scope parses");
+        assert_eq!(back, MemoryScope::default());
+
+        let partial: MemoryScope =
+            serde_json::from_str(r#"{"tenant":"acme","future_field":{"nested":1}}"#)
+                .expect("partial scope parses");
+        assert_eq!(partial.tenant, "acme");
+        assert_eq!(partial.agent, "default");
+        assert_eq!(partial.visibility, ScopeVisibility::Private);
+        assert_eq!(partial.retention.policy, ScopeRetentionPolicy::Keep);
+    }
+
+    #[test]
+    fn memory_scope_wire_is_a_flat_object_with_the_spec_fields() {
+        // The scope itself is flat: only provenance/validity/retention nest.
+        // No identity field ever appears here (identity stays
+        // memory_node_id(namespace, key)).
+        let json = serde_json::to_value(full_scope()).expect("scope to json");
+        let object = json.as_object().expect("scope is a JSON object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "agent",
+                "authority",
+                "org",
+                "owner",
+                "principal",
+                "project",
+                "provenance",
+                "retention",
+                "session",
+                "task",
+                "tenant",
+                "trust",
+                "validity",
+                "visibility",
+                "writer",
+            ]
+        );
+        assert!(!object.contains_key("node_id"));
+        assert!(!object.contains_key("memory_node_id"));
+    }
+
+    /// Asserts the wire string and the parse roundtrip of one enum value.
+    fn assert_wire_roundtrip<T>(value: T, wire: &str)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(serde_json::to_string(&value).expect("serialize enum"), wire);
+        let back: T = serde_json::from_str(wire).expect("parse wire back");
+        assert_eq!(back, value);
+    }
+
+    #[test]
+    fn memory_scope_enums_use_lowercase_wire_and_reject_unknown_tokens() {
+        assert_wire_roundtrip(ScopeVisibility::Private, "\"private\"");
+        assert_wire_roundtrip(ScopeVisibility::Team, "\"team\"");
+        assert_wire_roundtrip(ScopeVisibility::Org, "\"org\"");
+        assert_wire_roundtrip(ScopeVisibility::Public, "\"public\"");
+        assert_wire_roundtrip(ScopeTrust::Unverified, "\"unverified\"");
+        assert_wire_roundtrip(ScopeTrust::Verified, "\"verified\"");
+        assert_wire_roundtrip(ScopeTrust::Authoritative, "\"authoritative\"");
+        assert_wire_roundtrip(ScopeAuthority::Owner, "\"owner\"");
+        assert_wire_roundtrip(ScopeAuthority::Writer, "\"writer\"");
+        assert_wire_roundtrip(ScopeAuthority::Reader, "\"reader\"");
+        assert_wire_roundtrip(ScopeRetentionPolicy::Keep, "\"keep\"");
+        assert_wire_roundtrip(ScopeRetentionPolicy::Expire, "\"expire\"");
+        assert_wire_roundtrip(ScopeRetentionPolicy::Archive, "\"archive\"");
+
+        // Unknown tokens and non-lowercase casing are rejected at parse time,
+        // never inferred (spec §Wire rules).
+        assert!(serde_json::from_str::<ScopeVisibility>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeTrust>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeAuthority>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeRetentionPolicy>("\"bogus\"").is_err());
+        assert!(serde_json::from_str::<ScopeVisibility>("\"Team\"").is_err());
+        assert!(serde_json::from_str::<ScopeTrust>("\"Verified\"").is_err());
+        assert!(serde_json::from_str::<ScopeAuthority>("\"Owner\"").is_err());
+        assert!(serde_json::from_str::<ScopeRetentionPolicy>("\"Keep\"").is_err());
+
+        // Nested objects are defaulted field by field too.
+        let nested: MemoryScope = serde_json::from_str(
+            r#"{"retention":{"policy":"expire"},"validity":{"valid_at_ms":5}}"#,
+        )
+        .expect("partial nested scope parses");
+        assert_eq!(nested.retention.ttl_ms, None);
+        assert_eq!(nested.retention.policy, ScopeRetentionPolicy::Expire);
+        assert_eq!(nested.validity.valid_at_ms, 5);
+        assert_eq!(nested.validity.invalid_at_ms, None);
     }
 }

@@ -65,16 +65,34 @@ fn run(args: Cli) -> anyhow::Result<()> {
             payload,
             vector,
             metadata,
-        } => cli_handlers::cmd_put(
-            &args.db,
-            &namespace,
-            &key,
-            &payload,
-            vector.as_deref(),
-            metadata.as_deref(),
-            args.verbose,
-            args.json,
-        )?,
+            attest,
+            out,
+        } => {
+            if attest {
+                cli_handlers::cmd_put_certified(
+                    &args.db,
+                    &namespace,
+                    &key,
+                    &payload,
+                    vector.as_deref(),
+                    metadata.as_deref(),
+                    out.as_deref(),
+                    args.verbose,
+                    args.json,
+                )?
+            } else {
+                cli_handlers::cmd_put(
+                    &args.db,
+                    &namespace,
+                    &key,
+                    &payload,
+                    vector.as_deref(),
+                    metadata.as_deref(),
+                    args.verbose,
+                    args.json,
+                )?
+            }
+        }
 
         Commands::Get { namespace, key } => {
             cli_handlers::cmd_get(&args.db, &namespace, &key, args.verbose, args.json)?
@@ -435,6 +453,20 @@ fn run(args: Cli) -> anyhow::Result<()> {
                 dry_run,
                 args.json,
             )?,
+            vantadb::cli::McpCommand::Remove {
+                client,
+                config_path,
+                dry_run,
+            } => cli_handlers::cmd_mcp_remove(
+                client.as_deref(),
+                config_path.as_deref(),
+                dry_run,
+                args.json,
+            )?,
+            vantadb::cli::McpCommand::List {
+                client,
+                config_path,
+            } => cli_handlers::cmd_mcp_list(client.as_deref(), config_path.as_deref(), args.json)?,
         },
     }
 

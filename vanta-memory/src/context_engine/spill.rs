@@ -1,7 +1,8 @@
 //! Spill-to-disk of compacted content with recall (MEMG-06).
 //!
-//! The context engine replaces compacted messages with `[compacted N chars]`
-//! stubs (see [`crate::context_engine::engine`]); this module persists the
+//! The context engine replaces compacted messages with
+//! `[compacted vN M chars]` stubs (legacy `[compacted M chars]` = v1; see
+//! [`crate::context_engine::engine`]); this module persists the
 //! full original payload under `spill/<session>` BEFORE the replacement
 //! lands, so the compaction is reversible via [`SpillStorage::recall`] /
 //! [`SpillStorage::recall_session`]. Mirrors the proven `offload/storage`

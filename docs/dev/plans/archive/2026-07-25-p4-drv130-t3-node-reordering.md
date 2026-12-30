@@ -7,7 +7,7 @@ description: "compactlayoutbfs rewrites the VantaFile in BFS order but is only t
 
 # DRV-130 T3: Node Reordering for SSD Locality
 
-## Status: ❌ WONTFIX — Phase 1 complete, <20% improvement
+**Status:** ❌ WONTFIX — Phase 1 complete, <20% improvement
 
 ## Problem
 

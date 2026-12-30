@@ -9,7 +9,7 @@ description: "Cómo navegar el repo: layout de crates, dónde vive cada responsa
 
 ## Layout
 
-`[HECHO]` Workspace de ocho crates (`Cargo.toml:779-795`): motor `vantadb` en `src/` (raíz), bindings `vantadb-{python,wasm}`, servicios `vantadb-{server,mcp}`, capa cognitiva `vanta-memory`, proxy `vanta-proxy`, hoja FFI `vantadb-ffi-core`. Fuera del workspace: `vantadb-node` (napi-rs), `vantadb-ts/` (npm), `fuzz/`, `providers/*`, `integrations/*`. El repo mantiene además un índice CodeGraph pre-construido para navegación de símbolos.
+`[HECHO]` Workspace de ocho crates (`Cargo.toml:779-795`): motor `vantadb` en `src/` (raíz), bindings `vantadb-{python,wasm}`, servicios `vantadb-{server,mcp}`, capa cognitiva `vanta-memory`, proxy `vanta-proxy`, hoja FFI `vantadb-ffi-core`. Fuera del workspace: `vantadb-node` (napi-rs), `vantadb/ts/` (npm), `fuzz/`, `providers/*`, `integrations/*`. El repo mantiene además un índice CodeGraph pre-construido para navegación de símbolos.
 
 ## Dónde vive cada cosa
 

@@ -1,5 +1,6 @@
 ---
 source: tests/query_result_advanced.rs
+assertion_line: 304
 expression: page
 ---
 MemoryListPage {
@@ -28,6 +29,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -53,6 +55,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -78,6 +81,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -103,6 +107,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -128,6 +133,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -153,6 +159,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -178,6 +185,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -203,6 +211,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -228,6 +237,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -253,6 +263,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -278,6 +289,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -303,6 +315,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -328,6 +341,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -353,6 +367,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -378,6 +393,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -403,6 +419,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -428,6 +445,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -453,6 +471,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -478,6 +497,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -503,6 +523,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -528,6 +549,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -553,6 +575,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -578,6 +601,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -603,6 +627,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -628,6 +653,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -653,6 +679,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -678,6 +705,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -703,6 +731,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -728,6 +757,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -753,6 +783,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -778,6 +809,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -803,6 +835,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -828,6 +861,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -853,6 +887,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -878,6 +913,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -903,6 +939,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -928,6 +965,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -953,6 +991,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -978,6 +1017,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1003,6 +1043,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1028,6 +1069,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1053,6 +1095,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1078,6 +1121,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1103,6 +1147,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1128,6 +1173,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1153,6 +1199,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1178,6 +1225,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1203,6 +1251,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1228,6 +1277,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
         MemoryRecord {
             namespace: "large_ns",
@@ -1253,6 +1303,7 @@ MemoryListPage {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: {},
         },
     ],
     next_cursor: Some(

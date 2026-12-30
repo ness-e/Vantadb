@@ -78,9 +78,11 @@ for doc in results:
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent vector & opt-in hybrid search:** persisted HNSW vector search
-  by default with optional hybrid RRF fusion via `text_query=` (or BM25-only
-  search via `db.memory.search(..., text_query=...)` in `vantadb`).
+- **Persistent vector & opt-in hybrid search (embedding required):**
+  persisted HNSW vector search by default with optional hybrid RRF fusion via
+  `text_query=`. The Python adapter has no BM25-only mode (`similarity_search`
+  always embeds the query); use `db.memory.search(..., text_query=...)` in
+  `vantadb` directly for BM25-only queries.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

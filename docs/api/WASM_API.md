@@ -25,7 +25,7 @@ semantics (notably the **score vs distance** convention, WSM-10).
 
 | Layer | Lives in | Purpose |
 |---|---|---|
-| **Binding types (canonical WASM surface)** | [`vantadb-wasm/src/vantadb_wasm.dts`](../../vantadb-wasm/src/vantadb_wasm.d.ts) | Hand-written TypeScript declarations of every wasm-bindgen export. Source of truth for the JS-visible shape. |
+| **Binding types (canonical WASM surface)** | [`vantadb/wasm/src/vantadb_wasm.dts`](../../vantadb/wasm/src/vantadb_wasm.d.ts) | Hand-written TypeScript declarations of every wasm-bindgen export. Source of truth for the JS-visible shape. |
 | **Wrapper API (TS ergonomics layer)** | [`TS_SDK.md`](TS_SDK.md) | The `vantadb-ts` package — typed methods, async wrappers, sub-client accessors. |
 | **Runtime (browser console build)** | [`WASM_STANDALONE.md`](WASM_STANDALONE.md) + [`WASM_PERSISTENCE.md`](WASM_PERSISTENCE.md) | How to build / run the standalone browser console; OPFS / IndexedDB / Worker backends. |
 
@@ -87,12 +87,33 @@ The WASM binding carries the v2 memory wire natively:
   declared parity note in
   [`BINDINGS_NAMESPACES.md`](BINDINGS_NAMESPACES.md#v2-wire-parity-sch-07).
 
+## Sparse queries (S3-A7, FIND-443)
+
+`search()`, `explain_memory_search()` and `search_multi()` accept `query_sparse`
+on the request: a sparse term-weight vector (`SparseVector` =
+`Record<string, number>` in the binding types; JS object keys are always
+strings and dimension ids parse back to `u32`), with the same wire shape as
+`put()`'s `sparse_vector`. The binding forwards it to the core's sparse leg
+(before S3-A7 it was dropped silently):
+
+- **Hybrid**: with a dense vector and/or `text_query`, the sparse leg is fused
+  with the other legs via RRF; `score` stays higher-is-better.
+- **Sparse-only**: `query_vector: []` + no text query returns sparse hits whose
+  `score` is the sparse dot product `Σ query_weight × posting_weight`.
+- Omitted / `null` = no sparse leg, so pre-existing callers see no change.
+- The `vantadb-ts` wrapper still rejects `query_sparse` client-side
+  (`vantadb/ts/src/vantadb.ts:782`) until that guard is removed; call the WASM
+  binding directly to use it today.
+- Pinned by `vantadb/wasm/src/lib.rs` tests `search_request_forwards_query_sparse`
+  and `sparse_query_pins_dot_product_score` (score `2.5` for query
+  `{1: 1.0, 2: 0.5}` over a record `{1: 2.0, 2: 1.0}`).
+
 ### Cross-binding pointer
 
 The full rationale and the pinned-CI tests live in
 [`TS_SDK.md` → "Score, not distance (W1/API-02)"](TS_SDK.md#score-not-distance-w1api-02-supersedes-code-091).
 The Node-side rationale is documented inline in
-[`vantadb-node/src/lib.rs` `search()` docstring](../../vantadb-node/src/lib.rs).
+[`vantadb/native/src/lib.rs` `search()` docstring](../../vantadb/native/src/lib.rs).
 The cross-binding parity note for the bindings namespace map is in
 [`BINDINGS_NAMESPACES.md`](BINDINGS_NAMESPACES.md#score-vs-distance-convention-code-091--wsm-10).
 
@@ -102,7 +123,7 @@ The cross-binding parity note for the bindings namespace map is in
   [`TS_SDK.md`](TS_SDK.md). The score-vs-distance section is at the top of
   the `search()` reference.
 - **Calling the WASM binding directly from JS?** Read this file, then the
-  binding types file [`vantadb-wasm/src/vantadb_wasm.d.ts`](../../vantadb-wasm/src/vantadb_wasm.d.ts).
+  binding types file [`vantadb/wasm/src/vantadb_wasm.d.ts`](../../vantadb/wasm/src/vantadb_wasm.d.ts).
 - **Building the standalone browser console?** See
   [`WASM_STANDALONE.md`](WASM_STANDALONE.md).
 - **Persistence backends (OPFS / IDB / Worker)?** See

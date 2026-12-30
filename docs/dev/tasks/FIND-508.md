@@ -1,6 +1,7 @@
 ---
 title: Impedir la escritura de encryption.registry en aperturas read_only (ADR-0001 Read-Only Barrier)
 kind: task
+status: active
 description: "Una apertura readonly NUNCA crea ni modifica encryption.registry. Si existe, lo lee"
 id: FIND-508
 state: completed
@@ -9,6 +10,8 @@ depends: [FIND-585]
 ---
 
 ## Objetivo
+
+- **Estado:** ✅ COMPLETED
 
 Una apertura `read_only` NUNCA crea ni modifica `encryption.registry`. Si existe, lo lee;
 si no existe, no lo crea y devuelve el error correcto (ADR-0057 D2: EncryptionKeyRequired

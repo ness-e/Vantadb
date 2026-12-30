@@ -6,12 +6,21 @@
 //! backends, Redis hash-tag layouts and multi-instance routing — none of that
 //! exists here (Principio 7); it reappears only when a second backend does.
 
+//! **Deprecated (FIND-1166):** neither [`PipelineFactory`] nor
+//! [`PipelineComponents`] has any callers in the workspace. Prefer constructing
+//! `LocalStateBackend::new`, `MemoryPipelineManager::new`, and
+//! `PipelineWorker::new` directly (canonical orchestrator:
+//! [`crate::utils::pipeline_manager::MemoryPipelineManager`]).
+
 use crate::services::pipeline_worker::PipelineWorker;
 use crate::utils::local_backend::LocalStateBackend;
 use crate::utils::managed_timer::{Clock, SystemClock};
 use crate::utils::pipeline_manager::{MemoryPipelineManager, PipelineConfig};
 
 /// Assembled pipeline components sharing one backend.
+#[deprecated(
+    note = "construct LocalStateBackend::new, MemoryPipelineManager::new, and PipelineWorker::new directly (FIND-1166)"
+)]
 pub struct PipelineComponents<'a, C: Clock> {
     /// Shared state backend.
     pub backend: &'a LocalStateBackend<C>,
@@ -22,8 +31,12 @@ pub struct PipelineComponents<'a, C: Clock> {
 }
 
 /// Factory entry point.
+#[deprecated(
+    note = "construct LocalStateBackend::new, MemoryPipelineManager::new, and PipelineWorker::new directly (FIND-1166)"
+)]
 pub struct PipelineFactory;
 
+#[allow(deprecated)]
 impl PipelineFactory {
     /// Build the shared backend with the given clock. Managers and workers
     /// borrow-assemble over it via [`PipelineComponents::assemble`] (which
@@ -38,6 +51,7 @@ impl PipelineFactory {
     }
 }
 
+#[allow(deprecated)]
 impl<'a, C: Clock> PipelineComponents<'a, C> {
     /// Borrow-assemble manager + worker over an existing backend.
     pub fn assemble(backend: &'a LocalStateBackend<C>, config: PipelineConfig) -> Self {

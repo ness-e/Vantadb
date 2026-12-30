@@ -1,6 +1,7 @@
 ---
 title: Sanitizar saltos CRLF en scripts/docs/check-api-docs.mjs
 kind: task
+status: active
 description: "extractRust itera lineas con text.split(\"\n\") y ancla el header de bloque"
 id: FIND-257
 type: fix
@@ -10,6 +11,8 @@ absorbe: FIND-267
 ---
 
 # FIND-257 — Normalizar CRLF en el parser de superficie de API
+
+- **Estado:** ✅ COMPLETED (commit `13338001b`)
 
 ## Objetivo
 

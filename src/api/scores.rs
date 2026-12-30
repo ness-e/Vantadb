@@ -62,6 +62,29 @@ pub fn cosine_distance_to_relevance(distance: f32) -> f32 {
     (1.0 - distance / 2.0).clamp(0.0, 1.0)
 }
 
+/// Lower end of the `min = <score>` domain of IQL vector predicates.
+///
+/// `min` is a floor on the canonical similarity space (cosine similarity):
+/// `0` keeps orthogonal rows, negative similarity never passes.
+pub(crate) const MIN_SIMILARITY: f32 = 0.0;
+
+/// Upper end of the `min = <score>` domain of IQL vector predicates
+/// (identical direction).
+pub(crate) const MAX_SIMILARITY: f32 = 1.0;
+
+/// Is `score` a valid `min = <score>` threshold for a `~` vector predicate?
+///
+/// The threshold lives in the canonical similarity space `[0, 1]` (cosine
+/// similarity; see `docs/api/IQL.md` § `~` Vector Similarity): finite and
+/// within `MIN_SIMILARITY..=MAX_SIMILARITY` (`contains` is false for `NaN`).
+/// An out-of-range literal is a **parse error** (FIND-522), never a silent
+/// zero-hit query. Single source of the range: the parser validates with this
+/// helper; the executor's message restates it textually.
+#[inline]
+pub(crate) fn is_valid_min_score(score: f32) -> bool {
+    (MIN_SIMILARITY..=MAX_SIMILARITY).contains(&score)
+}
+
 // ponytail: helpers delegate to planner/metrics — no batch SIMD duplication.
 // Upgrade to vectorized batch if adapter profiling shows bottleneck.
 
@@ -105,5 +128,17 @@ mod tests {
         let def = rrf_contribution(Some(1), None);
         assert!(custom > def);
         assert!((custom - 0.5).abs() < 1e-6);
+    }
+
+    // FIND-1131: the `min = <score>` domain of IQL vector predicates lives in
+    // ONE place; the parser and its error message must not drift apart.
+    #[test]
+    fn vector_min_score_domain_is_the_unit_interval() {
+        for ok in [0.0, 0.5, 0.88, 1.0] {
+            assert!(is_valid_min_score(ok), "min = {ok} must be accepted");
+        }
+        for bad in [-0.1, 1.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!is_valid_min_score(bad), "min = {bad} must be rejected");
+        }
     }
 }

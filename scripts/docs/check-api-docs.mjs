@@ -30,7 +30,7 @@
 //           DECLARED surface and `vantadb-python/tests/test_stub_drift.py`
 //           already asserts they match the compiled module via
 //           `inspect.signature`, so reading the stub is reading the surface.
-//   ts    - static parse of `vantadb-ts/src/*.ts` (`export` decls, class
+//   ts    - static parse of `vantadb/ts/src/*.ts` (`export` decls, class
 //           members, interface members, object-literal properties).
 //
 // NOT CHECKED (see docs/dev/workflow/gate-api-docs.md)
@@ -587,7 +587,7 @@ function extractPython(reader) {
 
 // ------------------------------------------------------------- typescript
 
-const TS_DIR = "vantadb-ts/src";
+const TS_DIR = "vantadb/ts/src";
 
 const TS_EXPORT_RE =
   /^export\s+(?:declare\s+)?(?:default\s+)?(abstract\s+)?(async\s+)?(class|interface|enum|function|const|let|type|namespace)\s+([A-Za-z_$][\w$]*)/;
@@ -1160,7 +1160,7 @@ function selfTest() {
   check("ts: exports, class members, interface members, private skipped", () => {
     const out = new Set();
     const src = {
-      "vantadb-ts/src/vantadb.ts": [
+      "vantadb/ts/src/vantadb.ts": [
         "export interface SearchRequest {",
         "  query: string;",
         "  limit?: number;",
@@ -1203,7 +1203,7 @@ function selfTest() {
   check("ts: call expressions and continuation lines are not class members", () => {
     const out = new Set();
     const src = {
-      "vantadb-ts/src/vantadb.ts": [
+      "vantadb/ts/src/vantadb.ts": [
         "export interface Empty {}",
         "export class Client {",
         "  get(input: GetInput): string | null {",
@@ -1236,7 +1236,7 @@ function selfTest() {
   });
 
   check("ts: __tests__ and dist are excluded", () => {
-    const files = ["vantadb-ts/src/__tests__/a.ts", "vantadb-ts/dist/vantadb.d.ts"];
+    const files = ["vantadb/ts/src/__tests__/a.ts", "vantadb/ts/dist/vantadb.d.ts"];
     assert(
       extractTs({ read: () => "export class ShouldNotAppear {}\n", list: () => files }).length ===
         0,

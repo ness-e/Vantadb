@@ -20,9 +20,12 @@ pub use crate::index_port::FreshHnswReport;
 pub use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
 /// Current HNSW vector index format version (**plaintext**).
 ///
-/// The plaintext version is **not** bumped by the at-rest encryption: an
-/// image written without a key keeps its exact byte layout, forever
-/// (ADR-0057 D1, rule 1). The encrypted format has its own version,
+/// The plaintext version is **not** bumped by the at-rest encryption
+/// (ADR-0057 D1, rule 1). Since FIND-494 the v8 payload may additionally
+/// end with a trailing `u64` persisted vector dimension — trailing appends
+/// are the only permitted growth of a frozen version: older readers parse
+/// the same prefix and ignore the tail, newer readers treat its absence
+/// as "derive at load". The encrypted format has its own version,
 /// [`VECTOR_INDEX_ENCRYPTED_VERSION`].
 pub const VECTOR_INDEX_VERSION: u16 = 8;
 
@@ -42,6 +45,18 @@ pub const VECTOR_INDEX_VERSION: u16 = 8;
 /// * A v8 image is read exactly as before; a v9 image without a key is an
 ///   explicit `EncryptionKeyRequired`, never "corrupt" (ADR-0057 D7).
 pub const VECTOR_INDEX_ENCRYPTED_VERSION: u16 = 9;
+
+/// Schema version for the compact CSR/`u32` adjacency layout (U-29).
+///
+/// Carried in `Header::schema_version` so `format_version` stays `8`
+/// (plaintext) / `9` (encrypted) — preserving full compatibility with
+/// `storage/engine/init.rs` encryption-mode detection (`>= 9`) and
+/// `tests/compat_v090.rs`.
+/// - `schema_version = 0`: legacy inline 16-byte `u128` neighbor IDs.
+/// - `schema_version = 1`: compact CSR block with 4-byte `u32` slot indices
+///   (4× smaller adjacency on disk) plus optional overflow table for dangling
+///   orphan IDs.
+pub(crate) const VECTOR_INDEX_COMPACT_SCHEMA: u16 = 1;
 
 /// The highest vector index format version this build can read.
 ///

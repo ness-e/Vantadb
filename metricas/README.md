@@ -11,7 +11,7 @@ nextest`, `benchmarks/` y `evals/` para harnesses ad-hoc multilingües);
 | Carpeta | Quién escribe | Qué contiene |
 |---|---|---|
 | `certificacion/` | `tests/common/mod.rs` (`VantaHarness`, default `VANTA_CERT_REPORT`) | `vanta_certification.json`: sidecar de `tests/certification/*` (correctitud + tiempos + memoria por bloque) |
-| `benchmarks/` | `benchmarks/vantadb_local_bench.py` (`--output`, default aquí) | `vanta_benchmark_report.json`: throughput/latencias del bench local. Lo lee `benchmarks/update_markdown.py` (fallback) para la tabla de `docs/user/operations/BENCHMARKS.md` |
+| `benchmarks/` | `benchmarks/vantadb_local_bench.py` (`--output`, default aquí) | `vanta_benchmark_report.json`: throughput/latencias del bench local. Lo lee `dev-tools/gen_metrics_dashboard.py` para el panel `metricas/dashboard.html` |
 | `benchmarks/` | benches Criterion (`common::write_metric_json`) | `canonical_summary.json`, `recall_ef_curve.json`, `recall_param_sweep.json`, `recall_acorn.json`, `hybrid_recall.json`, `encrypted_summary.json`, `benchmark_report_*.json`, `bench_comparison_*.json`, `*_results.txt`, `w7-results.txt` |
 | `embeddings/` | `benchmarks/embed_bench.py` (`--output`, default aquí) | `embed_bench_report.json`: recall/QPS/RSS/p50 por modelo |
 | `memoria/` | `evals/memory_bench.py`, `evals/memory_harness.py` (`--output`), `evals/runners/head_to_head.py` (nombre fijo `report_h2h_<label>_<system>.json`) | reportes de harness y head-to-head de memoria |

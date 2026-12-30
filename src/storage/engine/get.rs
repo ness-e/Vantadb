@@ -266,7 +266,7 @@ impl StorageEngine {
 
     /// HNSW index → packed storage offset. `None` = not indexed.
     pub(crate) fn lookup_index_offset(&self, id: u128) -> Option<u64> {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         hnsw.storage_offset_of(id)
     }
 
@@ -288,6 +288,7 @@ impl StorageEngine {
         id: u128,
     ) -> Result<parking_lot::RwLockReadGuard<'_, crate::storage::vfile::File>> {
         Ok(self
+            .persistence
             .vector_store
             .get(seg_id as usize)
             .ok_or_else(|| {
@@ -332,7 +333,7 @@ impl StorageEngine {
         if !legacy || !empty {
             return decoded;
         }
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let Some(vec_data) = hnsw.stored_vector(id) else {
             return decoded;
         };
@@ -546,6 +547,32 @@ pub(crate) fn pick_rescue_payload(
         _ => decoded,
     }
 }
+/// Does a stored projection admit a query mask? (`FIND-937`)
+///
+/// The gate is a **superset**: it returns `false` only when it can prove the
+/// mask cannot match.
+///
+/// - `mask == 0` — the caller asked for no filter: nothing to reject.
+/// - `bitset == 0` — the node carries no projection: it predates the projection
+///   (every node of a store published by an older build) or was written by a
+///   path that does not run the memory constructor. Zero says *nothing*, so it
+///   never rejects; treating it as "matches nothing" loses every legacy hit.
+/// - otherwise the mask must be a subset of the projection.
+///
+/// For this to be safe, every `(key, value)` the relational gate can match must
+/// have set its bit at write time: a matching pair always does
+/// (`memory_record_to_node_owned` hashes the same pairs with the same
+/// [`metadata_hash_bit`](crate::sdk::serialization::metadata_hash_bit)), and a
+/// hash collision only makes the gate more permissive, never less.
+///
+/// `u128` is the header's width and `metadata_hash_bit` maps into `0..64`, so a
+/// mask never loses bits to the narrowing; if the hash space ever grows past
+/// 128 the truncation would have to be revisited here.
+#[inline]
+pub(crate) fn bitset_admits(bitset: u128, mask: u128) -> bool {
+    mask == 0 || bitset == 0 || (bitset & mask) == mask
+}
+
 /// Map the persisted tier byte (1 = Hot, anything else = Cold).
 pub(crate) fn hot_or_cold(tier: u8) -> NodeTier {
     if tier == 1 {
@@ -580,7 +607,7 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get(&self, id: u128) -> Result<Option<UnifiedNode>> {
         self.touch_activity();
-        self.quantization_governor.record_access(id);
+        self.governors.quantization_governor.record_access(id);
 
         // D1a: thin orchestrator — fast paths, one materialization, prefetch tail.
         if let Some(hit) = self.lookup_txn_buffer(id)? {
@@ -610,14 +637,14 @@ impl StorageEngine {
     /// the volatile cache so search queries don't cold-read them from disk.
     pub(crate) fn warm_hnsw_top_layer(&self) {
         let top_ids = {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             // &***: Guard → Arc → Box → dyn (one deref per wrapper).
             crate::cache_warmer::CacheWarmer::hnsw_top_layer_ids(&***hnsw)
         };
         if top_ids.is_empty() {
             return;
         }
-        // Use get() for each ΓÇö it checks cache first and fetches from stores.
+        // Use get() for each — it checks cache first and fetches from stores.
         for &id in &top_ids {
             let _ = self.get(id);
         }
@@ -679,14 +706,22 @@ impl StorageEngine {
     /// Retrieve multiple nodes by ID in a single batch operation.
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get_many(&self, ids: &[u128]) -> Result<Vec<UnifiedNode>> {
-        self.get_many_where(ids, |_| true)
+        self.get_many_where(ids, 0, |_| true)
     }
 
-    /// `get_many` with a **gate over the relational map** (`FIND-932`).
+    /// `get_many` with a **gate over the relational map** (`FIND-932`) and a
+    /// **Bloom pre-gate over the stored projection** (`FIND-937`).
     ///
     /// A node the gate rejects is never materialized: its vector is not decoded
     /// and no [`UnifiedNode`] is built, so a search window can be pre-filtered
     /// without paying the decode of candidates it would only discard.
+    ///
+    /// `mask` is the query's `FilterBitset` as a `u128`
+    /// (`bitset_from_filters(namespace, filters).to_u128()`), built **once** per
+    /// leg. It is checked against the header's projection before the metadata
+    /// payload is decoded: a filtered leg decodes every candidate today and
+    /// throws 93.3 % of them away in the gate right after (`FIND-937`
+    /// measurement). `mask == 0` disables the pre-gate.
     ///
     /// The gate must be a **conservative superset** of what the caller keeps —
     /// rejecting a node the caller would have kept silently loses a hit. The
@@ -695,6 +730,7 @@ impl StorageEngine {
     pub(crate) fn get_many_where(
         &self,
         ids: &[u128],
+        mask: u128,
         mut gate: impl FnMut(&crate::node::RelFields) -> bool,
     ) -> Result<Vec<UnifiedNode>> {
         self.touch_activity();
@@ -716,11 +752,6 @@ impl StorageEngine {
         let mut slots: Vec<Option<UnifiedNode>> = vec![None; ids.len()];
         let mut hits = 0usize;
 
-        let ids_with_keys: Vec<(u128, Vec<u8>)> = ids
-            .iter()
-            .map(|id| (*id, id.to_le_bytes().to_vec()))
-            .collect();
-
         let mut remaining_indices: Vec<usize> = Vec::new();
         // FIND-936: sampled before anything is materialized — a bump between
         // here and the fill means a writer invalidated the cache, so the fill is
@@ -734,7 +765,7 @@ impl StorageEngine {
         match self.cache.volatile.try_write() {
             Some(mut guard) => {
                 for (i, &id) in ids.iter().enumerate() {
-                    self.quantization_governor.record_access(id);
+                    self.governors.quantization_governor.record_access(id);
                     if let Some(node) = guard.get_mut(&id) {
                         if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE)
                             || !gate(&node.relational)
@@ -746,6 +777,9 @@ impl StorageEngine {
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis() as u64;
+                        // Mandatory clone: public `get_many` returns owned
+                        // `UnifiedNode` values while `volatile` retains its
+                        // cached copy (changing to `Arc` would break public API).
                         slots[i] = Some(node.clone());
                         hits += 1;
                     } else {
@@ -756,13 +790,16 @@ impl StorageEngine {
             None => {
                 let guard = self.cache.volatile.read();
                 for (i, &id) in ids.iter().enumerate() {
-                    self.quantization_governor.record_access(id);
+                    self.governors.quantization_governor.record_access(id);
                     if let Some(node) = guard.get(&id) {
                         if node.flags.is_set(crate::node::NodeFlags::TOMBSTONE)
                             || !gate(&node.relational)
                         {
                             continue;
                         }
+                        // Mandatory clone: public `get_many` returns owned
+                        // `UnifiedNode` values while `volatile` retains its
+                        // cached copy (changing to `Arc` would break public API).
                         slots[i] = Some(node.clone());
                         hits += 1;
                     } else {
@@ -783,10 +820,13 @@ impl StorageEngine {
         probe::bump(&probe::PROBE.ids, ids.len() as u64);
         probe::bump(&probe::PROBE.cache_hits, hits as u64);
 
-        let remaining_keys: Vec<&[u8]> = remaining_indices
+        // FIND-1168: encode only missed IDs as contiguous stack arrays `[u8; 16]`
+        // (0 key allocations on 100% cache hit; 1 allocation on miss vs N `Vec<u8>`s).
+        let remaining_key_bytes: Vec<[u8; 16]> = remaining_indices
             .iter()
-            .map(|&i| ids_with_keys[i].1.as_slice())
+            .map(|&i| ids[i].to_le_bytes())
             .collect();
+        let remaining_keys: Vec<&[u8]> = remaining_key_bytes.iter().map(|k| k.as_slice()).collect();
 
         let backend_started = probe::start(probe_on);
         let backend_results = self
@@ -808,7 +848,7 @@ impl StorageEngine {
             backend_map.insert(u128::from_le_bytes(key_slice), v);
         }
 
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         probe::add(&probe::PROBE.bookkeeping_ns, book_started);
 
         for &i in &remaining_indices {
@@ -816,6 +856,46 @@ impl StorageEngine {
             let Some(metadata_bytes) = backend_map.get(&id) else {
                 continue;
             };
+
+            // FIND-937: the projection lives in the vstore header, so the header
+            // is read *before* the payload is decoded. The mask gate below is a
+            // cheaper source for the same decision the relational gate takes
+            // later: on a filtered leg the gate discarded 93.3 % of the payloads
+            // that had just been decoded (4 410 of 4 725).
+            //
+            // Only the offset is resolved here: `node_view` clones the
+            // index-resident vector, and paying that clone for a candidate the
+            // mask is about to reject is the same waste one level down (measured:
+            // +52 µs/leg when the clone ran before the gate).
+            let index_started = probe::start(probe_on);
+            let Some(storage_offset) = self.lookup_index_offset(id) else {
+                continue;
+            };
+            let (seg_id, local_off) = unpack_offset(storage_offset);
+            let header = {
+                // Guard scoped: the segment read lock is not held across the
+                // payload decode below.
+                let vstore = self.vstore_segment_reader(seg_id, id)?;
+                let Some(header) = vstore.read_header(local_off) else {
+                    continue;
+                };
+                header
+            };
+            probe::add(&probe::PROBE.vector_ns, index_started);
+
+            if (header.flags & FLAG_TOMBSTONE) != 0 {
+                continue;
+            }
+
+            // FIND-937: superset pre-gate. `mask == 0` (no filter) and
+            // `bitset == 0` (a node written before the projection existed, or by
+            // a path that does not run the memory constructor) both say nothing,
+            // so neither rejects: a strict `matches_mask` here would drop every
+            // hit of a store published by an older build.
+            if !bitset_admits(header.bitset, mask) {
+                probe::bump(&probe::PROBE.gated, 1);
+                continue;
+            }
 
             let payload_started = probe::start(probe_on);
             let metadata: NodeMetadata = match crate::storage::ops::deserialize_node_payload(
@@ -834,46 +914,36 @@ impl StorageEngine {
             }
 
             let vector_started = probe::start(probe_on);
-            let Some((storage_offset, index_vec)) = hnsw.node_view(id) else {
-                continue;
-            };
-            let (seg_id, local_off) = unpack_offset(storage_offset);
-
-            let vstore = self
-                .vector_store
-                .get(seg_id as usize)
-                .ok_or_else(|| {
-                    crate::error::Error::generic_error(format!(
-                        "corrupt storage: segment {seg_id} out of range for node {id}"
-                    ))
-                })?
-                .read();
-            let Some(header) = vstore.read_header(local_off) else {
-                continue;
-            };
-
-            if (header.flags & FLAG_TOMBSTONE) != 0 {
-                continue;
-            }
-
-            // ADR-0057 W3: in an encrypted segment the payload lives inside the
-            // decrypted node blob, not in the mapping.
-            let node_bytes = vstore.node_bytes(local_off)?;
-
             let kind = crate::node::NodeFlags::vector_kind(header.flags);
             let vector = if kind == 0 && header.vector_len == 0 {
                 // legacy pre-ADR-032 rescue: kind 0 with len==0 takes the
                 // index-resident quantized payload when there is one.
-                if let crate::node::VectorRepresentations::Binary(b) = &index_vec {
-                    VectorRepresentations::Binary(b.clone())
-                } else if let crate::node::VectorRepresentations::SQ8(d, s) = &index_vec {
-                    VectorRepresentations::SQ8(d.clone(), *s)
-                } else if let crate::node::VectorRepresentations::Turbo(t) = &index_vec {
-                    VectorRepresentations::Turbo(t.clone())
-                } else {
-                    VectorRepresentations::None
+                let Some(index_vec) = hnsw.stored_vector(id) else {
+                    continue;
+                };
+                // Parity with `materialize_row`: verify segment readability and
+                // AEAD blob integrity on encrypted segments even when rescuing
+                // the vector from HNSW (plaintext segments return a borrowed
+                // mmap slice with zero allocation).
+                let vstore = self.vstore_segment_reader(seg_id, id)?;
+                let _ = vstore.node_bytes(local_off)?;
+                match index_vec {
+                    VectorRepresentations::Binary(b) => VectorRepresentations::Binary(b),
+                    VectorRepresentations::SQ8(d, s) => VectorRepresentations::SQ8(d, s),
+                    VectorRepresentations::Turbo(t) => VectorRepresentations::Turbo(t),
+                    _ => VectorRepresentations::None,
                 }
             } else {
+                // FIND-1168: avoid cloning the index-resident vector on the
+                // non-legacy hot path while preserving the removal check
+                // between the two lookups.
+                if !hnsw.contains_node(id) {
+                    continue;
+                }
+                // ADR-0057 W3: in an encrypted segment the payload lives inside
+                // the decrypted node blob, not in the mapping.
+                let vstore = self.vstore_segment_reader(seg_id, id)?;
+                let node_bytes = vstore.node_bytes(local_off)?;
                 // FIND-591: shared, alignment-agnostic decoders — `None`
                 // means corrupt bounds and the node is skipped, exactly
                 // like every inline branch did.

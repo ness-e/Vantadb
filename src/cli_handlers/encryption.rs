@@ -66,8 +66,9 @@ fn acquire_rotation_lock(base_path: &std::path::Path) -> Result<std::fs::File> {
 }
 
 /// Read one key line from `reader` (stdin in production, a `Cursor` in
-/// tests): at most `MAX_KEY_LINE` bytes — a hex master key is ≤100 bytes —
-/// with the trailing newline stripped by `decode_hex`'s internal `trim`.
+/// tests): at most `MAX_KEY_LINE` bytes (256: a 32-byte hex key is 64 chars and
+/// a 24-word English mnemonic is at most 215 bytes) with the trailing newline
+/// stripped by `decode_key_material`'s internal `trim`.
 /// The raw buffer is zeroized on every path, including a mid-read error
 /// (audit R-3): an unbounded `read_until` on an endless stdin is an OOM
 /// vector and a partial key must never linger unwiped.
@@ -87,7 +88,7 @@ fn read_key_line<R: std::io::BufRead>(
                 if raw.len() >= MAX_KEY_LINE {
                     raw.zeroize();
                     return Err(Error::generic_error(format!(
-                        "{source_label} line is too long (a hex master key is at most 100 bytes)"
+                        "{source_label} line is too long (a master key is at most {MAX_KEY_LINE} bytes: hex or a 24-word mnemonic)"
                     )));
                 }
                 raw.push(b);
@@ -103,9 +104,8 @@ fn read_key_line<R: std::io::BufRead>(
     let raw = Zeroizing::new(raw);
     let text = std::str::from_utf8(&raw[..])
         .map_err(|e| Error::generic_error(format!("{source_label} is not UTF-8: {e}")))?;
-    Ok(Zeroizing::new(crate::crypto::decode_hex(text).map_err(
-        |e| Error::generic_error(format!("{source_label} is not valid: {e}")),
-    )?))
+    crate::crypto::decode_key_material(text)
+        .map_err(|e| Error::generic_error(format!("{source_label} is not valid: {e}")))
 }
 
 #[cfg(feature = "encryption")]
@@ -120,10 +120,8 @@ fn read_key_file_zeroizing(
     path: &str,
     source_label: &str,
 ) -> Result<crate::crypto::Zeroizing<Vec<u8>>> {
-    Ok(crate::crypto::Zeroizing::new(
-        crate::crypto::read_key_file(std::path::Path::new(path))
-            .map_err(|e| Error::generic_error(format!("{source_label} is not valid: {e}")))?,
-    ))
+    crate::crypto::read_key_file(std::path::Path::new(path))
+        .map_err(|e| Error::generic_error(format!("{source_label} is not valid: {e}")))
 }
 
 /// Resolve master key material from the standard environment variables into a
@@ -396,7 +394,8 @@ mod tests {
         }
     }
 
-    /// FIND-587: `--new-key-stdin` reads exactly one line and hex-decodes it.
+    /// FIND-587: `--new-key-stdin` reads exactly one line and decodes it
+    /// (hex, or a 24-word BIP-39 mnemonic).
     #[test]
     fn read_new_key_line_decodes_one_line() {
         use std::io::Cursor;
@@ -417,6 +416,33 @@ mod tests {
         let err = read_new_key_line(Cursor::new(b"not-hex\n".to_vec()))
             .expect_err("garbage must be rejected");
         assert!(err.to_string().contains("stdin"), "unexpected: {err}");
+    }
+
+    /// FIND-647: a 24-word mnemonic from stdin decodes to its 32-byte entropy
+    /// (official all-zero vector: entropy `00…00`).
+    #[test]
+    fn read_new_key_line_decodes_a_bip39_mnemonic() {
+        use std::io::Cursor;
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let material = read_new_key_line(Cursor::new(format!("{phrase}\n").into_bytes()))
+            .expect("a 24-word mnemonic must decode");
+        assert_eq!(material.len(), 32);
+        assert!(
+            material.iter().all(|&b| b == 0),
+            "the all-zero vector decodes to 32 zero bytes"
+        );
+    }
+
+    /// FIND-647: a mnemonic plus a BIP-39 passphrase is rejected explicitly
+    /// and the error never echoes the phrase.
+    #[test]
+    fn read_new_key_line_rejects_a_mnemonic_with_a_passphrase() {
+        use std::io::Cursor;
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let err = read_new_key_line(Cursor::new(format!("{phrase} TREZOR\n").into_bytes()))
+            .expect_err("a passphrase must be rejected");
+        assert!(err.to_string().contains("passphrase"), "unexpected: {err}");
+        assert!(!err.to_string().contains("abandon"), "leaked: {err}");
     }
 
     /// FIND-587 (a): with `.vanta.lock` held exclusively (a live engine),

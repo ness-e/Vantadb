@@ -5,6 +5,8 @@ status: active
 description: "Cinco unidades candidatas del informe Redis (entrega/efecto, barrera durable, retención, pendientes y recovery) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, backlog, redis]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\redis` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `redis/redis` en esa ruta (rama `unstable`, SHA `5b69ba2ce91fea8e9fc70ebac8ce341b37e75533`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Redis
 

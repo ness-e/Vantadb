@@ -5,6 +5,8 @@ status: proposed
 description: "Lectura de clientes, log, materialización, filtros, compactación e integridad de Chroma y propuestas contractuales para VantaDB"
 tags: [research, vector, chroma]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\chroma` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `chroma-core/chroma` en esa ruta (rama `main`, SHA `1a3ac2c7c623adbd03ed2508dc27b98cdf26016d`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-additions-manifest.json`).
+
 
 # Informe estático — chroma-core/chroma
 

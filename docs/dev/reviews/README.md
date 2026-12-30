@@ -30,7 +30,7 @@ Una página por review, con este contenido:
 ## Por qué se movieron
 
 Sus contenidos accionables ya estaban consolidados en
-[`PLAN-ACCION-UNIFICADO.md`](PLAN-ACCION-UNIFICADO.md) (permanece en el repo como
+[`PLAN-ACCION-UNIFICADO.md`](REVIEW-UNIFICADO-2026-12-18.md) (permanece en el repo como
 documento activo de la serie) y los hallazgos vivos siguiendo el flujo habitual
 (`docs/dev/Backlog.md` → `docs/dev/avance/`). Mantener los reports en el repo solo
 duplicaba estado: los conteos y rutas de julio-agosto 2026 ya no describen el

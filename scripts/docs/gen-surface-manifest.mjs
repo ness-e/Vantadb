@@ -57,7 +57,7 @@ const AUTHORITY = [
   ],
   [
     "npm package versions",
-    "`vantadb-ts/package.json`, `vantadb-node/package.json` (gate: `check-npm-versions.mjs`)",
+    "`vantadb/ts/package.json`, `vantadb/native/package.json` (gate: `check-npm-versions.mjs`)",
   ],
   [
     "Python wheel version",
@@ -80,7 +80,7 @@ const AUTHORITY = [
 
 const STATUS_OVERRIDES = {
   ".": ["PUBLIC", "crates.io via release-plz (`release.yml`); the only crates.io-published crate"],
-  "vantadb-wasm": [
+  "vantadb/wasm": [
     "PUBLIC",
     "npm `vantadb-wasm` via wasm-pack (`release-npm-wasm.yml`); release-plz `release = false` (npm channel, not crates.io)",
   ],
@@ -92,7 +92,7 @@ const STATUS_OVERRIDES = {
     "PUBLIC",
     "PyPI `vantadb-py` wheels (`release-wheels-60.yml`); `publish = false` (PyO3 cdylib — PyPI is the product channel)",
   ],
-  "vantadb-node": [
+  "vantadb/native": [
     "PUBLIC",
     "npm `vantadb-node` published via napi-rs (`release-npm-node.yml`); native Node.js binding",
   ],
@@ -105,12 +105,16 @@ const STATUS_OVERRIDES = {
     "library embedded in `vantadb-server` (`--mcp`); no independent distribution",
   ],
   "vanta-proxy": [
-    "FROZEN",
-    "Freeze List until 1.0 (DIST-18 re-scoped); source build only, no publish",
+    "EXPERIMENTAL",
+    "DIST-18 (owner A4, 2026-12-27): manifest publishable for v0.10.0; release-plz `release = false` hold until first token publish bootstrap",
   ],
   "vantadb-ffi-core": [
     "INTERNAL",
     "std-only FFI leaf shared by node/python/wasm; zero external consumers (dependency-only crate)",
+  ],
+  "vantadb-code": [
+    "EXPERIMENTAL",
+    "DIST-18 (owner A4, 2026-12-27): manifest publishable for v0.10.0; release-plz `release = false` hold until first token publish bootstrap",
   ],
   "providers/openai": [
     "EXPERIMENTAL",
@@ -175,14 +179,15 @@ const STATUS_OVERRIDES = {
 
 const TAG_NS = {
   ".": "`v*.*.*` (wheels-60, npm-61)",
-  "vantadb-wasm": "`v*.*.*` (npm-61)",
+  "vantadb/wasm": "`v*.*.*` (npm-61)",
   "vantadb-python": "`v*.*.*` (wheels-60 → PyPI `vantadb-py`)",
   "vanta-memory": "`v*.*.*` (held — DIST-01)",
-  "vantadb-node": "`node-v*.*.*` (npm-node)",
+  "vantadb/native": "`node-v*.*.*` (npm-node)",
   "vantadb-server": "GitHub Release assets (binaries-63)",
   "vantadb-mcp": "transitive via server binaries",
-  "vanta-proxy": "none until 1.0 (frozen)",
+  "vanta-proxy": "`v*.*.*` (held — DIST-18 first token publish)",
   "vantadb-ffi-core": "none (compiled into bindings)",
+  "vantadb-code": "`v*.*.*` (held — DIST-18 first token publish)",
   "providers/openai": "`providers-v*.*.*` (manual dispatch — `release-providers.yml`)",
   "providers/ollama": "`providers-v*.*.*` (manual dispatch — `release-providers.yml`)",
   "providers/litellm": "`providers-v*.*.*` (manual dispatch — `release-providers.yml`)",
@@ -351,17 +356,17 @@ function gather() {
   }
 
   // Non-member distributables with their own manifests (declared, not derived).
-  const nodeManifest = readText("vantadb-node/package.json");
-  if (nodeManifest && !seen.has("vantadb-node")) {
-    const entry = STATUS_OVERRIDES["vantadb-node"];
+  const nodeManifest = readText("vantadb/native/package.json");
+  if (nodeManifest && !seen.has("vantadb/native")) {
+    const entry = STATUS_OVERRIDES["vantadb/native"];
     pushRow(
-      "vantadb-node",
+      "vantadb/native",
       "vantadb-node (npm)",
       parseNpmVersion(nodeManifest) || "unreadable",
       entry[0],
       entry[1],
       "npm (`release-npm-node.yml`)",
-      TAG_NS["vantadb-node"] || "—",
+      TAG_NS["vantadb/native"] || "—",
     );
   }
   for (const extra of ["providers/openai", "providers/ollama", "providers/litellm", "fuzz"]) {
@@ -418,9 +423,7 @@ function gather() {
       continue;
     }
     const channel =
-      entry[0] === "RETIRED"
-        ? "retired (see `providers/`)"
-        : "PyPI (`release-adapters.yml`)";
+      entry[0] === "RETIRED" ? "retired (see `providers/`)" : "PyPI (`release-adapters.yml`)";
     pushRow(surface, pkgName, pkgVersion, entry[0], entry[1], channel, TAG_NS[surface] || "—");
   }
 
@@ -455,8 +458,8 @@ function gather() {
   }
 
   // npm / python version dimension (REL-03): derived, never duplicated.
-  const tsV = parseNpmVersion(readText("vantadb-ts/package.json"));
-  const nodeV = parseNpmVersion(readText("vantadb-node/package.json"));
+  const tsV = parseNpmVersion(readText("vantadb/ts/package.json"));
+  const nodeV = parseNpmVersion(readText("vantadb/native/package.json"));
   const pyproject = readText("vantadb-python/pyproject.toml") || "";
   const pyDynamic = /dynamic\s*=\s*\["version"\]/.test(pyproject);
   const versions = [

@@ -13,6 +13,7 @@ tags: [vantadb, avance, noops, skip, historial]
 
 | ID | Tarea | Por qué no-op |
 |----|-------|---------------|
+| `FIND-727` | Test flaky `mcp_init::tests::test_brain_profile_degraded_warning_on_probe_timeout` bajo carga | no-repro: 40 corridas / 0 fallos (2 perfiles); cerrado por decisión owner 2026-12-07; fix determinista documentado en `docs/dev/tasks/closed/FIND-727.md` |
 | DRV-031 | Doc comment duplicado | ✅ SKIP — Side effect de refactor previo, doc existe 1 vez |
 | DRV-026 | Redundant unwrap en three_way_merge | ✅ SKIP — Código usa match sobre .get(), sin unwrap |
 | DRV-116 | 10 warnings compilación | ✅ SKIP — `cargo check -p vantadb` + `-p vantadb-mcp` = 0 warnings |

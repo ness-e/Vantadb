@@ -406,10 +406,21 @@ mod tests {
                 "task {i} must be visible right after its ack"
             );
         }
+        // FIND-640: the batch commits as ONE WAL txn frame
+        // [Begin, Insert×8, Prepare, Commit] → 8 payload records + 3 markers
+        // (`total_record_count` counts the markers in the same total). A
+        // dropped task yields 10 and a duplicate 12, so the intent (no drops,
+        // no duplicates) still holds: payload = total − 3.
         assert_eq!(
-            engine.wal.as_ref().unwrap().total_record_count(),
-            8,
-            "WAL must hold exactly one record per task (no duplicates, no drops)"
+            engine
+                .persistence
+                .wal
+                .as_ref()
+                .unwrap()
+                .total_record_count(),
+            8 + 3,
+            "WAL must hold 8 Insert records (one per task, no duplicates, no drops) \
+             plus the 3 txn-frame markers"
         );
     }
 
@@ -542,7 +553,12 @@ mod tests {
             "overwrite must keep the latest payload"
         );
         assert_eq!(
-            engine.wal.as_ref().unwrap().total_record_count(),
+            engine
+                .persistence
+                .wal
+                .as_ref()
+                .unwrap()
+                .total_record_count(),
             2,
             "each write is a WAL record; replay converges to one node"
         );

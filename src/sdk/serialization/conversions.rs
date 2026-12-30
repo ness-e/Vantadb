@@ -73,6 +73,10 @@ impl From<crate::metrics::OperationalMetricsSnapshot> for OperationalMetrics {
             recall_latency_ms: metrics.recall_latency_ms,
             recall_strategy: metrics.recall_strategy,
             offload_latency_ms: metrics.offload_latency_ms,
+            // FIND-1066: live gauges with no snapshot counterpart — filled in
+            // by `operational_metrics()` after conversion.
+            quarantined_records: 0,
+            quarantine_overdue_records: 0,
         }
     }
 }
@@ -91,6 +95,14 @@ impl From<Value> for FieldValue {
             Value::ListBool(value) => FieldValue::ListBool(value),
             Value::ListDateTime(value) => FieldValue::ListDateTime(value),
             Value::Null => FieldValue::Null,
+            Value::Map(map) => FieldValue::Map(
+                map.into_iter()
+                    .map(|(key, value)| (key, FieldValue::from(value)))
+                    .collect(),
+            ),
+            Value::Array(items) => {
+                FieldValue::Array(items.into_iter().map(FieldValue::from).collect())
+            }
         }
     }
 }
@@ -109,6 +121,12 @@ impl From<FieldValue> for Value {
             FieldValue::ListBool(value) => Value::ListBool(value),
             FieldValue::ListDateTime(value) => Value::ListDateTime(value),
             FieldValue::Null => Value::Null,
+            FieldValue::Map(map) => Value::Map(
+                map.into_iter()
+                    .map(|(key, value)| (key, Value::from(value)))
+                    .collect(),
+            ),
+            FieldValue::Array(items) => Value::Array(items.into_iter().map(Value::from).collect()),
         }
     }
 }

@@ -58,8 +58,28 @@ impl StorageEngine {
         // Drain pending HNSW mutations before checkpointing (lock already held).
         self.drain_hnsw_batch_locked()?;
         self.backend.flush()?;
-        for vs in &self.vector_store {
-            vs.read().flush()?;
+        for vs in &self.persistence.vector_store {
+            let vstore = vs.read();
+            vstore.flush()?;
+            // FIND-1118: `flush` is msync/write-back only — it stops at the OS
+            // page cache (`vfile_mmap.rs:155-157`). The checkpoint written
+            // below makes WAL replay skip every record it counts, so the
+            // vector bytes those records produced must be on stable storage
+            // first: otherwise a power loss after the checkpoint write loses
+            // them for good (replay no longer re-applies them). `sync_data`
+            // is the fsync of the file's data.
+            if let Some(file) = vstore.file.as_ref() {
+                file.sync_data().map_err(Error::Io)?;
+                // After the fsync on purpose (same as `wal_sync_fail`): a
+                // failpoint before it would only prove that the call happens,
+                // not that the data reached the disk.
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("vstore_sync_fail", |_| {
+                    Err(crate::error::Error::Io(std::io::Error::other(
+                        "Simulated vector store fsync failure",
+                    )))
+                });
+            }
         }
 
         #[cfg(feature = "failpoints")]
@@ -72,6 +92,18 @@ impl StorageEngine {
         }
         self.save_vector_index()?;
 
+        // FIND-1035: fsync the WAL before the checkpoint advances. `insert_lock`
+        // is held, so no append can interleave (lock order matches the append
+        // path: insert_lock → shard lock) and the live-segment record count
+        // read below is durable once this returns. (It counts live segments
+        // only: an auto-rotated segment resets its writer's counter, so a
+        // post-rotation checkpoint under-counts and replay re-applies the
+        // archived prefix — duplicate vstore records and MVCC attribution
+        // reset, not free. Pre-existing, tracked separately.)
+        // Placed immediately before the count is read: if any earlier step
+        // fails there is no checkpoint to protect and the fsync is not paid.
+        self.wal_coordinator().flush_all()?;
+
         // ERR-010: checkpoint_seq MUST be recorded AFTER the snapshot is
         // serialized. WAL records are written before their HNSW mutation, so
         // any op captured in the snapshot has its WAL record durable by the
@@ -81,11 +113,13 @@ impl StorageEngine {
         // is NOT advanced and the WAL replay covers the gap instead. The
         // insert_lock above makes this count simultaneous with the drain, so
         // it can never observe a record whose mutation is still queued.
-        let current_wal_seq = self
-            .wal
-            .as_ref()
-            .map(|s| s.total_record_count())
-            .unwrap_or(0);
+        // FIND-1176: count purged baseline + unpurged rotated segments + live
+        // segments so checkpoint_seq stays consistent across auto-rotation and
+        // online purge.
+        let current_wal_seq = match self.persistence.wal.as_ref() {
+            Some(s) => s.total_durable_record_count()?,
+            None => 0,
+        };
 
         if current_wal_seq > 0 {
             let seq_bytes =
@@ -115,9 +149,9 @@ impl StorageEngine {
             }
         }
 
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let mut resident_bytes: Option<u64> = None;
-        for vs in &self.vector_store {
+        for vs in &self.persistence.vector_store {
             let guard = vs.read();
             if let Some(rb) = guard.mmap_resident_bytes() {
                 resident_bytes = Some(resident_bytes.unwrap_or(0) + rb);
@@ -179,7 +213,7 @@ impl StorageEngine {
                 self.acquire_insert_lock("acquire insert_lock in compact_wal (FIND-651 quiesce)")?;
             self.flush_locked()?;
 
-            if let Some(ref sharded) = self.wal {
+            if let Some(ref sharded) = self.persistence.wal {
                 sharded.rotate_all()?;
             }
 
@@ -223,17 +257,38 @@ impl StorageEngine {
         Ok(backend_compacted)
     }
 
+    /// Safely purge rotated WAL segments covered by `checkpoint_seq`, shipped
+    /// (when `require_shipped` is true), and not pinned by active snapshots (FIND-1176).
+    #[allow(dead_code)]
+    pub(crate) fn purge_rotated_wal_segments(
+        &self,
+        require_shipped: bool,
+    ) -> Result<crate::wal_sharded::WalPurgeReport> {
+        self.ensure_writable()?;
+        let _guard = self
+            .acquire_insert_lock("acquire insert_lock in purge_rotated_wal_segments (FIND-1176)")?;
+        let Some(ref sharded) = self.persistence.wal else {
+            return Ok(crate::wal_sharded::WalPurgeReport::default());
+        };
+        let checkpoint_seq = self.wal_coordinator().read_checkpoint_seq(&*self.backend)?;
+        let pinned = self
+            .persistence
+            .active_snapshot_pins
+            .load(std::sync::atomic::Ordering::Acquire);
+        sharded.purge_rotated_segments(checkpoint_seq, require_shipped, pinned)
+    }
+
     fn save_vector_index(&self) -> Result<()> {
-        if self.wal.is_none() {
+        if self.persistence.wal.is_none() {
             return Ok(()); // ponytail: ephemeral in-memory mode, nothing to persist
         }
-        let index_path = self.data_dir.join("vector_index.bin");
-        let current = self.hnsw.load();
+        let index_path = self.persistence.data_dir.join("vector_index.bin");
+        let current = self.indexes.hnsw.load();
 
         if current.is_mmap() {
             // Persist dance moved to `IndexPort::persist_mmap` (byte-identical).
             let new_hnsw = current.persist_mmap(&index_path)?;
-            self.hnsw.store(Arc::new(new_hnsw));
+            self.indexes.hnsw.store(Arc::new(new_hnsw));
         } else {
             current.persist_to_file(&index_path)?;
         }
@@ -245,7 +300,7 @@ impl StorageEngine {
         if let Some(vec) = node.vector.to_f32() {
             return Some(vec);
         }
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         hnsw.stored_vector(node.id).and_then(|v| v.to_f32())
     }
 
@@ -265,7 +320,7 @@ impl StorageEngine {
         if !storage_offset.is_multiple_of(STORAGE_ALIGNMENT) {
             return Ok(());
         }
-        let index = self.hnsw.load();
+        let index = self.indexes.hnsw.load();
         let vector_rep = if node.flags.is_set(crate::node::NodeFlags::HAS_VECTOR) {
             match &node.vector {
                 VectorRepresentations::Full(vec) => VectorRepresentations::Full(vec.clone()),
@@ -349,7 +404,12 @@ impl StorageEngine {
         self.backend
             .put(BackendPartition::Default, &key, &metadata_val)?;
 
-        let offset = self.hnsw.load().storage_offset_of(node.id).unwrap_or(0);
+        let offset = self
+            .indexes
+            .hnsw
+            .load()
+            .storage_offset_of(node.id)
+            .unwrap_or(0);
         // insert_lock is held in both branches now (caller's or ours), so the
         // HNSW entry is always applied without re-acquiring the non-reentrant
         // lock (FND-02-M3).
@@ -357,13 +417,12 @@ impl StorageEngine {
 
         if offset > 0 {
             let (seg_id, local_off) = crate::lsm::unpack_offset(offset);
-            let vstore = self
-                .vector_store
+            let vstore = self.persistence.vector_store
                 .get(seg_id as usize)
                 .ok_or_else(|| {
                     crate::error::Error::generic_error(format!(
                         "corrupt storage: packed offset references segment {seg_id}                          but vector_store has {} segments",
-                        self.vector_store.len()
+                        self.persistence.vector_store.len()
                     ))
                 })?
                 .read();
@@ -467,7 +526,7 @@ impl StorageEngine {
 
         // PERF-10: if MemoryGovernor is installed, record OOM preemptively
         if reason == EvictionReason::Oom {
-            if let Some(ref gov) = self.memory_governor {
+            if let Some(ref gov) = self.governors.memory_governor {
                 gov.record_oom();
             }
         }
@@ -544,9 +603,9 @@ impl StorageEngine {
 
         let _guard = self.acquire_insert_lock("acquire insert_lock in rebuild_vector_index")?;
 
-        let index_path = self.data_dir.join("vector_index.bin");
+        let index_path = self.persistence.data_dir.join("vector_index.bin");
         let mut rebuilt = {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             hnsw.fresh_box(index_path.clone())?
         };
 
@@ -570,7 +629,7 @@ impl StorageEngine {
         // goes live below; nothing at rest means nothing to persist. A disk
         // engine with `wal_shards = 0` still persists here — empty data_dir,
         // not the WAL, is the ephemerality signal.
-        if !self.data_dir.as_os_str().is_empty() {
+        if !self.persistence.data_dir.as_os_str().is_empty() {
             if rebuilt.is_mmap() {
                 rebuilt.sync_to_mmap().map_err(Error::Io)?;
             } else {
@@ -578,13 +637,13 @@ impl StorageEngine {
                     .persist_to_file(
                         rebuilt
                             .mmap_path()
-                            .unwrap_or(&self.data_dir.join("vector_index.bin")),
+                            .unwrap_or(&self.persistence.data_dir.join("vector_index.bin")),
                     )
                     .map_err(Error::Io)?;
             }
         }
 
-        self.hnsw.store(Arc::new(rebuilt));
+        self.indexes.hnsw.store(Arc::new(rebuilt));
 
         crate::metrics::record_ann_rebuild(report.duration_ms, report.scanned_nodes);
 
@@ -619,13 +678,13 @@ impl StorageEngine {
         let started = Instant::now();
 
         let mut nodes_compacted = 0u64;
-        for level in 0..self.vector_store.len() {
+        for level in 0..self.persistence.vector_store.len() {
             nodes_compacted += self.rewrite_segment(level as u8)?;
         }
 
         tracing::info!(
             nodes_compacted,
-            segments = self.vector_store.len(),
+            segments = self.persistence.vector_store.len(),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "compact_layout_bfs: vector store rewritten"
         );
@@ -647,7 +706,7 @@ impl StorageEngine {
     /// bits, so it is not a byte offset of the segment's file.
     fn rewrite_segment(&self, level: u8) -> Result<u64> {
         let started = Instant::now();
-        let mut vstore = match self.vector_store.get(level as usize) {
+        let mut vstore = match self.persistence.vector_store.get(level as usize) {
             Some(segment) => segment.write(),
             None => return Ok(0),
         };
@@ -687,7 +746,7 @@ impl StorageEngine {
         {
             // `pack_offset(level, …)` is the index's own convention (segment id
             // in the low 6 bits); for L0 it is the identity.
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             for (&node_id, &new_local_offset) in &new_offset_map {
                 hnsw.set_storage_offset(node_id, crate::lsm::pack_offset(level, new_local_offset));
             }
@@ -735,7 +794,7 @@ impl StorageEngine {
         vstore: &crate::storage::vfile::File,
     ) -> Result<Vec<(u128, u64)>> {
         let walked = crate::storage::archive::live_records(vstore);
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let mut records = Vec::with_capacity(walked.len());
         for (id, local_offset) in walked {
             match hnsw.storage_offset_of(id) {
@@ -767,7 +826,7 @@ impl StorageEngine {
         if level != 0 {
             return records;
         }
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         // Graph order first (locality) when there is a graph to order by; an
         // empty graph still has the segment's own order.
         let graph_order = match hnsw.entry_point() {
@@ -833,11 +892,12 @@ impl StorageEngine {
         let mut scanned = 0u64;
 
         // Tick the governor
-        self.quantization_governor.tick();
+        self.governors.quantization_governor.tick();
 
         let actions = {
-            let hnsw = self.hnsw.load();
-            self.quantization_governor
+            let hnsw = self.indexes.hnsw.load();
+            self.governors
+                .quantization_governor
                 .collect_actions(|node_id| hnsw.is_sq8_vector(node_id))
         };
 
@@ -859,11 +919,16 @@ impl StorageEngine {
                             let (packed, scale) =
                                 crate::vector::governor::QuantizationGovernor::quantize_vector(vec);
                             node.vector = VectorRepresentations::SQ8(packed, scale);
-                            let offset = self.hnsw.load().storage_offset_of(node_id).unwrap_or(0);
+                            let offset = self
+                                .indexes
+                                .hnsw
+                                .load()
+                                .storage_offset_of(node_id)
+                                .unwrap_or(0);
                             let _guard = self.acquire_insert_lock(
                                 "acquire insert_lock in quantization maintenance",
                             )?;
-                            let hnsw = self.hnsw.load();
+                            let hnsw = self.indexes.hnsw.load();
                             hnsw.add_node(
                                 node_id,
                                 node.bitset.clone(),
@@ -871,7 +936,7 @@ impl StorageEngine {
                                 offset,
                             )?;
                             crate::metrics::record_quantization();
-                            self.quantization_governor.reset(node_id);
+                            self.governors.quantization_governor.reset(node_id);
                             quantized += 1;
                         }
                     }
@@ -884,11 +949,16 @@ impl StorageEngine {
                                 data, *scale,
                             );
                             node.vector = VectorRepresentations::Full(vec);
-                            let offset = self.hnsw.load().storage_offset_of(node_id).unwrap_or(0);
+                            let offset = self
+                                .indexes
+                                .hnsw
+                                .load()
+                                .storage_offset_of(node_id)
+                                .unwrap_or(0);
                             let _guard = self.acquire_insert_lock(
                                 "acquire insert_lock in quantization maintenance",
                             )?;
-                            let hnsw = self.hnsw.load();
+                            let hnsw = self.indexes.hnsw.load();
                             hnsw.add_node(
                                 node_id,
                                 node.bitset.clone(),
@@ -896,7 +966,7 @@ impl StorageEngine {
                                 offset,
                             )?;
                             crate::metrics::record_promotion();
-                            self.quantization_governor.reset(node_id);
+                            self.governors.quantization_governor.reset(node_id);
                             promoted += 1;
                         }
                     }
@@ -923,7 +993,7 @@ impl StorageEngine {
         self.ensure_writable()?;
 
         let started = Instant::now();
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
 
         let entries = hnsw.scan_entries();
         let scanned = entries.len() as u64;
@@ -938,7 +1008,7 @@ impl StorageEngine {
 
             // 2. Check tombstone flag in backing segment header
             let (seg_id, local_off) = crate::lsm::unpack_offset(*storage_offset);
-            if let Some(vs) = self.vector_store.get(seg_id as usize) {
+            if let Some(vs) = self.persistence.vector_store.get(seg_id as usize) {
                 let guard = vs.read();
                 if let Some(header) = guard.read_header(local_off) {
                     if (header.flags & FLAG_TOMBSTONE) != 0 {
@@ -988,7 +1058,7 @@ impl StorageEngine {
             // FIND-655 (NIT): log the repair pass like `fresh_hnsw` does —
             // the report was previously discarded, hiding how much orphan
             // cleanup the early-return path actually performed.
-            let report = self.hnsw.load().repair_orphan_links();
+            let report = self.indexes.hnsw.load().repair_orphan_links();
             let elapsed_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
                 scanned,
@@ -1012,11 +1082,11 @@ impl StorageEngine {
             // FIND-653 (P2-01): reload inside the guard — the `hnsw` handle
             // captured before the lock may be a stale Arc if save_vector_index
             // swapped in an mmap-backed index between load and acquisition.
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             for id in &tombstone_ids {
                 hnsw.remove_node(*id);
                 hnsw.decrement_total_nodes(1);
-                if let Some(ref scalar) = self.scalar_index {
+                if let Some(ref scalar) = self.indexes.scalar_index {
                     scalar.remove_node(*id);
                 }
             }
@@ -1066,7 +1136,7 @@ impl StorageEngine {
         self.ensure_writable()?;
 
         let started = Instant::now();
-        let entries = self.hnsw.load().scan_entries();
+        let entries = self.indexes.hnsw.load().scan_entries();
         let total_nodes = entries.len();
         if total_nodes == 0 {
             let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1085,7 +1155,7 @@ impl StorageEngine {
             .iter()
             .filter(|(_, storage_offset, _)| {
                 let (seg_id, local_off) = crate::lsm::unpack_offset(*storage_offset);
-                if let Some(vs) = self.vector_store.get(seg_id as usize) {
+                if let Some(vs) = self.persistence.vector_store.get(seg_id as usize) {
                     let guard = vs.read();
                     if let Some(h) = guard.read_header(local_off) {
                         (h.flags & FLAG_TOMBSTONE) != 0
@@ -1177,7 +1247,7 @@ impl StorageEngine {
         // live index even if a concurrent flush swapped in an mmap-backed
         // index before we acquired the lock.
         let _guard = self.acquire_insert_lock("acquire insert_lock in fresh_hnsw")?;
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let report = hnsw.repair_orphan_links();
 
         tracing::info!(
@@ -1196,10 +1266,10 @@ impl StorageEngine {
     /// Returns `true` if the segment at `level` exceeds its configured max size
     /// or its tombstone ratio exceeds the threshold.
     fn should_compact_level(&self, level: u8) -> bool {
-        if level as usize >= self.vector_store.len() {
+        if level as usize >= self.persistence.vector_store.len() {
             return false;
         }
-        let guard = self.vector_store[level as usize].read();
+        let guard = self.persistence.vector_store[level as usize].read();
         let seg_size = guard.write_cursor;
         let config = &self.config.segment_optimizer.lsm;
         let (max_size, tombstone_threshold) = match level {
@@ -1222,7 +1292,7 @@ impl StorageEngine {
         // Count tombstones from HNSW for this level
         let mut tombstone_count = 0u64;
         let mut total_count = 0u64;
-        for (_, storage_offset, flags) in self.hnsw.load().scan_entries() {
+        for (_, storage_offset, flags) in self.indexes.hnsw.load().scan_entries() {
             let (seg_id, _local_off) = crate::lsm::unpack_offset(storage_offset);
             if seg_id as u8 == level {
                 total_count += 1;
@@ -1265,7 +1335,7 @@ impl StorageEngine {
         // L3 is the terminal tier — there is no L4 to promote into. A direct
         // compact_level(3) call (or a single-segment store) is a no-op, never
         // an out-of-bounds access.
-        if target_level as usize >= self.vector_store.len() {
+        if target_level as usize >= self.persistence.vector_store.len() {
             return Ok(LsmReport {
                 level,
                 nodes_promoted: 0,
@@ -1280,6 +1350,7 @@ impl StorageEngine {
 
         // Collect live node IDs in this level
         let live_ids: Vec<u128> = self
+            .indexes
             .hnsw
             .load()
             .scan_entries()
@@ -1314,7 +1385,7 @@ impl StorageEngine {
                 Ok(Some(n)) => n,
                 _ => continue,
             };
-            let mut tgt = self.vector_store[target_level as usize].write();
+            let mut tgt = self.persistence.vector_store[target_level as usize].write();
             let new_raw_off = crate::storage::ops::write_node_to_vstore(&mut tgt, &node)?;
             let new_packed_off = crate::lsm::pack_offset(target_level, new_raw_off);
             new_offsets.insert(*node_id, new_packed_off);
@@ -1323,7 +1394,7 @@ impl StorageEngine {
 
         // Update HNSW offsets
         {
-            let hnsw = self.hnsw.load();
+            let hnsw = self.indexes.hnsw.load();
             for (node_id, new_off) in &new_offsets {
                 hnsw.set_storage_offset(*node_id, *new_off);
             }
@@ -1331,7 +1402,7 @@ impl StorageEngine {
 
         // Truncate source segment: rewrite it to a valid empty layout.
         let reclaimed_bytes = {
-            let mut src = self.vector_store[level as usize].write();
+            let mut src = self.persistence.vector_store[level as usize].write();
             let size_before = src.write_cursor;
             // FIND-905: the wipe is licensed by the **segment's** own accounting
             // — every live record it holds must have been promoted. Graph-derived
@@ -1456,7 +1527,7 @@ impl StorageEngine {
         }
         let max_level = match mode {
             PipelineMode::CompactL0Only => 0u8,
-            _ => 2u8.min(self.vector_store.len().saturating_sub(1) as u8),
+            _ => 2u8.min(self.persistence.vector_store.len().saturating_sub(1) as u8),
         };
         let mut out = Vec::new();
         for level in 0..=max_level {
@@ -1621,7 +1692,11 @@ mod tests {
         // Corrupt the HNSW storage offset to point at a segment that packs
         // (6-bit field, <63) but does not exist in vector_store.
         let corrupt_offset = crate::lsm::pack_offset(62, 64);
-        engine.hnsw.load().set_storage_offset(42, corrupt_offset);
+        engine
+            .indexes
+            .hnsw
+            .load()
+            .set_storage_offset(42, corrupt_offset);
 
         let err = engine
             .consolidate_node(&node)

@@ -221,62 +221,62 @@
     {
       "old": "VantaValue",
       "new": "Value",
-      "ref": "vantadb-ts/src/types.ts:1",
+      "ref": "vantadb/ts/src/types.ts:1",
       "status": "proposed"
     },
     {
       "old": "VantaMetadata",
       "new": "Metadata",
-      "ref": "vantadb-ts/src/types.ts:12",
+      "ref": "vantadb/ts/src/types.ts:12",
       "status": "proposed"
     },
     {
       "old": "VantaFlatValue",
       "new": "FlatValue",
-      "ref": "vantadb-ts/src/types.ts:15",
+      "ref": "vantadb/ts/src/types.ts:15",
       "status": "proposed"
     },
     {
       "old": "VantaMetadataInput",
       "new": "MetadataInput",
-      "ref": "vantadb-ts/src/types.ts:23",
+      "ref": "vantadb/ts/src/types.ts:23",
       "status": "proposed"
     },
     {
       "old": "VantaFilterOp",
       "new": "FilterOp",
-      "ref": "vantadb-ts/src/types.ts:148",
+      "ref": "vantadb/ts/src/types.ts:148",
       "status": "proposed"
     },
     {
       "old": "VantaMemoryFilterItem",
       "new": "MemoryFilterItem",
-      "ref": "vantadb-ts/src/types.ts:151",
+      "ref": "vantadb/ts/src/types.ts:151",
       "status": "proposed"
     },
     {
       "old": "VantaConfig",
       "new": "Config",
-      "ref": "vantadb-ts/src/types.ts:214",
+      "ref": "vantadb/ts/src/types.ts:214",
       "status": "proposed"
     },
     {
       "old": "VantaErrorJSON",
       "new": "ErrorJSON",
-      "ref": "vantadb-ts/src/errors.ts:1",
+      "ref": "vantadb/ts/src/errors.ts:1",
       "status": "proposed"
     },
     {
       "old": "VantaError",
       "new": "DbError",
-      "ref": "vantadb-ts/src/errors.ts:32",
+      "ref": "vantadb/ts/src/errors.ts:32",
       "status": "open",
       "note": "OD-1: DbError (recomendado) vs Error pelado — `Error` colisiona con global y rompe catch/codes. + alias deprecated `export type VantaError = DbError`. Owner AST-004 Gate P"
     },
     {
       "old": "VantaDB",
       "new": "Client",
-      "ref": "vantadb-ts/src/vantadb.ts:134",
+      "ref": "vantadb/ts/src/vantadb.ts:134",
       "status": "proposed",
       "note": "repite paquete `vantadb`; alias deprecated VantaDB (20+ usos VantaDB.create en tests)"
     }
@@ -285,22 +285,22 @@
     {
       "old": "VantaConfigInput",
       "new": "ConfigInput",
-      "ref": "vantadb-wasm/src/vantadb_wasm.d.ts:123",
+      "ref": "vantadb/wasm/src/vantadb_wasm.d.ts:123",
       "status": "proposed"
     },
     {
       "old": "VantaCapabilities",
       "new": "Capabilities",
-      "ref": "vantadb-wasm/src/vantadb_wasm.d.ts:299",
+      "ref": "vantadb/wasm/src/vantadb_wasm.d.ts:299",
       "status": "proposed",
       "note": "espejo del core; renombrar solo el nombre, nunca el shape (u128->bigint wire intacto)"
     },
     {
       "old": "VantaDB",
       "new": "Client",
-      "ref": "vantadb-wasm/src/vantadb_wasm.d.ts:452",
+      "ref": "vantadb/wasm/src/vantadb_wasm.d.ts:452",
       "status": "proposed",
-      "note": "espejo de la decision TS (OD-1/AST-004); struct Rust vantadb-wasm/src/lib.rs:370 sigue el mismo mapa"
+      "note": "espejo de la decision TS (OD-1/AST-004); struct Rust vantadb/wasm/src/lib.rs:370 sigue el mismo mapa"
     }
   ],
   "python_classes": [
@@ -454,7 +454,7 @@
     },
     {
       "symbol": "MemoryClient / GraphClient / WikiClient / SystemClient",
-      "ref": "vantadb-ts/src/vantadb.ts:39+",
+      "ref": "vantadb/ts/src/vantadb.ts:39+",
       "reason": "ya limpios — modelo a seguir (D43)"
     }
   ],

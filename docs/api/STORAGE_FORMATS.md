@@ -24,8 +24,8 @@ from the bytes on disk, never from the configuration.
 
 | Artefact | Plaintext | Encrypted | Max readable (with `encryption`) |
 |---|---|---|---|
-| WAL (`data/vanta.wal`, `data/vanta.shard{N}.wal`) | `3` | `4` | `WAL_MAX_READABLE_VERSION` |
-| VantaFile segments (`data/vstore_L{0..3}.vanta`) | `2` | `3` | `VFILE_MAX_READABLE_VERSION` |
+| WAL (`data/vanta.wal`, `data/vanta.shard{N}.wal`) | `3` | `5` | `WAL_MAX_READABLE_VERSION` |
+| VantaFile segments (`data/vstore_L{0..3}.vanta`) | `2` | `4` | `VFILE_MAX_READABLE_VERSION` |
 | HNSW index image (`data/vector_index.bin`) | `8` | `9` | `VECTOR_INDEX_MAX_READABLE_VERSION` |
 | backend key-value store | (no header of its own) | (no header of its own) | — the **registry** is the marker |
 | Encryption registry (`data/encryption.registry`) | — | `1` (its own format) | — |
@@ -41,13 +41,15 @@ hint *"the HNSW image is encrypted (format v9 or newer) but this build has no
 ```rust
 // src/wal.rs
 pub const WAL_FORMAT_VERSION: u16 = 3;
-pub const WAL_ENCRYPTED_FORMAT_VERSION: u16 = 4;
-pub const WAL_MAX_READABLE_VERSION: u16 = /* 4 with `encryption`, else 3 */;
+pub const WAL_ENCRYPTED_FORMAT_VERSION: u16 = 5;
+pub const WAL_LEGACY_ENCRYPTED_FORMAT_VERSION: u16 = 4; // refused on open (FIND-586)
+pub const WAL_MAX_READABLE_VERSION: u16 = /* 5 with `encryption`, else 3 */;
 
 // src/storage/vfile.rs
 pub const VFILE_VERSION: u16 = 2;
-pub const VFILE_ENCRYPTED_VERSION: u16 = 3;
-pub const VFILE_MAX_READABLE_VERSION: u16 = /* 3 with `encryption`, else 2 */;
+pub const VFILE_ENCRYPTED_VERSION: u16 = 4;
+pub const VFILE_LEGACY_ENCRYPTED_VERSION: u16 = 3; // refused on open (FIND-586)
+pub const VFILE_MAX_READABLE_VERSION: u16 = /* 4 with `encryption`, else 2 */;
 
 // src/index/graph/types.rs
 pub const VECTOR_INDEX_VERSION: u16 = 8;
@@ -68,8 +70,8 @@ constants collapse to the plaintext version.
 
 | Artefact | Envelope | Associated data (AAD) |
 |---|---|---|
-| WAL | `[u32 ct_len][u32 crc32c(ct)][12B nonce][ct ‖ 16B tag][32B prev_hash][32B record_hash]` | `artefact ‖ version ‖ epoch ‖ frame ordinal ‖ plaintext_len` |
-| VantaFile | `[u32 blob_len][12B nonce][ct ‖ 16B tag]` | `artefact ‖ version ‖ epoch ‖ node offset ‖ plaintext_len` |
+| WAL | `[u32 ct_len][u32 crc32c(ct)][12B nonce][ct ‖ 16B tag][32B prev_hash][32B record_hash]` | `artefact ‖ version ‖ epoch ‖ frame ordinal ‖ plaintext_len ‖ segment stem` (v5, FIND-586) |
+| VantaFile | `[u32 blob_len][12B nonce][ct ‖ 16B tag]` | `artefact ‖ version ‖ epoch ‖ node offset ‖ plaintext_len ‖ segment file name` (v4, FIND-586) |
 | HNSW image | `[12B nonce][ct ‖ 16B tag]` | `artefact ‖ version ‖ epoch ‖ 0 ‖ plaintext_len ‖ relative path` |
 | backend KV | `[12B nonce][ct ‖ 16B tag]` | `artefact ‖ version ‖ epoch ‖ 0 ‖ plaintext_len ‖ partition ‖ 0x00 ‖ key` |
 

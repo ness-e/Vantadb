@@ -5,6 +5,8 @@ status: active
 description: "Cuatro candidatas del informe SurrealDB (frontera de escritores en rebuild, compatibilidad por formato, diagnóstico de proyección y efectos postcommit) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, surrealdb, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\surrealdb` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `surrealdb/surrealdb` en esa ruta (rama `main`, SHA `9577ac5f0caa60a39d5a334e9352aed0e232f9e6`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # surrealdb — dossier de extracción
 

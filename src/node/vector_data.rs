@@ -116,14 +116,27 @@ impl PartialEq for VectorRepresentations {
     }
 }
 
+/// Number of `f32` elements a mapping of `byte_len` bytes can yield, or `None`
+/// when it is empty or above [`MAX_VEC_F32_LEN`].
+///
+/// Single source of truth for the validity window of a mapped vector:
+/// `dimensions()` and `as_f32_slice()` must agree on whether a mapping is
+/// usable. They used to disagree above the cap — `dimensions()` reported
+/// `byte_len / 4` while `as_f32_slice()` returned `None` (FIND-1126).
+fn mmap_f32_len(byte_len: usize) -> Option<usize> {
+    let len = byte_len / 4;
+    (len != 0 && len <= MAX_VEC_F32_LEN).then_some(len)
+}
+
 impl VectorRepresentations {
     /// Returns the number of dimensions in this vector representation.
     pub fn dimensions(&self) -> usize {
         match self {
             VectorRepresentations::Full(v) => v.len(),
-            VectorRepresentations::MmapFull(mmap_opt) => {
-                mmap_opt.as_ref().map_or(0, |m| m.len() / 4)
-            }
+            VectorRepresentations::MmapFull(mmap_opt) => mmap_opt
+                .as_ref()
+                .and_then(|m| mmap_f32_len(m.len()))
+                .unwrap_or(0),
             VectorRepresentations::Binary(data) => data.len() * 64,
             VectorRepresentations::Turbo(data) => data.len() * 2,
             VectorRepresentations::SQ8(data, _) => data.len(),
@@ -159,10 +172,7 @@ impl VectorRepresentations {
             VectorRepresentations::Full(v) => Some(v.as_slice()),
             VectorRepresentations::MmapFull(mmap_opt) => {
                 let mmap = mmap_opt.as_ref()?;
-                let len = mmap.len() / 4;
-                if len == 0 || len > MAX_VEC_F32_LEN {
-                    return None;
-                }
+                let len = mmap_f32_len(mmap.len())?;
                 // REVIEW-15: safe reinterpretation via `align_to` instead of a
                 // raw `from_raw_parts` cast. Both mmap backends guarantee a
                 // 4-aligned base (memmap2: OS page-aligned; shim: `AlignedBytes`
@@ -306,6 +316,25 @@ mod tests {
         );
         assert_eq!(VectorRepresentations::None.dimensions(), 0);
         assert_eq!(VectorRepresentations::MmapFull(None).dimensions(), 0);
+    }
+
+    #[test]
+    fn test_mmap_f32_len_cap() {
+        // FIND-1126: one shared validity window for `dimensions()` and
+        // `as_f32_slice()`.
+        assert_eq!(mmap_f32_len(0), None, "empty mapping has no dimensions");
+        assert_eq!(mmap_f32_len(3), None, "sub-element tail is not a dimension");
+        assert_eq!(mmap_f32_len(4), Some(1));
+        assert_eq!(
+            mmap_f32_len(MAX_VEC_F32_LEN * 4),
+            Some(MAX_VEC_F32_LEN),
+            "exactly the cap is still usable"
+        );
+        assert_eq!(
+            mmap_f32_len(MAX_VEC_F32_LEN * 4 + 4),
+            None,
+            "past the cap is unusable, not truncated"
+        );
     }
 
     #[test]

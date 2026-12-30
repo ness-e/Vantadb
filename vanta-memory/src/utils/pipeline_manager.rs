@@ -1,6 +1,14 @@
 //! `MemoryPipelineManager` (autonomous memory pipeline `MC/utils/pipeline-manager.ts`,
 //! in-process variant — MEM-16).
 //!
+//! **Canonical orchestrator (FIND-1166):** this is the single active capture →
+//! L1 trigger manager in `vanta-memory`. Sibling types
+//! [`super::stateful_pipeline_manager::StatefulPipelineManager`] and
+//! [`super::pipeline_factory::PipelineFactory`] /
+//! [`super::pipeline_factory::PipelineComponents`] have zero production callers
+//! and are deprecated in favor of constructing `LocalStateBackend::new`,
+//! `MemoryPipelineManager::new`, and `PipelineWorker::new` directly.
+//!
 //! Owns the capture → L1 trigger flow: buffers messages, applies the warm-up
 //! threshold schedule (1→2→4→… capped at the configured interval), and either
 //! enqueues an L1 task when the threshold fires or arms an idle timer so quiet

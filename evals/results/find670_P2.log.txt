@@ -1,0 +1,37 @@
+   Compiling vantadb v0.10.0 (C:\Users\Eros\VantaDB Proyect\VantaDB)
+   Compiling vantadb-code v0.10.0 (C:\Users\Eros\VantaDB Proyect\VantaDB\vantadb-code)
+    Finished `bench` profile [optimized + debuginfo] target(s) in 3m 59s
+     Running benches\encrypted_p99.rs (target\release\deps\encrypted_p99-e552416091ad4f4b.exe)
+Gnuplot not found, using plotters backend
+
+  Γò¡ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓò«
+  Γöé                                                                            Γöé
+  Γöé ΓÜí  CPU [ AVX2 ]   RAM 31GB (cache 7GB)  Γöé  12 cores  Γöé  score 79           Γöé
+  Γö£ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöñ
+  Γöé Γÿà  Profile: PERFORMANCE   Source: DETECTED                                 Γöé
+  Γöé                                                                            Γöé
+  Γò░ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓò»
+
+encrypted_p99 PROBE CALIBRATION timer_read_ns=0
+encrypted_p99 PROBE q_p50 latency_ms=2.3403 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=2.3403
+encrypted_p99 PROBE q_p95 latency_ms=4.3413 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=4.3413
+encrypted_p99 PROBE q_p99 latency_ms=5.7296 hits=0 misses=0 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 indirection_ms=0.0000 indirection_net_ms=0.0000 residual_ms=5.7296
+encrypted_p99 PROBE TOTAL queries=1000 latency_ms=2574.8910 hits=0 misses=0 miss_rate_pct=0.00 aead_ms=0.0000 copy_ms=0.0000 mat_ms=0.0000 residual_ms=2574.8910 aead_pct=0.00 copy_pct=0.00 mat_pct=0.00 residual_pct=100.00
+encrypted_p99 PROBE INDIRECTION timer_read_ns=0 reads=0 lock_ms=0.0000 lookup_ms=0.0000 lease_ms=0.0000 lock_ns_per_read=0.0 lookup_ns_per_read=0.0 lease_ns_per_read=0.0 indirection_raw_ms=0.0000 timer_inflation_ms=0.0000 indirection_net_ms=0.0000 lock_pct=0.00 lookup_pct=0.00 lease_pct=0.00 indirection_net_pct=0.00 residual_net_ms=2574.8910 residual_net_pct=100.00
+encrypted_p99 PROBE MIRROR plaintext_bytes=0 nodes=0 build_ms=0.0000 refused_bytes=0 refused_budget=0 rss_note=plaintext_bytes_plus_vec_slack
+encrypted_p99 run=1/1 n=25000 insert_s=77.436 search_p50_ms=2.3403 search_p95_ms=4.3413 search_p99_ms=5.7296 flush_s=0.174 cold_s=1.060 hits=10
+encrypted_p99 MEDIAN mode=plaintext wal_version=Some(3) n=25000 runs=1 insert_s=77.436 search_p50_ms=2.3403 search_p95_ms=4.3413 search_p99_ms=5.7296 flush_s=0.174 cold_s=1.060 hits=10 ram_bound=ok p50_limit_ms=8.0 canonical_p50_ms=0.8036
+Benchmarking encrypted_p99/search_1000_queries_glove100d
+Benchmarking encrypted_p99/search_1000_queries_glove100d: Warming up for 3.0000 s
+
+Warning: Unable to complete 10 samples in 5.0s. You may wish to increase target time to 24.9s.
+Benchmarking encrypted_p99/search_1000_queries_glove100d: Collecting 10 samples in estimated 24.872 s (10 iterations)
+Benchmarking encrypted_p99/search_1000_queries_glove100d: Analyzing
+encrypted_p99/search_1000_queries_glove100d
+                        time:   [2.3132 s 2.4028 s 2.5144 s]
+                        change: [ΓêÆ23.563% ΓêÆ13.635% ΓêÆ3.7606%] (p = 0.03 < 0.05)
+                        Change within noise threshold.
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+

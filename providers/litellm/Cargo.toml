@@ -2,7 +2,7 @@
 name = "vantadb-litellm"
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.94.1"
+rust-version = "1.95.0"
 license = "Apache-2.0"
 description = "LiteLLM embedding gateway + VantaDB storage — unified embedding provider with local vector search"
 publish = false
@@ -16,7 +16,7 @@ default = ["python"]
 python = ["pyo3"]
 
 [dependencies]
-vantadb = { path = "../..", default-features = false, features = ["fjall", "memmap2"] }
+vantadb = { path = "../..", default-features = false, features = ["fjall", "memmap2", "fs2"] }
 pyo3 = { version = "0.30", optional = true, features = ["extension-module", "abi3-py311"] }
 
 [workspace]

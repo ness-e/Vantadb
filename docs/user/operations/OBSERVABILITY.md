@@ -128,13 +128,59 @@ panics — no new `catch_unwind` wrappers were needed.
 | Boundary | Mechanism | Evidence |
 |----------|-----------|----------|
 | **Python (PyO3 0.29)** | every `#[pyfunction]`/`#[pymethods]` call is wrapped in `std::panic::catch_unwind` and re-raised as `pyo3_runtime.PanicException` (derives `BaseException`) | `pyo3-0.29.0/src/impl_/trampoline.rs:301` (`PanicTrap` + `catch_unwind`), `pyo3-0.29.0/src/panic.rs` |
-| **WASM (wasm-bindgen)** | a Rust panic becomes a wasm trap — surfacing in JS as a catchable `RuntimeError` — with the real message printed via `console_error_panic_hook` | `vantadb-wasm/src/lib.rs:1901` (`console_error_panic_hook::set_once()`); JS callers `try/catch` the trap |
+| **WASM (wasm-bindgen)** | a Rust panic becomes a wasm trap (`unreachable`) — surfacing in JS as a catchable `WebAssembly.RuntimeError` — with the message/stack logged to `console.error` via `console_error_panic_hook` (no unwind; instance must be recreated after a trap) | `vantadb/wasm/src/lib.rs:2245` (`console_error_panic_hook::set_once()` inside `init()`, `2243-2253`); JS callers `try/catch` the trap — see §6.1 |
 | **HTTP server** | query tasks run in `tokio::spawn`; panics are caught by tokio's task boundary (`JoinError`) and mapped to the sanitized `panic_error_response` | `src/server/handlers.rs:129,192,678` |
 | **CLI / server bins** | `anyhow::Result` main + `.context()` prints the full chain (context + sources) on stderr | `src/bin/vanta-cli.rs:26`, `vantadb-server/src/main.rs:31` |
 
 `vantadb::Error` → binding conversions (`map_vanta_error`, `to_js_err`) route
 *expected* failures as typed errors/exceptions; the rows above cover the
 *unexpected* (panic) path only.
+
+### 6.1 WASM panic policy & fuzzing evaluation (FIND-1140)
+
+- **Trap semantics (`wasm32-unknown-unknown`):** Rust panics do not unwind on
+  the default `wasm32-unknown-unknown` target; they execute the WASM
+  `unreachable` instruction, which JS observes as a catchable
+  `WebAssembly.RuntimeError`. `console_error_panic_hook::set_once()`
+  (`vantadb/wasm/src/lib.rs:2245`) only logs diagnostics to `console.error`
+  before the trap — it does **not** catch or recover from panics, and
+  `std::panic::catch_unwind` cannot intercept them.
+- **Post-trap contract:** Because no Rust destructors run on a trap, internal
+  state and locks inside the trapped WASM instance may be left inconsistent.
+  After catching a `WebAssembly.RuntimeError`, JS callers **must** discard the
+  `Client` / module instance and recreate it rather than continuing to call
+  methods on it.
+- **No-panic production boundary:** Expected failures in `vantadb-wasm` return
+  `Err(JsValue)` via `to_js_err` (never `panic!`, `unwrap()`, `expect()`, or
+  `unreachable!` in production code). The `FIND-152` guard in
+  `vantadb/wasm/src/worker.rs:237-243` follows the same rule (note: its comment
+  states a panic "aborts the host"; in browser JS it throws a catchable trap
+  and poisons the instance rather than aborting the tab).
+- **Hook-override caveat:** `console_error_panic_hook::set_once()` invokes
+  `std::panic::set_hook` unconditionally on its first run, replacing any
+  previously installed hook (including `wasm-bindgen-test`'s own panic-capture
+  hook for `#[should_panic(expected = "...")]` when `Client::new` runs first).
+- **Tests:** `vantadb/wasm/tests/wasm_tests.rs` verifies both trap delivery
+  after `init()` (`test_wasm_panic_traps_after_init`,
+  `test_wasm_panic_trap_surfaces_as_runtime_error_in_js`) and non-trapping
+  error returns on invalid inputs
+  (`test_wasm_invalid_inputs_return_err_not_trap`).
+- **Fuzzing decision:** No `vantadb-wasm` target was added to
+  `fuzz/Cargo.toml` because:
+  1. `cargo-fuzz` / `libfuzzer-sys` is Linux-nightly-only (cannot build/run on
+     Windows hosts).
+  2. `vantadb-wasm` depends unconditionally on `wasm-bindgen`, `js-sys`,
+     `serde-wasm-bindgen`, and `vantadb` (`features = ["wasm"]`), so its
+     `JsValue` entry points cannot be driven by raw `&[u8]` on host.
+  3. The pure-Rust parsers and deserializers reachable from WASM (`query()` /
+     `parse()` → `parse_query` / `parse_statement` / `parse_iql`, node/WAL and
+     HNSW archive deserialization) are already fuzzed by
+     `fuzz/fuzz_targets/fuzz_parser.rs`, `fuzz_node_deserialize.rs`, and
+     `fuzz_archive.rs`.
+  4. The only crate-local binary parser in `vantadb-wasm` is the 4-byte IEEE
+     CRC-32 footer check in `vantadb/wasm/src/opfs.rs:465-487` (trivial
+     `data.len() < 4` guard coupled to async OPFS `JsFuture`), which does not
+     justify extracting artificial pure helpers just to fuzz it.
 
 ## 7. Verifying your instrumentation
 

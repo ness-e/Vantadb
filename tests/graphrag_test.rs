@@ -1,6 +1,8 @@
 // ponytail: blanket allow — unwraps with documented invariants; documented per-call.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::collections::HashSet;
+
 use tempfile::tempdir;
 use vantadb::graphrag::pipeline::GraphRagPipeline;
 use vantadb::{Embedded, MemoryInput};
@@ -168,6 +170,123 @@ fn test_max_expansion() {
         result.stats.nodes_expanded <= 1,
         "max_expansion_nodes=1 should cap expansion, got {}",
         result.stats.nodes_expanded
+    );
+}
+
+/// MGR-17: multi-hop evaluation harness (the bench metric, guarded by nextest).
+///
+/// `Support-Recall@k = |retrieved(k) ∩ golden_support| / |golden_support|`,
+/// where `retrieved` is the id set of `GraphRagResult.nodes` (exactly the
+/// context a model sees) and `golden_support` is the 4-node chain
+/// `seed → t1 → t2 → target` this test writes itself (no external qrels, no
+/// network). The target's text shares no token with the seed query, so every
+/// bit of recall above the seed comes from expansion, not from the seed search.
+///
+/// Pins are structural (exact), not statistical: each expansion hop adds
+/// exactly one support node, so the curve is `h/4` and a regression in
+/// expansion, hop bookkeeping or ranking order fails here, in CI, without
+/// running the release bench.
+#[test]
+fn multihop_support_recall_grows_with_expansion_hops() {
+    let (db, _dir) = setup_test_db();
+
+    let texts = [
+        "multihop anchor seed",
+        "bridge alpha",
+        "bridge beta",
+        "destination gamma",
+    ];
+    let mut chain = Vec::new();
+    for (i, text) in texts.iter().enumerate() {
+        chain.push(insert_text_node(&db, "multihop", &format!("m{i}"), text));
+    }
+    for pair in chain.windows(2) {
+        db.add_edge(pair[0], pair[1], "depends_on", Some(1.0), None)
+            .expect("edge");
+    }
+    let support: HashSet<u128> = chain.iter().copied().collect();
+
+    let mut measured: Vec<(usize, f64)> = Vec::new();
+    for hops in 0..=3 {
+        let pipeline = GraphRagPipeline {
+            expansion_hops: hops,
+            ..GraphRagPipeline::new()
+        };
+        let result = pipeline
+            .search(&db, "multihop", Some(texts[0]), None)
+            .expect("graphrag search");
+        assert_eq!(
+            result.stats.seeds_found, 1,
+            "only the seed must match the query (hops={hops})"
+        );
+        assert_eq!(
+            result.stats.expansion_hops_used,
+            hops.min(3),
+            "hop bookkeeping must match the requested depth"
+        );
+        if hops == 3 {
+            // Ranking order on the chain: hop boost decreases with distance and
+            // the degree term cannot flip it here — chain out-degrees are 0..1,
+            // so the degree spread is ≤ 0.0091, below the smallest hop gap
+            // (hop2→hop3 = 0.025).
+            let order: Vec<u128> = result.nodes.iter().map(|n| n.id).collect();
+            assert_eq!(order, chain, "ranked order must follow the chain");
+        }
+        let retrieved: HashSet<u128> = result.nodes.iter().map(|n| n.id).collect();
+        let recall = support.intersection(&retrieved).count() as f64 / support.len() as f64;
+        measured.push((hops, recall));
+    }
+
+    assert_eq!(
+        measured,
+        vec![(0, 0.25), (1, 0.5), (2, 0.75), (3, 1.0)],
+        "one support node per hop (structural pins)"
+    );
+}
+
+/// RES-16: the ranking is query-aware. Two candidates at the same hop from
+/// the seeds, one reachable from BOTH query seeds and the other from only
+/// one, must not tie: personalized PageRank gives the multi-path node
+/// strictly more mass. The previous `1/(1+hop)` heuristic scored them exactly
+/// equal (same hop, same out-degree), so this is a real discriminator.
+#[test]
+fn query_aware_ppr_breaks_the_equal_hop_tie() {
+    let (db, _dir) = setup_test_db();
+
+    let s0 = insert_text_node(&db, "ppr", "s0", "anchor seed one");
+    let s1 = insert_text_node(&db, "ppr", "s1", "anchor seed two");
+    let shared = insert_text_node(&db, "ppr", "shared", "shared child");
+    let single = insert_text_node(&db, "ppr", "single", "single child");
+
+    // `shared` is a child of both seeds; `single` of only one.
+    db.add_edge(s0, single, "links", Some(1.0), None)
+        .expect("edge");
+    db.add_edge(s0, shared, "links", Some(1.0), None)
+        .expect("edge");
+    db.add_edge(s1, shared, "links", Some(1.0), None)
+        .expect("edge");
+
+    let result = GraphRagPipeline::new()
+        .search(&db, "ppr", Some("anchor"), None)
+        .expect("search");
+    assert_eq!(result.stats.seeds_found, 2, "both anchors must be seeds");
+
+    let find = |id: u128| {
+        result
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .expect("candidate in context")
+    };
+    let shared_node = find(shared);
+    let single_node = find(single);
+    assert_eq!(shared_node.hop_distance, 1);
+    assert_eq!(single_node.hop_distance, 1);
+    assert!(
+        shared_node.score > single_node.score,
+        "multi-path support must outrank an equal-hop leaf: {} vs {}",
+        shared_node.score,
+        single_node.score
     );
 }
 
@@ -446,8 +565,9 @@ fn test_default_max_degree_per_node_caps_large_hub() {
     );
 }
 
-/// MEM0-02 / FIND-608: Min-Max calibration prevents RRF seed scores (~0.016)
-/// from being crushed by hop_boost.
+/// MEM0-02 / FIND-608 / RES-16: Min-Max calibration prevents RRF seed scores (~0.016)
+/// from being crushed by the topology terms, and personalized PageRank keeps the
+/// ranking query-aware: a multi-path support node outranks an equal-hop leaf.
 #[test]
 fn test_min_max_seed_score_calibration() {
     let (db, _dir) = setup_test_db();

@@ -1,6 +1,7 @@
 ---
 title: "FIND-718: el hook pre-commit está roto y el clon no tiene core.hooksPath"
 kind: task
+status: active
 description: "nodeenv resolvía latest a un Node prerelease y tumbaba todos los hooks language: node; además core.hooksPath vacío hacía que .githooks/ nunca se invocara. Pin a LTS + cableado documentado"
 ---
 

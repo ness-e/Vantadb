@@ -29,13 +29,33 @@ fn add_node(index: &CPIndex, id: u128, vec: Vec<f32>) {
         .expect("test vectors are non-zero-norm");
 }
 
-// ΓöÇΓöÇ search_nearest ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── search_nearest ──────────────────────────────────────────────
 
 #[test]
 fn test_search_nearest_empty_index() {
     let index = make_index(DistanceMetric::Cosine);
     let results = index.search_nearest(&[1.0, 0.0], None, None, &ALL_BITSET, 5, None);
     assert!(results.is_empty(), "empty index should return no results");
+}
+
+#[test]
+fn test_search_nearest_returns_visited_set_to_pool() {
+    // FIND-1059: el set `visited` debe volver al pool al terminar la búsqueda.
+    // Falla si se borra la devolución en `search_nearest` (el pool queda vacío).
+    // flat_threshold: None fuerza el path HNSW (el flat no crea el set).
+    let index = CPIndex::new_with_config(HnswConfig {
+        distance_metric: DistanceMetric::Cosine,
+        flat_threshold: None,
+        ..HnswConfig::default()
+    });
+    add_node(&index, 7, vec![1.0, 0.0, 0.0]);
+    super::pool::tests_drain_visited();
+    let _ = index.search_nearest(&[1.0, 0.0, 0.0], None, None, &ALL_BITSET, 5, None);
+    assert!(
+        super::pool::tests_pooled_visited() >= 1,
+        "el set visited debe devolverse al pool tras la búsqueda"
+    );
+    super::pool::tests_drain_visited();
 }
 
 #[test]
@@ -154,7 +174,7 @@ fn test_search_nearest_closer_first_euclidean() {
     assert_eq!(results[2].0, 2, "farthest (id=2) should be last");
 }
 
-// ΓöÇΓöÇ select_neighbors ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── select_neighbors ────────────────────────────────────────────
 
 #[test]
 fn test_select_neighbors_empty_candidates() {
@@ -210,8 +230,8 @@ fn test_select_neighbors_with_tombstone_skipped() {
 #[test]
 fn test_select_neighbors_keeps_best_scores() {
     // Regression test: B2 (1379343b) inverted the select_nth_unstable_by
-    // comparator, which left the m SMALLEST-score elements in vec[0..m] ΓÇö
-    // i.e. the m WORST neighbors ΓÇö instead of the m best. Every insert and
+    // comparator, which left the m SMALLEST-score elements in vec[0..m] —
+    // i.e. the m WORST neighbors — instead of the m best. Every insert and
     // shrink then built edges to the worst candidates, degrading topology.
     let index = make_index(DistanceMetric::Cosine);
     let mut heap = BinaryHeap::new();
@@ -231,7 +251,7 @@ fn test_select_neighbors_keeps_best_scores() {
     );
 }
 
-// ΓöÇΓöÇ use_flat_search ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── use_flat_search ──────────────────────────────────────────────────
 
 #[test]
 fn test_use_flat_search_none_threshold() {
@@ -251,12 +271,12 @@ fn test_use_flat_search_some_zero_threshold() {
         flat_threshold: Some(0),
         ..HnswConfig::default()
     });
-    // Empty index: 0 <= 0 ΓåÆ true
+    // Empty index: 0 <= 0 → true
     assert!(
         index.use_flat_search(),
         "empty + 0 threshold should be true"
     );
-    // Add node: 1 <= 0 ΓåÆ false
+    // Add node: 1 <= 0 → false
     add_node(&index, 1, vec![1.0, 0.0]);
     assert!(
         !index.use_flat_search(),
@@ -297,7 +317,7 @@ fn test_search_nearest_zero_norm_cosine_rejected() {
         );
     }
 
-    // Contrast: zero-norm queries remain valid for other metrics ΓÇö the
+    // Contrast: zero-norm queries remain valid for other metrics — the
     // guard must only fire under cosine.
     let euc = make_index(DistanceMetric::Euclidean);
     add_node(&euc, 1, vec![3.0, 4.0]);
@@ -307,7 +327,7 @@ fn test_search_nearest_zero_norm_cosine_rejected() {
 
 #[test]
 fn test_search_nearest_hnsw_zero_norm_cosine_rejected() {
-    // Same contract via the HNSW path (flat_threshold = None) ΓÇö the
+    // Same contract via the HNSW path (flat_threshold = None) — the
     // guard lives at the search_nearest entry point, before any
     // flat/IVF/HNSW routing.
     let index = make_hnsw_index(DistanceMetric::Cosine);
@@ -327,7 +347,7 @@ fn test_search_nearest_hnsw_zero_norm_cosine_rejected() {
     assert_eq!(results.len(), 1, "HNSW zero-norm euclidean query is valid");
 }
 
-// ΓöÇΓöÇ IVF lazy-build invalidation (AUDREP-09) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── IVF lazy-build invalidation (AUDREP-09) ────────────────────────
 
 fn make_ivf_index(metric: DistanceMetric) -> CPIndex {
     CPIndex::new_with_config(HnswConfig {
@@ -352,13 +372,11 @@ fn test_ivf_rebuilds_when_nodes_added_after_build() {
     // Force the lazy IVF build on the first search.
     index.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
     assert!(
-        index.ivf_index.lock().is_some(),
+        index.ivf_index.load_full().index.is_some(),
         "IVF should be built after first search"
     );
     assert_eq!(
-        index
-            .ivf_built_at_node_count
-            .load(std::sync::atomic::Ordering::Relaxed),
+        index.ivf_index.load_full().built_at_node_count,
         20,
         "IVF built over the initial 20 nodes"
     );
@@ -374,9 +392,7 @@ fn test_ivf_rebuilds_when_nodes_added_after_build() {
         .expect("test vector is non-zero-norm");
     let results = index.search_nearest(&[999.0, 999.0], None, None, &ALL_BITSET, 5, None);
     assert_eq!(
-        index
-            .ivf_built_at_node_count
-            .load(std::sync::atomic::Ordering::Relaxed),
+        index.ivf_index.load_full().built_at_node_count,
         21,
         "cached IVF must be rebuilt after node count changed"
     );
@@ -386,7 +402,74 @@ fn test_ivf_rebuilds_when_nodes_added_after_build() {
     );
 }
 
-// ΓöÇΓöÇ search_nearest via HNSW path (flat_threshold = None) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── FIND-1046: lazy IVF/SCANN rebuild must not block fresh readers ──
+
+#[test]
+fn test_ivf_fresh_reader_does_not_wait_for_rebuild_gate() {
+    let index = std::sync::Arc::new(make_ivf_index(DistanceMetric::Euclidean));
+    for id in 0..20_u128 {
+        add_node(&index, id, vec![id as f32 * 0.5, id as f32 * 0.5]);
+    }
+    // First search builds a fresh snapshot (built_at == node count).
+    index.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+
+    // Simulate a rebuild gate held by another thread: a fresh reader must
+    // still answer from the published snapshot without taking the gate.
+    let _gate = index.ivf_rebuild_lock.lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::sync::Arc::clone(&index);
+    let handle = std::thread::spawn(move || {
+        let results = reader.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+        let _ = tx.send(results);
+    });
+    let results = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("fresh IVF search must not wait for the rebuild gate");
+    assert!(!results.is_empty(), "fresh search must return candidates");
+    drop(_gate);
+    handle.join().expect("reader thread completes");
+}
+
+#[test]
+fn test_ivf_concurrent_searches_while_writing() {
+    let index = std::sync::Arc::new(make_ivf_index(DistanceMetric::Euclidean));
+    for id in 0..20_u128 {
+        add_node(&index, id, vec![id as f32 * 0.5, id as f32 * 0.5]);
+    }
+    index.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let reader = std::sync::Arc::clone(&index);
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..50 {
+                let results = reader.search_nearest(&[0.5, 0.5], None, None, &ALL_BITSET, 5, None);
+                assert!(
+                    !results.is_empty(),
+                    "concurrent IVF search must return candidates"
+                );
+            }
+        }));
+    }
+    let writer = std::sync::Arc::clone(&index);
+    handles.push(std::thread::spawn(move || {
+        for id in 100..120_u128 {
+            add_node(&writer, id, vec![id as f32, id as f32]);
+        }
+    }));
+    for handle in handles {
+        handle.join().expect("concurrent thread completes");
+    }
+
+    // AUDREP-09 under concurrency: the last written vector is found.
+    let results = index.search_nearest(&[119.0, 119.0], None, None, &ALL_BITSET, 5, None);
+    assert!(
+        results.iter().any(|(id, _)| *id == 119_u128),
+        "last written vector must be found after concurrent rebuilds, got {results:?}"
+    );
+}
+
+// ── search_nearest via HNSW path (flat_threshold = None) ────────────
 
 fn make_hnsw_index(metric: DistanceMetric) -> CPIndex {
     CPIndex::new_with_config(HnswConfig {
@@ -485,7 +568,7 @@ fn test_search_with_method_override_routes_backends() {
     }
 }
 
-// ΓöÇΓöÇ search_layer direct tests ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── search_layer direct tests ───────────────────────────────────────
 
 #[test]
 fn test_search_layer_empty_entry_points() {
@@ -577,7 +660,7 @@ fn test_search_layer_tombstone_not_returned() {
     }
 }
 
-// ΓöÇΓöÇ ERR-042 parity: disk (vector_store) vs in-memory search ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── ERR-042 parity: disk (vector_store) vs in-memory search ──────────
 //
 // ERR-042 hoisted `read_header` to once per candidate (reused for the
 // distance computation AND the tombstone eligibility check). These tests
@@ -710,6 +793,9 @@ fn test_layer_align_to_decodes_original_values() {
     let vec_start = h.vector_offset as usize;
     let vec_end = vec_start + h.vector_len as usize * 4;
     let byte_slice = &vfile.mmap_bytes()[vec_start..vec_end];
+    // SAFETY: (test) `byte_slice` spans `vector_len * 4` written bytes starting
+    // at the 4-aligned `vector_offset` of a page-aligned mapping; every bit
+    // pattern is a valid `f32` and `align_to` handles alignment itself.
     let (_, f32_slice, _) = unsafe { byte_slice.align_to::<f32>() };
     assert_eq!(f32_slice.len(), vec.len());
     assert_eq!(
@@ -751,7 +837,7 @@ fn test_search_layer_euclidean_metric() {
     }
 }
 
-// ΓöÇΓöÇ select_neighbors: diversity pruning ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── select_neighbors: diversity pruning ─────────────────────────────
 
 #[test]
 fn test_select_neighbors_diversity_prunes_similar() {
@@ -765,15 +851,38 @@ fn test_select_neighbors_diversity_prunes_similar() {
     heap.push(NodeSimMin(0.85, 1));
     heap.push(NodeSimMin(0.1, 2));
 
-    // select_neighbors now uses simple top-M (no diversity check):
-    // sorted: [0 (0.9), 1 (0.85), 2 (0.1)] ΓåÆ top 2 = [0, 1]
+    // Algorithm 4 diversity heuristic (U-28):
+    // 0 ([1.0, 0.0], sim=0.9) is selected first.
+    // 1 ([0.99, 0.01], sim=0.85) has sim(1, 0) ≈ 0.9999 > 0.85 → redundant, deferred to discarded.
+    // 2 ([-1.0, 0.0], sim=0.1) has sim(2, 0) = -1.0 <= 0.1 → diverse, kept!
     let selected = index.select_neighbors(heap, 2, |_| false);
     assert_eq!(selected.len(), 2);
     assert!(selected.contains(&0), "best candidate should be selected");
     assert!(
-        selected.contains(&1),
-        "second-best should also be selected with top-M"
+        selected.contains(&2),
+        "diverse candidate should be preferred over redundant node 1"
     );
+    assert!(
+        !selected.contains(&1),
+        "redundant candidate close to already-selected node 0 should be pruned"
+    );
+}
+
+#[test]
+fn test_select_neighbors_diversity_euclidean_prunes_redundant() {
+    let index = make_index(DistanceMetric::Euclidean);
+    // Base node at origin [0, 0].
+    add_node(&index, 0, vec![1.0, 0.0]);
+    add_node(&index, 1, vec![1.2, 0.0]); // dist(1,0)^2 = 0.04 < dist(1,origin)^2 = 1.44 → redundant
+    add_node(&index, 2, vec![0.0, 1.5]); // dist(2,0)^2 = 3.25 > dist(2,origin)^2 = 2.25 → diverse
+
+    let mut heap = BinaryHeap::new();
+    heap.push(NodeSimMin(-1.0, 0));
+    heap.push(NodeSimMin(-1.44, 1));
+    heap.push(NodeSimMin(-2.25, 2));
+
+    let selected = index.select_neighbors(heap, 2, |_| false);
+    assert_eq!(selected.as_slice(), &[0, 2]);
 }
 
 #[test]
@@ -854,7 +963,7 @@ fn test_select_neighbors_discarded_fills_remaining() {
     );
 }
 
-// ΓöÇΓöÇ Miri tests for unsafe patterns ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── Miri tests for unsafe patterns ──────────────────────────────
 //
 // search.rs has 4 unsafe blocks: `from_raw_parts` in search_layer
 // for mmap-backed vector access (2 blocks in the entry_point loop,
@@ -863,7 +972,7 @@ fn test_select_neighbors_discarded_fills_remaining() {
 //
 // These Miri tests exercise search_layer and the HNSW search path
 // with `vector_store = None`, which routes through fast_similarity
-// ΓåÆ distance kernels (unsafe blocks in distance.rs, already tested
+// → distance kernels (unsafe blocks in distance.rs, already tested
 // by the distance.rs and graph.rs Miri tests).
 
 #[cfg(miri)]
@@ -888,7 +997,7 @@ fn miri_search_layer_empty_entry_points() {
         &mut visited,
         &mut SearchProfile::new(),
     );
-    assert!(results.is_empty(), "empty entry points ΓåÆ empty results");
+    assert!(results.is_empty(), "empty entry points → empty results");
 }
 
 #[cfg(miri)]
@@ -948,7 +1057,7 @@ fn miri_search_layer_euclidean() {
     assert!(!results.is_empty(), "should find results");
     let sorted = results.into_sorted_vec();
     for ns in &sorted {
-        assert!(ns.0 <= 0.0, "Euclidean scores Γëñ 0");
+        assert!(ns.0 <= 0.0, "Euclidean scores ≤ 0");
     }
 }
 
@@ -1016,7 +1125,7 @@ fn miri_select_neighbors_euclidean() {
     for i in 0u128..4 {
         if let Some(node) = index.nodes.get(&i) {
             if let Some(slice) = node.vec_data.as_f32_slice() {
-                // self-distance is 0 ΓåÆ score = 0
+                // self-distance is 0 → score = 0
                 let sim = -euclidean_distance_squared_f32(slice, slice);
                 heap.push(NodeSimMin(sim, i));
             }
@@ -1026,7 +1135,7 @@ fn miri_select_neighbors_euclidean() {
     assert_eq!(selected.len(), 2);
 }
 
-// ΓöÇΓöÇ ACORN-1: second-hop filtered search expansion ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+// ── ACORN-1: second-hop filtered search expansion ──────────────────
 
 /// Helper to add a node with a custom bitset.
 fn add_node_with_bitset(index: &CPIndex, id: u128, vec: Vec<f32>, bits: &[u32]) {
@@ -1068,11 +1177,11 @@ fn test_acorn_expands_through_non_matching() {
     //   R=[0.3,0,0], d=-0.09, matches {0} (neighbor of X, raises threshold)
     //   S=[0.2,0,0], d=-0.04, matches {0} (neighbor of N, only reachable via ACORN)
     //
-    // Topology: AΓåÆ{X,N}, XΓåÆ{A,R}, NΓåÆ{A,S}
+    // Topology: A→{X,N}, X→{A,R}, N→{A,S}
     //
-    // Without ACORN: AΓåÆXΓåÆR (raises worst)ΓåÆN(d=-0.9025 < worst=-0.09) ΓåÆ break!
+    // Without ACORN: A→X→R (raises worst)→N(d=-0.9025 < worst=-0.09) → break!
     //   S never discovered.
-    // With ACORN: AΓåÆN ACORN-expands to S immediately, S enters results.
+    // With ACORN: A→N ACORN-expands to S immediately, S enters results.
 
     let index = CPIndex::new_with_config(HnswConfig {
         m: 2,
@@ -1106,21 +1215,21 @@ fn test_acorn_expands_through_non_matching() {
     }
 
     // Force topology (use set_test_neighbors to update both neighbor_index and inline cache)
-    // A ΓåÆ X, N
+    // A → X, N
     set_test_neighbors(&index, 0, 0, smallvec::smallvec![2u128, 1u128]); // X, N
-                                                                         // X ΓåÆ A, R
+                                                                         // X → A, R
     set_test_neighbors(&index, 2, 0, smallvec::smallvec![0u128, 3u128]); // A, R
-                                                                         // N ΓåÆ A, S
+                                                                         // N → A, S
     set_test_neighbors(&index, 1, 0, smallvec::smallvec![0u128, 4u128]); // A, S
-                                                                         // R ΓåÆ X (backlink)
+                                                                         // R → X (backlink)
     set_test_neighbors(&index, 3, 0, smallvec::smallvec![2u128]);
-    // S ΓåÆ N (backlink)
+    // S → N (backlink)
     set_test_neighbors(&index, 4, 0, smallvec::smallvec![1u128]);
 
     let mut mask = FilterBitset::new();
     mask.set_bit(0);
 
-    // ΓöÇΓöÇ WITHOUT ACORN ΓöÇΓöÇ
+    // ── WITHOUT ACORN ──
     let mut visited: HashSet<u128, RandomState> =
         HashSet::with_capacity_and_hasher(100, RandomState::new());
     let no_acorn = index.search_layer(
@@ -1148,7 +1257,7 @@ fn test_acorn_expands_through_non_matching() {
         no_acorn_ids
     );
 
-    // ΓöÇΓöÇ WITH ACORN ΓöÇΓöÇ
+    // ── WITH ACORN ──
     let mut visited: HashSet<u128, RandomState> =
         HashSet::with_capacity_and_hasher(100, RandomState::new());
     let with_acorn = index.search_layer(
@@ -1278,7 +1387,7 @@ fn test_acorn_budget_respected() {
         Some(0.0),
         None,
         &[0],
-        2, // ef=2 ΓåÆ budget=(2-0).max(16)=16
+        2, // ef=2 → budget=(2-0).max(16)=16
         0,
         &mask,
         true, // acorn_expansion = true
@@ -1317,11 +1426,11 @@ fn test_acorn_second_hop_after_repair_orphans() {
     // the fix.
     //
     // Topology (Euclidean, entry A matches {0}; N blocks the filter):
-    //   A=[1,0,0] {0} ΓåÆ {X, N}
-    //   N=[0.95,0,0] {1} ΓåÆ {D0..D15, A, S}   (D* are removed orphans)
-    //   X=[0.8,0,0] {0} ΓåÆ {A, R}
-    //   R=[0.3,0,0] {0} ΓåÆ {X}
-    //   S=[0.2,0,0] {0} ΓåÆ {N}
+    //   A=[1,0,0] {0} → {X, N}
+    //   N=[0.95,0,0] {1} → {D0..D15, A, S}   (D* are removed orphans)
+    //   X=[0.8,0,0] {0} → {A, R}
+    //   R=[0.3,0,0] {0} → {X}
+    //   S=[0.2,0,0] {0} → {N}
     // S is only reachable via ACORN expansion through N. With the stale
     // inline cache, take(16) over {D0..D15, A, S} never reaches S; after
     // repair the list is {A, S} and S is found.
@@ -1353,11 +1462,11 @@ fn test_acorn_second_hop_after_repair_orphans() {
     let mut n_neighbors: NeighborVec = orphans.iter().copied().collect();
     n_neighbors.push(0); // A
     n_neighbors.push(4); // S
-    set_test_neighbors(&index, 0, 0, smallvec::smallvec![2u128, 1u128]); // A ΓåÆ X, N
-    set_test_neighbors(&index, 2, 0, smallvec::smallvec![0u128, 3u128]); // X ΓåÆ A, R
-    set_test_neighbors(&index, 1, 0, n_neighbors); // N ΓåÆ orphans + A + S
-    set_test_neighbors(&index, 3, 0, smallvec::smallvec![2u128]); // R ΓåÆ X
-    set_test_neighbors(&index, 4, 0, smallvec::smallvec![1u128]); // S ΓåÆ N
+    set_test_neighbors(&index, 0, 0, smallvec::smallvec![2u128, 1u128]); // A → X, N
+    set_test_neighbors(&index, 2, 0, smallvec::smallvec![0u128, 3u128]); // X → A, R
+    set_test_neighbors(&index, 1, 0, n_neighbors); // N → orphans + A + S
+    set_test_neighbors(&index, 3, 0, smallvec::smallvec![2u128]); // R → X
+    set_test_neighbors(&index, 4, 0, smallvec::smallvec![1u128]); // S → N
 
     // Provoke orphan repair: raw-remove the D nodes (the engine delete
     // path this mirrors); repair_orphan_links cleans the leftovers.
@@ -1398,7 +1507,7 @@ fn test_acorn_second_hop_after_repair_orphans() {
         Some(0.0),
         None,
         &[0], // entry A only
-        2,    // ef=2 ΓåÆ ACORN budget = (2-1).max(16) = 16
+        2,    // ef=2 → ACORN budget = (2-1).max(16) = 16
         0,
         &mask,
         true, // acorn_expansion

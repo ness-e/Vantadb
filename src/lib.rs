@@ -63,6 +63,8 @@
 pub mod crypto;
 
 pub mod accumulator;
+/// Write-admission policy for the memory surface (proof-of-write).
+pub mod admission;
 pub mod agentic;
 pub mod api;
 /// Certified purge (VER-02): per-surface residue inventory + JSON certificate.
@@ -116,6 +118,13 @@ pub mod graphrag;
 pub mod hardware;
 pub mod index;
 pub mod index_port;
+/// Legacy in-crate integration DTOs (LangChain/Ollama sketch).
+///
+/// **Deprecated since v0.11.0 (FIND-687):** every public item carries the
+/// `deprecated` attribute — the handler is simulated and the only consumer is
+/// its own certification test plus the public-api snapshot. Use the framework
+/// adapters under `integrations/` or the real HTTP surface in `vantadb::server`.
+/// Removal target: v0.12.0 (≥ 1 MINOR window, see `docs/api/DEPRECATIONS.md`).
 pub mod integrations;
 #[cfg(any(feature = "remote-inference", feature = "embed-local"))]
 pub mod llm;
@@ -133,7 +142,17 @@ pub mod operator_registry;
 pub mod parser;
 pub mod physical_plan;
 pub mod planner;
+/// Legacy in-crate PyO3 bridge (feature `python_sdk`).
+///
+/// **Deprecated since v0.11.0 (FIND-687):** zero consumers — the shipped
+/// Python bindings live in `vantadb-python` (`vantadb_py`, PyPI
+/// `vantadb-py`). Removal target: v0.12.0 (≥ 1 MINOR window, see
+/// `docs/api/DEPRECATIONS.md`).
 #[cfg(feature = "python_sdk")]
+#[deprecated(
+    since = "0.11.0",
+    note = "unused in-crate PyO3 bridge; use the `vantadb-py` package (vantadb-python, module `vantadb_py`). Removal target: v0.12.0"
+)]
 pub mod python;
 pub mod query;
 pub(crate) mod rbac;
@@ -203,15 +222,17 @@ pub use node::{
 pub use parser::IQL_VERSION;
 pub use sdk::{
     connect, default_confidence, AbstentionReason, Bm25TermContribution, BulkImportReport,
-    Capabilities, ConfidenceClass, DedupPolicy, EdgeRecord, Embedded, ExportReport, Fields,
-    FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig, HybridFusionReport,
-    ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem, MemoryInput,
-    MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemorySearchHit,
+    Capabilities, ConfidenceClass, ContentKind, DedupPolicy, EdgeRecord, Embedded, ExportReport,
+    Fields, FilterAny, FilterOp, ForgetMode, ForgetReport, ForgetTarget, GroupByConfig,
+    HybridFusionReport, ImportReport, IndexRebuildReport, MemoryFilter, MemoryFilterItem,
+    MemoryInput, MemoryListOptions, MemoryListPage, MemoryMetadata, MemoryRecord, MemoryScope,
+    MemoryScopeProvenance, MemoryScopeRetention, MemoryScopeValidity, MemorySearchHit,
     MemorySearchPage, MemorySearchRequest, MergeOutcome, MergeResult, MmrConfig, NamespaceStats,
     NamespaceStatsMap, NodeInput, NodeRecord, OperationalMetrics, QueryResult, RangeFilter,
-    ReinforceOutcome, RuntimeProfile, SearchExplanation, SearchExplanationHit, SearchHit,
-    StorageTier, TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value,
-    DERIVATION_DISCOUNT, MAX_DERIVATION_DEPTH,
+    ReinforceOutcome, RuntimeProfile, ScopeAuthority, ScopeRetentionPolicy, ScopeTrust,
+    ScopeVisibility, SearchExplanation, SearchExplanationHit, SearchHit, StorageTier,
+    TextIndexAuditReport, TextIndexRepairReport, ValidWindow, Value, DERIVATION_DISCOUNT,
+    MAX_DERIVATION_DEPTH, MAX_FILTER_ANY_BRANCHES,
 };
 pub use sdk::{
     SkillCreateInput, SkillListOptions, SkillListPage, SkillPatchInput, SkillRecord,

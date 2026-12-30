@@ -640,7 +640,7 @@ H-B then made it seven. The count is seven.
   [docs/dev/Backlog.md](../../Backlog.md) (2026-11-23, *"Mover la fábrica y la
   resolución de ruta a `vanta-memory` … DoD: un único constructor de runner,
   usado por HTTP y MCP"*); plan
-  [2026-11-23-release-v0.10.0-gates.md](../../plans/2026-11-23-release-v0.10.0-gates.md) §9.b.
+  [2026-11-23-release-v0.10.0-gates.md](../../plans/archive/2026-11-23-release-v0.10.0-gates.md) §9.b.
 - Task file (analysis, decision table, contract): [WIRE-19](../../tasks/WIRE-19.md).
 - Host decision this ADR narrows: [ADR-0054](./ADR-0054-scheduler-host-vantadb-server.md)
   (constraint 3 = the core cannot host the pipeline; constraint 4 = the

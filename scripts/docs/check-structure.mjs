@@ -39,6 +39,17 @@ const HTML = /^\s*(<!--|-->)/;
 // were written this way, and it also made every downstream H1-based check
 // mis-locate the heading, which is how it stayed invisible this long.
 const MALFORMED_HEADING = /^(#{1,6})(?=[^#\s])/;
+// Narrow false-positive exclusions for MALFORMED_HEADING (kept intact above so
+// `#Fjall`, `#A`, `#1Title`, `##6665`, and `######Six` still fail):
+//   - single-hash numeric issue/PR/warning refs wrapped to the start of a line
+//     (e.g. `#6665 añade ...`, `#6793/#5688 ...`, `#42) ...`);
+//   - lines composed solely of 3+ whitespace-separated social hashtags
+//     (e.g. `#ArtificialIntelligence #SoftwareEngineering #RustLang`).
+// Mirrored in scripts/docs/fix-bad-headings.mjs.
+const ISSUE_REF_LINE = /^#\d+(?:[.,:;!?/)\]]|\s|$)/;
+const HASHTAG_LIST_LINE = /^#[A-Za-z][\w-]*(?:\s+#[A-Za-z][\w-]*){2,}\s*$/;
+const isMalformedHeadingFalsePositive = (line) =>
+  ISSUE_REF_LINE.test(line) || HASHTAG_LIST_LINE.test(line);
 
 /** Lines that carry no renderable content. A table row DOES carry content. */
 /**
@@ -178,6 +189,19 @@ if (SELF_TEST) {
     ["######Six is malformed", "######Six\n", 1],
     ["#######Seven is not a heading", "#######Seven\n", 0],
     ["a #hashtag in prose is not a heading", "see #hashtag here\n", 0],
+    // False positives (FIND-1149): issue refs wrapped onto line start and
+    // whole-line social hashtag lists.
+    ["#6665 issue ref at line start is not malformed", "#6665 adds context\n", 0],
+    ["#6793/#5688 issue ref pair is not malformed", "#6793/#5688 as bugs\n", 0],
+    ["#42) trailing paren ref is not malformed", "#42) and refcounts\n", 0],
+    [
+      "social hashtag list line is not malformed",
+      "#ArtificialIntelligence #SoftwareEngineering #RustLang\n",
+      0,
+    ],
+    // True positives that MUST remain caught.
+    ["#1Title with digits glued to text IS malformed", "#1Title\n", 1],
+    ["##6665 double-hash before digits IS malformed", "##6665\n", 1],
     // The nesting case. A ``` inside a ```` block is literal content: not a
     // closer, and not a heading. A boolean toggle cannot tell those apart, and
     // got every one of these wrong.
@@ -236,7 +260,7 @@ if (SELF_TEST) {
     let n = 0;
     src.split("\n").forEach((l, i) => {
       if (isFenceLine[i]) return;
-      if (MALFORMED_HEADING.test(l)) n++;
+      if (MALFORMED_HEADING.test(l) && !isMalformedHeadingFalsePositive(l)) n++;
     });
     return n;
   };
@@ -280,7 +304,7 @@ for (const rel of files) {
     body.split("\n").forEach((l, i) => {
       if (isFenceLine[i]) return;
       const m = l.match(MALFORMED_HEADING);
-      if (m) {
+      if (m && !isMalformedHeadingFalsePositive(l)) {
         findings.push({
           file: rel,
           kind: "malformed-heading",

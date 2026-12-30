@@ -54,10 +54,10 @@ exclude = [
     "vantadb-server/",
     "vantadb-mcp/",
     "vantadb-python/",
-    "vantadb-wasm/",
-    "vantadb-node/",
+    "vantadb/wasm/",
+    "vantadb/native/",
     "vanta-proxy/",
-    "vantadb-ts/",
+    "vantadb/ts/",
 ]
 
 [badges]
@@ -149,8 +149,15 @@ aes-gcm = { version = "0.11", optional = true }
 # ring is already in the lockfile (transitive via rustls/reqwest); reusing it
 # as a direct dep avoids pulling a new KDF crate into the tree.
 ring = { version = "0.17", optional = true }
+# FIND-647 (Gate D approved by the owner 2026-12-18): BIP-39 mnemonic as
+# another spelling of the master key. `zeroize` wipes the parsed mnemonic
+# (word indices) on drop; default features give NFKD normalization and
+# `to_entropy`. `to_seed` (PBKDF2 + passphrase) is deliberately never called.
+bip39 = { version = "3.0.0", optional = true, features = ["zeroize"] }
 ahash = "0.8.12"
 croaring = { version = "2.6.0", optional = true }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+quick-xml = "0.42.0"
 
 [features]
 default = ["cli", "fjall", "memmap2", "fs2", "roaring"]
@@ -164,7 +171,16 @@ cli = ["dep:indicatif", "dep:console", "dep:clap", "dep:clap_complete", "dep:any
 failpoints = ["dep:fail", "dep:tempfile"]
 remote-inference = ["dep:reqwest"]
 embed-local = ["dep:ort", "dep:tokenizers"]
+# DEPRECATED (FIND-687): the in-crate PyO3 bridge `src/python.rs` has zero
+# consumers; the shipped bindings live in `vantadb-python` (`vantadb_py`).
+# The feature stays declared while the module exists (scripts/validate-frontier.ps1
+# classifies it as internal). Removal target: v0.12.0 (>= 1 MINOR window,
+# docs/api/DEPRECATIONS.md).
 python_sdk = ["pyo3"]
+# FIND-215 (2026-12-14): allocators stay OPT-IN (not in `default`). canonical_p99
+# A/B on Windows dev: mimalloc p99 median 3.4796 vs system 3.7389 ms (-6.9%, under
+# the 10% bar; 2/3 runs >=10%) with identical recall -> no default. Numbers and
+# criterion: docs/user/operations/BENCHMARKS.md §11. Published binaries pick per OS.
 custom-allocator = ["mimalloc"]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl", "tikv-jemalloc-ctl/stats"]
 wasm = ["dep:getrandom_03"]
@@ -178,7 +194,7 @@ opentelemetry = [
     "opentelemetry_sdk/rt-tokio",
 ]
 hot-reload = ["dep:notify"]
-encryption = ["dep:aes-gcm", "dep:ring"]
+encryption = ["dep:aes-gcm", "dep:ring", "dep:bip39"]
 wal-shipping = ["dep:reqwest"]
 bayesian_decay = []
 server = [
@@ -234,6 +250,9 @@ mach2 = "0.7"
 # unification) → listed under `[package.metadata.cargo-machete]` below.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pdf-extract = "0.12.1"
 [dev-dependencies]
 fs2 = { workspace = true }
 tokio = { workspace = true, features = [
@@ -295,9 +314,14 @@ required-features = ["async-ingestion"]
 [[bench]]
 name = "backend_compare"
 harness = false
+required-features = ["rocksdb"]
 
 [[bench]]
 name = "hnsw_recall_ef"
+harness = false
+
+[[bench]]
+name = "hnsw_delete"
 harness = false
 
 [[bench]]
@@ -346,6 +370,10 @@ harness = false
 
 [[bench]]
 name = "memory_budget"
+harness = false
+
+[[bench]]
+name = "memory_governance"
 harness = false
 
 [[bench]]
@@ -399,8 +427,8 @@ name = "mutations"
 path = "tests/storage/mutations.rs"
 
 [[test]]
-name = "core_invariants"
-path = "tests/storage/core_invariants.rs"
+name = "storage_fast"
+path = "tests/storage/main.rs"
 
 [[test]]
 name = "tombstone_ann_vstore"
@@ -412,28 +440,16 @@ path = "tests/storage/chaos_integrity.rs"
 required-features = ["failpoints"]
 
 [[test]]
-name = "parser"
-path = "tests/logic/parser.rs"
+name = "logic_suite"
+path = "tests/logic/main.rs"
 
 [[test]]
-name = "executor"
-path = "tests/logic/executor.rs"
-
-[[test]]
-name = "graph"
-path = "tests/core/graph.rs"
-
-[[test]]
-name = "temporal_edges"
-path = "tests/core/temporal_edges.rs"
+name = "core_suite"
+path = "tests/core/main.rs"
 
 [[test]]
 name = "storage"
 path = "tests/storage/storage.rs"
-
-[[test]]
-name = "hnsw"
-path = "tests/core/hnsw.rs"
 
 [[test]]
 name = "snapshot_certification"
@@ -442,10 +458,6 @@ path = "tests/core/snapshot_certification.rs"
 [[test]]
 name = "gc"
 path = "tests/storage/gc.rs"
-
-[[test]]
-name = "governor"
-path = "tests/logic/governor.rs"
 
 
 [[test]]
@@ -464,10 +476,6 @@ path = "tests/api/openapi_yaml_parity.rs"
 name = "columnar"
 path = "tests/logic/columnar.rs"
 required-features = ["arrow"]
-
-[[test]]
-name = "joins"
-path = "tests/logic/joins.rs"
 
 [[test]]
 name = "mmap_index"
@@ -543,22 +551,6 @@ name = "wal_resilience"
 path = "tests/storage/wal_resilience.rs"
 
 [[test]]
-name = "durability_recovery"
-path = "tests/durability_recovery.rs"
-
-[[test]]
-name = "index_reconstruction"
-path = "tests/index_reconstruction.rs"
-
-[[test]]
-name = "schema_evolution"
-path = "tests/schema_evolution.rs"
-
-[[test]]
-name = "concurrency_parity"
-path = "tests/concurrency_parity.rs"
-
-[[test]]
 name = "python_sdk_boundary"
 path = "tests/api/python.rs"
 
@@ -567,45 +559,9 @@ name = "public_api"
 path = "tests/api/public_api.rs"
 
 [[test]]
-name = "memory_telemetry"
-path = "tests/memory_telemetry.rs"
-
-[[test]]
-name = "memory_api"
-path = "tests/memory_api.rs"
-
-[[test]]
-name = "memory_export_import"
-path = "tests/memory_export_import.rs"
-
-[[test]]
-name = "derived_indexes"
-path = "tests/derived_indexes.rs"
-
-[[test]]
-name = "memory_brutality"
-path = "tests/memory_brutality.rs"
-
-[[test]]
-name = "derived_index_prefix_scan"
-path = "tests/derived_index_prefix_scan.rs"
-
-[[test]]
-name = "derived_index_recovery"
-path = "tests/derived_index_recovery.rs"
-
-[[test]]
-name = "operational_metrics"
-path = "tests/operational_metrics.rs"
-
-[[test]]
 name = "text_index_recovery"
 path = "tests/text_index_recovery.rs"
 required-features = ["advanced-tokenizer"]
-
-[[test]]
-name = "version_coherence"
-path = "tests/version_coherence.rs"
 
 [[test]]
 name = "cli_tests"
@@ -616,10 +572,6 @@ required-features = ["cli"]
 name = "file_locking_stress"
 path = "tests/file_locking_stress.rs"
 required-features = ["cli"]
-
-[[test]]
-name = "benchmark_internal"
-path = "tests/benchmark_internal.rs"
 
 [[test]]
 name = "prefetch_benchmark"
@@ -642,74 +594,17 @@ required-features = ["failpoints"]
 
 # SCH-06: v1 -> v2 migration determinism suite (ADR-046).
 [[test]]
-name = "schema_v2_migration"
-path = "tests/schema_v2_migration.rs"
-
-# SCH-06: time-travel (AS OF / valid-time) integration suite (ADR-046 D3).
-[[test]]
-name = "time_travel"
-path = "tests/time_travel.rs"
-
-[[test]]
 name = "benchmark_datasets"
 path = "tests/benchmark_datasets.rs"
 required-features = ["cli"]
 
 [[test]]
-name = "edge_cases"
-path = "tests/edge_cases.rs"
-
-[[test]]
-name = "memory"
-path = "tests/memory/backpressure.rs"
-
-[[test]]
-name = "memory_eviction"
-path = "tests/memory/eviction.rs"
-
-[[test]]
-name = "fjall_cold_copy_restore"
-path = "tests/fjall_cold_copy_restore.rs"
-
-[[test]]
-name = "property_durability"
-path = "tests/property_durability.rs"
-
-[[test]]
-name = "fuzz_proptest"
-path = "tests/fuzz_proptest.rs"
-
-[[test]]
-name = "multilingual_tokenizer_integration"
-path = "tests/multilingual_tokenizer_integration.rs"
+name = "memory_suite"
+path = "tests/memory/main.rs"
 
 [[test]]
 name = "security_audit"
 path = "tests/security/security_audit.rs"
-
-[[test]]
-name = "security"
-path = "tests/security.rs"
-
-[[test]]
-name = "sdk_serialization"
-path = "tests/sdk_serialization.rs"
-
-[[test]]
-name = "query_result_basic"
-path = "tests/query_result_basic.rs"
-
-[[test]]
-name = "query_result_advanced"
-path = "tests/query_result_advanced.rs"
-
-[[test]]
-name = "graphrag_test"
-path = "tests/graphrag_test.rs"
-
-[[test]]
-name = "message_thread_test"
-path = "tests/message_thread_test.rs"
 
 [[test]]
 name = "wal_chain_verify"
@@ -736,6 +631,11 @@ path = "benchmarks/graphrag_bench.rs"
 [[example]]
 name = "concurrent"
 path = "examples/rust/concurrent.rs"
+
+# proof-of-write §8.1: the public end-to-end example (receipts + governance).
+[[example]]
+name = "proof_of_write"
+path = "examples/rust/proof_of_write.rs"
 
 # FIND-929: the split of the hybrid query's lexico+RRF assembly. Public API only,
 # so it links against the crate exactly as a caller would.
@@ -797,6 +697,12 @@ manual_clamp = "allow"
 unnecessary_cast = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
+# FIND-759: every `unsafe` (block, impl) states its invariant in a
+# `// SAFETY:` comment (core-engine.md R-4). Warn-first: the per-site
+# verdicts live in docs/dev/tasks/FIND-759.md (archived under complete/).
+# The verify gate runs clippy with `-D warnings`, so a new undocumented
+# `unsafe` fails the gate instead of accumulating silently.
+undocumented_unsafe_blocks = "warn"
 
 # FIND-58: `getrandom_03` is a pure feature-unification alias (never `use`d)
 # — same rationale as `vantadb-wasm`'s `[package.metadata.cargo-machete]`.
@@ -809,13 +715,14 @@ members = [
     "vantadb-python",
     "vantadb-server",
     "vantadb-mcp",
-    "vantadb-wasm",
+    "vantadb/wasm",
     # WIRE-07: neutral std-only FFI leaf (OpGate + ERR-022 clamp policy) shared
     # by node/python/wasm. Not in default-members: it is a dependency-only crate
     # (built transitively via those bindings).
     "vantadb-ffi-core",
     "vanta-memory",
     "vanta-proxy",
+    "vantadb-code",
 ]
 # fuzz/ is intentionally outside the workspace: cargo-fuzz requires nightly + Linux sanitizers.
 # Run with: cargo +nightly fuzz run <target>  (in the fuzz/ directory on Linux)
@@ -848,6 +755,7 @@ vantadb = { path = ".", version = "0.10.0", default-features = false }
 vanta-memory = { path = "vanta-memory", version = "0.10.0", default-features = false }
 vantadb-ffi-core = { path = "vantadb-ffi-core" }
 vantadb-mcp = { path = "vantadb-mcp" }
+vantadb-code = { path = "vantadb-code", version = "0.10.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", default-features = false }

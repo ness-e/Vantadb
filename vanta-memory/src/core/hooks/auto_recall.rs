@@ -24,7 +24,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vantadb::sdk::{Embedded, MemoryMetadata, ValidWindow};
+use vantadb::sdk::{AbstentionReason, Embedded, MemoryMetadata, ValidWindow};
 
 use crate::core::abstractions::MemoryRecord;
 use crate::core::conversation::sanitize_key;
@@ -324,6 +324,21 @@ pub struct RecallConfig {
     /// Default `false`: the legacy path stays byte-identical (rollback =
     /// flip the flag back; dual-path migration).
     pub core_search: bool,
+    /// FIND-305: opt-in sharing gate for cross-session recall. When `true`,
+    /// every record read by the cross-session scan is checked against the
+    /// sharing ACL ([`vantadb::sdk::Embedded::check_access`]) before it can be
+    /// injected. Default `false`: the legacy path stays byte-identical
+    /// (same rollback shape as [`Self::core_search`]).
+    ///
+    /// The principal resolved per record is the record's own `user_id` stamp
+    /// (the L1 payload is the only place a principal exists on this path) plus
+    /// its optional `agent_id`; records without `user_id` are not checked.
+    /// Only an explicit deny on an available asset hides a record:
+    /// `asset_not_available` (never shared) and unshareable ids keep it
+    /// ([`vantadb::sdk::PermDecision::permits_bulk_read`]). The gate applies to
+    /// the legacy cross-session scan (`read_scoped_records`); the
+    /// `core_search` route is not gated (documented divergence).
+    pub enforce_grants: bool,
     /// FIND-286 / SCH-04: opt-in confidence gate. When `Some(t)`, only records
     /// whose stored `confidence >= t` are recalled (finite, within `[0, 1]` —
     /// validated by the core, never clamped here). `None` = no filter: the
@@ -367,6 +382,7 @@ impl Default for RecallConfig {
             max_chars_per_memory: None,
             max_total_recall_chars: None,
             core_search: false,
+            enforce_grants: false,
             min_confidence: None,
             as_of_ms: None,
             valid_window: None,
@@ -402,6 +418,10 @@ impl From<L1Error> for RecallError {
         match err {
             L1Error::Vanta(v) => Self::Vanta(v),
             L1Error::Serde(s) => Self::MalformedRecord(s.to_string()),
+            // New-able L1Error variants (rollback receipts, erasure) surface as
+            // malformed records here; the wildcard keeps this mapping
+            // exhaustive as the enum grows.
+            other => Self::MalformedRecord(other.to_string()),
         }
     }
 }
@@ -471,6 +491,75 @@ pub fn perform_auto_recall_scored(
     perform_auto_recall_inner(db, params, embed, policy, Some((scoring, now_ms)))
 }
 
+/// FIND-320: options of the unified trust-aware [`retrieve`] contract.
+///
+/// The default (`RetrieveOptions::default()`) is **byte-identical** to
+/// [`perform_auto_recall_governed`]: legacy ordering and no abstention signal
+/// (opt-in surface, MEMG-21 precedent — never move published recall numbers).
+#[derive(Debug, Clone, Default)]
+pub struct RetrieveOptions<'a> {
+    /// MEMG-21 opt-in composite re-rank (recency + relevance + importance)
+    /// with an injected `now_ms`. `None` keeps the legacy ordering.
+    pub scoring: Option<(&'a CompositeScoring, u64)>,
+    /// SCH-07 / ADR-0046 §D2 opt-in: emit the abstention signal when the
+    /// composed pass recalls no L1 memory. Default `false` → `abstained` is
+    /// always `false` and `abstention_reason` `None`.
+    pub abstain: bool,
+}
+
+/// FIND-320: outcome of [`retrieve`] — the existing [`RecallResult`] plus the
+/// SCH-07 abstention signal (`abstained` + `abstention_reason`, ADR-0046 §D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrieveOutcome {
+    /// The recalled block, `None` when there was nothing to inject (same
+    /// contract as [`perform_auto_recall_governed`]).
+    pub result: Option<RecallResult>,
+    /// `true` only when `options.abstain` was set and the composed retrieval
+    /// recalled no L1 memory; always `false` under the default options.
+    pub abstained: bool,
+    /// Stable reason code ([`AbstentionReason`]) when `abstained`; `None`
+    /// otherwise.
+    pub abstention_reason: Option<AbstentionReason>,
+}
+
+/// FIND-320: unified, trust-aware retrieval contract.
+///
+/// Composes the layers that already exist instead of duplicating them:
+/// - **trust** — `policy` ([`InjectionPolicy`]): namespace ACL + tainted
+///   namespaces are skipped and reported in `governance.denied` (VER-04 /
+///   MEMG-10);
+/// - **freshness / filters** — `params.config` ([`RecallConfig`], FIND-286:
+///   `min_confidence`, `as_of_ms`, `valid_window`, metadata `filters`);
+/// - **conflict** — superseded L1 records ([`is_active_record`]) and
+///   superseded ADRs (`is_adr_superseded` / `superseded_by`) are excluded by
+///   the shared recall body on both routes (FIND-277, PI-2);
+/// - **abstention** — opt-in via [`RetrieveOptions::abstain`], SCH-07 shape
+///   (`abstained` + `abstention_reason`, ADR-0046 §D2). Abstention refers to
+///   the memory hit set (`recalled_memories`), never to persona/scene
+///   boilerplate; a deny-all pass still returns `Some` with the governance
+///   payload.
+///
+/// Default options are byte-identical to [`perform_auto_recall_governed`];
+/// `scoring` reproduces [`perform_auto_recall_scored`] (MEMG-21).
+pub fn retrieve(
+    db: &Embedded,
+    params: AutoRecallParams<'_>,
+    embed: Option<&EmbedFn>,
+    policy: &InjectionPolicy,
+    options: RetrieveOptions<'_>,
+) -> Result<RetrieveOutcome, RecallError> {
+    let result = perform_auto_recall_inner(db, params, embed, policy, options.scoring)?;
+    let empty = result
+        .as_ref()
+        .is_none_or(|r| r.recalled_memories.is_empty());
+    let abstained = options.abstain && empty;
+    Ok(RetrieveOutcome {
+        result,
+        abstained,
+        abstention_reason: abstained.then_some(AbstentionReason::NoCandidatesAboveThreshold),
+    })
+}
+
 /// Shared body of the auto-recall entry points. `composite` is `None` for the
 /// legacy (byte-identical) ordering and `Some((scoring, now_ms))` for the
 /// MEMG-21 opt-in re-rank.
@@ -532,6 +621,7 @@ fn perform_auto_recall_inner(
                     policy,
                     &mut governance,
                     &list_filters,
+                    config.enforce_grants,
                 )?);
             }
             // PI-2 / MGR-23: Also include ADRs and conventions from dedicated namespaces
@@ -708,6 +798,7 @@ fn read_scoped_records(
     policy: &InjectionPolicy,
     governance: &mut RecallGovernance,
     filter: &vantadb::sdk::MemoryListOptions,
+    enforce_grants: bool,
 ) -> Result<Vec<MemoryRecord>, RecallError> {
     let current_ns = l1_namespace(current_session);
     let mut out = Vec::new();
@@ -730,16 +821,59 @@ fn read_scoped_records(
                 }
                 RecallScope::Team => record.team_id.as_deref() == Some(isolation.team_id.as_str()),
             };
-            if visible {
-                out.push(record);
-                contributed = true;
+            if !visible {
+                continue;
             }
+            // FIND-305: opt-in sharing gate (default off = byte-identical).
+            if enforce_grants && !grant_allows(db, &ns, &record)? {
+                governance.deny(&ns);
+                continue;
+            }
+            out.push(record);
+            contributed = true;
         }
         if contributed {
             governance.source(&ns);
         }
     }
     Ok(out)
+}
+
+/// FIND-305: sharing gate for one cross-session record.
+///
+/// The principal resolved is the record's own `user_id` stamp plus its
+/// optional `agent_id` subject: the L1 payload is the only place a principal
+/// exists on the recall path (no caller identity reaches it). A record without
+/// `user_id` is not checked — there is nothing to resolve.
+///
+/// Only an explicit deny on an available asset hides the record
+/// ([`vantadb::sdk::PermDecision::permits_bulk_read`]): never-shared records and
+/// ids outside the sharing charset (v1 boundary) stay recallable, and a
+/// boundary `Validation` error is "not shared", never a broken recall.
+fn grant_allows(
+    db: &Embedded,
+    namespace: &str,
+    record: &MemoryRecord,
+) -> Result<bool, RecallError> {
+    use vantadb::sdk::{AccessQuery, Action};
+
+    let Some(user_id) = record.user_id.as_deref() else {
+        return Ok(true);
+    };
+    // The addressable (and shareable) key is the sanitized storage key, not
+    // the raw payload id: `l1_writer` stores records under `sanitize_key`.
+    let asset_id = sanitize_key(&record.id);
+    match db.check_access(AccessQuery {
+        namespace,
+        user_id,
+        asset_id: &asset_id,
+        action: Action::Read,
+        agent_id: record.agent_id.as_deref(),
+    }) {
+        Ok(decision) => Ok(decision.permits_bulk_read()),
+        Err(vantadb::error::Error::Validation { .. }) => Ok(true),
+        Err(e) => Err(RecallError::Vanta(e)),
+    }
 }
 
 /// FIND-286: the opt-in record filters of [`RecallConfig`] in the shape the
@@ -1818,6 +1952,373 @@ mod tests {
         assert_eq!(
             with_hook, without_hook,
             "the guard must not change the answer, field by field"
+        );
+    }
+
+    // ── FIND-320: unified trust-aware `retrieve()` contract ──
+
+    fn put_l1(db: &Embedded, rec: &MemoryRecord, confidence: Option<f32>) {
+        db.put(vantadb::sdk::MemoryInput {
+            namespace: l1_namespace(&rec.session_key),
+            key: rec.id.clone(),
+            payload: serde_json::to_string(rec).unwrap(),
+            confidence,
+            ..Default::default()
+        })
+        .expect("put l1 record");
+    }
+
+    fn session_params<'a>(user_text: &'a str, session_key: &'a str) -> AutoRecallParams<'a> {
+        AutoRecallParams {
+            user_text,
+            session_key,
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig {
+                scope: RecallScope::Session,
+                ..RecallConfig::default()
+            },
+        }
+    }
+
+    #[test]
+    fn retrieve_default_is_byte_identical_to_governed_recall() {
+        let db = Embedded::in_memory().expect("in-memory store");
+        let active = record(
+            "r1",
+            "user prefers dark mode in the editor",
+            "2026-08-20T10:00:00Z",
+        );
+        put_l1(&db, &active, None);
+        let policy =
+            InjectionPolicy::from_parts(["l1/tainted"], std::iter::empty::<String>(), false);
+        let params = || session_params("dark mode preference in the editor", "sk");
+
+        let governed =
+            perform_auto_recall_governed(&db, params(), None, &policy).expect("governed recall");
+        let outcome =
+            retrieve(&db, params(), None, &policy, RetrieveOptions::default()).expect("retrieve");
+
+        assert_eq!(
+            outcome.result, governed,
+            "default options must reproduce perform_auto_recall_governed field by field"
+        );
+        assert!(!outcome.abstained, "abstention is opt-in");
+        assert_eq!(outcome.abstention_reason, None);
+    }
+
+    #[test]
+    fn retrieve_scoring_matches_scored_entry_point() {
+        use crate::core::record::scoring::ScoringWeights;
+
+        let db = Embedded::in_memory().expect("in-memory store");
+        // Legacy (overlap) ranks "b-many" first: 3 shared terms vs 2. The
+        // importance-only weights re-rank by declared priority, so the two
+        // orders MUST differ on this fixture — the discrimination guard below
+        // fails loudly if a future change makes this test vacuous.
+        let mut many = record("b-many", "deploy pipeline postgres", "2026-08-20T10:00:00Z");
+        many.priority = 0;
+        put_l1(&db, &many, Some(0.9));
+        let mut important = record("a-important", "deploy pipeline", "2026-09-20T10:00:00Z");
+        important.priority = 100;
+        put_l1(&db, &important, Some(0.9));
+
+        let policy = InjectionPolicy::allow_all();
+        let scoring = CompositeScoring {
+            weights: ScoringWeights {
+                relevance: 0,
+                recency: 0,
+                importance: 1000,
+            },
+            ..CompositeScoring::default()
+        };
+        let now_ms = 1_700_000_000_000;
+        let params = || session_params("deploy pipeline postgres", "sk");
+
+        let governed = perform_auto_recall_governed(&db, params(), None, &policy)
+            .expect("governed recall")
+            .expect("a result");
+        let scored = perform_auto_recall_scored(&db, params(), None, &policy, &scoring, now_ms)
+            .expect("scored recall")
+            .expect("a result");
+        assert_ne!(
+            scored.recalled_memories, governed.recalled_memories,
+            "fixture must discriminate: composite re-rank has to reorder the hits"
+        );
+
+        let outcome = retrieve(
+            &db,
+            params(),
+            None,
+            &policy,
+            RetrieveOptions {
+                scoring: Some((&scoring, now_ms)),
+                abstain: false,
+            },
+        )
+        .expect("retrieve");
+
+        assert_eq!(
+            outcome.result,
+            Some(scored),
+            "scoring options must reproduce perform_auto_recall_scored field by field"
+        );
+        assert!(!outcome.abstained);
+    }
+
+    #[test]
+    fn retrieve_composes_trust_filters_and_conflict() {
+        for core_search in [false, true] {
+            let db = Embedded::in_memory().expect("in-memory store");
+            let updated = "2026-08-20T10:00:00Z";
+
+            // trusted + active + above min_confidence: the only survivor
+            put_l1(
+                &db,
+                &record("ok", "dark mode preference in the editor", updated),
+                Some(0.9),
+            );
+            // FIND-286 filter: below min_confidence
+            put_l1(
+                &db,
+                &record("low", "dark mode preference low confidence", updated),
+                Some(0.1),
+            );
+            // conflict gate: superseded L1 payload (is_active_record)
+            let mut stale = record("stale", "dark mode preference stale", updated);
+            stale.superseded_by = Some("ok".into());
+            put_l1(&db, &stale, Some(0.9));
+            // trust gate: tainted namespace (InjectionPolicy). The agent stamp
+            // makes the record *eligible* under Agent scope, so the survivor
+            // count below catches a trust leak directly (not just via `denied`).
+            let mut tainted = record("tainted", "dark mode preference tainted", updated);
+            tainted.session_key = "evil".into();
+            tainted.agent_id = Some("default".into());
+            put_l1(&db, &tainted, Some(0.9));
+
+            // Empty allowlist = allow all, except the tainted namespace.
+            let policy =
+                InjectionPolicy::from_parts(std::iter::empty::<String>(), ["l1/evil"], false);
+            let params = || AutoRecallParams {
+                user_text: "dark mode preference",
+                session_key: "sk",
+                isolation: Some(ProfileIsolation::default()),
+                config: RecallConfig {
+                    // Agent scope widens the scan so the tainted namespace is attempted
+                    // and denied; Session scope would never even look at it.
+                    scope: RecallScope::Agent,
+                    core_search,
+                    min_confidence: Some(0.5),
+                    ..RecallConfig::default()
+                },
+            };
+
+            let outcome = retrieve(&db, params(), None, &policy, RetrieveOptions::default())
+                .expect("retrieve")
+                .result
+                .expect("the trusted survivor yields a result");
+
+            let contents: Vec<&str> = outcome
+                .recalled_memories
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect();
+            assert_eq!(
+                contents.len(),
+                1,
+                "core_search={core_search}: only the trusted, active, high-confidence record survives: {contents:?}"
+            );
+            assert!(contents[0].contains("dark mode preference in the editor"));
+            assert!(
+                outcome.governance.denied.iter().any(|ns| ns == "l1/evil"),
+                "core_search={core_search}: trust denial must be reported, never silent"
+            );
+        }
+    }
+
+    #[test]
+    fn retrieve_abstains_only_when_opted_in_and_no_memory_reaches_the_gate() {
+        let db = Embedded::in_memory().expect("in-memory store");
+        let mut tainted = record(
+            "tainted",
+            "dark mode preference in the editor",
+            "2026-08-20T10:00:00Z",
+        );
+        tainted.session_key = "evil".into();
+        put_l1(&db, &tainted, None);
+
+        let policy = InjectionPolicy::from_parts(std::iter::empty::<String>(), ["l1/evil"], false);
+        let params = || session_params("dark mode preference in the editor", "evil");
+
+        // Default: byte-identical to governed (the deny-all pass returns Some
+        // with the governance payload) and never abstains.
+        let governed =
+            perform_auto_recall_governed(&db, params(), None, &policy).expect("governed recall");
+        let default =
+            retrieve(&db, params(), None, &policy, RetrieveOptions::default()).expect("retrieve");
+        assert_eq!(default.result, governed);
+        assert!(!default.abstained);
+        assert_eq!(default.abstention_reason, None);
+
+        // Opt-in: trust denied the only source -> no memory reached the gate.
+        let outcome = retrieve(
+            &db,
+            params(),
+            None,
+            &policy,
+            RetrieveOptions {
+                abstain: true,
+                ..RetrieveOptions::default()
+            },
+        )
+        .expect("retrieve");
+        assert!(outcome.abstained);
+        assert_eq!(
+            outcome.abstention_reason,
+            Some(vantadb::sdk::AbstentionReason::NoCandidatesAboveThreshold)
+        );
+        let result = outcome.result.expect("deny-all still reports governance");
+        assert!(result.recalled_memories.is_empty());
+        assert!(
+            result.governance.denied.iter().any(|ns| ns == "l1/evil"),
+            "denial stays visible alongside abstention"
+        );
+    }
+
+    #[test]
+    fn retrieve_abstain_with_empty_store_returns_no_result_and_reason() {
+        let db = Embedded::in_memory().expect("in-memory store");
+        let policy = InjectionPolicy::allow_all();
+        let outcome = retrieve(
+            &db,
+            session_params("anything at all", "empty"),
+            None,
+            &policy,
+            RetrieveOptions {
+                abstain: true,
+                ..RetrieveOptions::default()
+            },
+        )
+        .expect("retrieve");
+
+        assert!(outcome.result.is_none());
+        assert!(outcome.abstained);
+        assert_eq!(
+            outcome.abstention_reason,
+            Some(vantadb::sdk::AbstentionReason::NoCandidatesAboveThreshold)
+        );
+    }
+
+    // ── FIND-305: opt-in sharing gate on cross-session recall ──
+
+    /// A cross-session L1 record: lives in `l1/other` (not the recall's own
+    /// `l1/sk`), stamped with the default agent so `Agent` scope sees it, and
+    /// optionally carrying the principal the sharing checker resolves.
+    fn cross_session_record(id: &str, user: Option<&str>) -> MemoryRecord {
+        let mut r = record(id, "deploy pipeline notes", "2026-08-20T10:00:00Z");
+        r.session_key = "other".into();
+        r.agent_id = Some("default".into());
+        r.user_id = user.map(str::to_string);
+        r
+    }
+
+    /// Share `asset` inside `l1/other` (the namespace the pool is read from).
+    fn share(db: &Embedded, asset: &str, owner: &str, visibility: vantadb::sdk::Visibility) {
+        use vantadb::sdk::ShareAssetInput;
+        db.share_asset(ShareAssetInput {
+            namespace: &l1_namespace("other"),
+            asset_id: asset,
+            owner_user_id: owner,
+            team_id: "core",
+            visibility,
+        })
+        .expect("share asset");
+    }
+
+    /// The pool the gate tests recall: one record per outcome of the checker.
+    fn seed_shared_pool(db: &Embedded) {
+        use vantadb::sdk::Visibility;
+
+        // Granted: the stamped principal owns the asset → allow.
+        put_l1(
+            db,
+            &cross_session_record("granted", Some("usr-owner")),
+            None,
+        );
+        share(db, "granted", "usr-owner", Visibility::Team);
+        // Denied: the asset exists, the stamped principal is not a member and
+        // `private` visibility restricts non-owners → explicit deny.
+        put_l1(db, &cross_session_record("denied", Some("usr-bob")), None);
+        share(db, "denied", "usr-owner", Visibility::Private);
+        // Unshared: no asset entity → "not shared", never a deny.
+        put_l1(db, &cross_session_record("unshared", Some("usr-bob")), None);
+        // Unshareable id (composite-key separator) → Validation → "not shared".
+        put_l1(
+            db,
+            &cross_session_record("legacy.key", Some("usr-bob")),
+            None,
+        );
+        // No principal stamped → nothing to resolve, record stays recallable.
+        put_l1(db, &cross_session_record("anonymous", None), None);
+        share(db, "anonymous", "usr-owner", Visibility::Private);
+    }
+
+    /// Recall the seeded pool with the gate on/off; returns the recalled source
+    /// keys and the namespaces the governance audit reports as denied.
+    fn recall_pool(enforce_grants: bool) -> (Vec<String>, Vec<String>) {
+        let db = Embedded::in_memory().expect("in-memory store");
+        seed_shared_pool(&db);
+        let params = AutoRecallParams {
+            user_text: "deploy pipeline",
+            session_key: "sk",
+            isolation: Some(ProfileIsolation::default()),
+            config: RecallConfig {
+                scope: RecallScope::Agent,
+                enforce_grants,
+                ..RecallConfig::default()
+            },
+        };
+        let result = perform_auto_recall_governed(&db, params, None, &InjectionPolicy::allow_all())
+            .expect("recall")
+            .expect("pool yields content");
+        let ids = result
+            .recalled_memories
+            .iter()
+            .map(|m| m.source_key.clone())
+            .collect();
+        (ids, result.governance.denied)
+    }
+
+    #[test]
+    fn enforce_grants_defaults_off() {
+        // Byte-identical default: the opt-in flag mirrors `core_search` /
+        // `min_confidence`, never a silent behavior change.
+        assert!(!RecallConfig::default().enforce_grants);
+    }
+
+    #[test]
+    fn enforce_grants_off_recalls_every_record() {
+        let (ids, _) = recall_pool(false);
+        for expected in ["granted", "denied", "unshared", "legacy.key", "anonymous"] {
+            assert!(ids.iter().any(|id| id == expected), "{expected} in {ids:?}");
+        }
+    }
+
+    #[test]
+    fn enforce_grants_hides_only_the_explicitly_denied_record() {
+        let (ids, denied) = recall_pool(true);
+        assert!(
+            !ids.iter().any(|id| id == "denied"),
+            "explicit deny on an available asset must hide the record: {ids:?}"
+        );
+        for expected in ["granted", "unshared", "legacy.key", "anonymous"] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "{expected} must survive the gate: {ids:?}"
+            );
+        }
+        assert!(
+            denied.iter().any(|ns| ns == &l1_namespace("other")),
+            "a filtered record is audited as a denied source, never silent: {denied:?}"
         );
     }
 }

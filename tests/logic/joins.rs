@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use vantadb::config::Config;
 use vantadb::executor::Executor;
 use vantadb::node::{FieldValue, UnifiedNode};
-use vantadb::query::{Condition, FromClause, RelOp, SelectStatement, Statement, SubqueryCondition};
+use vantadb::query::{
+    Condition, FromClause, MemoryFilters, RelOp, SelectStatement, Statement, SubqueryCondition,
+};
 use vantadb::storage::{BackendKind, StorageEngine};
 
 fn setup() -> (StorageEngine, tempfile::TempDir) {
@@ -106,6 +108,9 @@ fn test_join_two_entities_returns_combined_results() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -179,6 +184,9 @@ fn test_join_with_where_filter() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -226,6 +234,9 @@ fn test_join_no_matches() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -269,6 +280,9 @@ fn test_subquery_where_scalar() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     };
 
     // Outer query: SELECT * FROM Product WHERE price >= (SELECT price FROM ...)
@@ -291,6 +305,9 @@ fn test_subquery_where_scalar() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -367,6 +384,9 @@ fn test_subquery_scalar_dotted_projected_key() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     };
 
     let stmt = Statement::Select(SelectStatement {
@@ -387,6 +407,9 @@ fn test_subquery_scalar_dotted_projected_key() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     match ex.execute_statement(stmt).unwrap() {
@@ -433,6 +456,9 @@ fn test_subquery_where_with_exact_match() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     };
 
     // Outer: SELECT * FROM Product WHERE price = (SELECT ...)
@@ -454,6 +480,9 @@ fn test_subquery_where_with_exact_match() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -633,6 +662,9 @@ fn test_join_self_join() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -675,6 +707,9 @@ fn test_join_empty_tables() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();
@@ -708,6 +743,9 @@ fn test_select_basic_no_join() {
         offset: None,
         aggregates: vec![],
         group_by: None,
+        group_by_fields: vec![],
+        having: vec![],
+        memory_filters: MemoryFilters::default(),
     });
 
     let result = ex.execute_statement(stmt).unwrap();

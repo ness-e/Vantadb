@@ -223,7 +223,7 @@ impl TxnManager {
 }
 
 impl StorageEngine {
-    // ΓöÇΓöÇΓöÇ Transaction Support ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── Transaction Support ──────────────────────────────────
 
     /// Begin a write transaction.
     ///
@@ -243,7 +243,7 @@ impl StorageEngine {
     ///
     /// The snapshot captures a point-in-time view of committed data.
     /// Reads via [`Self::get_with_snapshot`] see only data committed at or
-    /// before this txn_id ΓÇö uncommitted and later-committed data is
+    /// before this txn_id — uncommitted and later-committed data is
     /// invisible.
     #[tracing::instrument(skip(self), level = "debug")]
     pub fn begin_snapshot(&self) -> Snapshot {
@@ -298,15 +298,16 @@ impl StorageEngine {
     pub fn commit_transaction(&self, txn_id: u64) -> Result<()> {
         self.ensure_writable()?;
         // 1. Verify and unregister, draining the buffer in one step.
+        // VDB-06: an id that is not active is not a commit. The old "Phase 1
+        // fallback" appended a `Commit` marker for it (mutating the WAL, and
+        // able to auto-rotate a segment) and returned `Ok(())`, so a double
+        // commit looked successful. `insert_in_txn`/`delete_in_txn` already
+        // reject an inactive id the same way, and every caller commits an id
+        // it opened (`ingestion.rs`, `impl_rebuild`, `vantadb-mcp`).
         let Some(buffer) = self.txn.take(txn_id) else {
-            // Phase 1 fallback: if no buffering, just append Commit marker.
-            // FIND-651: the append still mutates the WAL (and can auto-rotate a
-            // segment), so it must hold insert_lock like every other WAL write.
-            let _guard = self
-                .acquire_insert_lock("acquire insert_lock in commit_transaction (Commit marker)")?;
-            self.wal_coordinator()
-                .append(&crate::wal::WalRecord::Commit(txn_id))?;
-            return Ok(());
+            return Err(crate::error::Error::InvalidInput(format!(
+                "Transaction {txn_id} is not active; nothing to commit"
+            )));
         };
 
         if buffer.is_empty() {
@@ -487,7 +488,7 @@ impl StorageEngine {
                 }
             }
             // Clear pending HNSW mutations from the aborted attempt
-            self.pending_hnsw_batch.lock().clear();
+            self.indexes.pending_hnsw_batch.lock().clear();
 
             let _ = self
                 .wal_coordinator()
@@ -580,14 +581,14 @@ impl StorageEngine {
             let mut vstore = self.vstore0()?;
             let local_off = crate::storage::ops::write_node_to_vstore(&mut vstore, node)?;
             (local_off, crate::lsm::pack_offset(0, local_off))
-        }; // vstore guard dropped here ΓÇö readers can proceed
+        }; // vstore guard dropped here — readers can proceed
 
         if let Err(e) = self.backend.put(
             crate::backend::BackendPartition::Default,
             &key,
             &metadata_val,
         ) {
-            // P4: tombstone on KV failure ΓÇö re-acquire the guard only for this fix-up
+            // P4: tombstone on KV failure — re-acquire the guard only for this fix-up
             let mut vstore = self.vstore0()?;
             // ADR-0057 W3: in an encrypted segment the header lives inside the
             // ciphertext, so the node is re-sealed instead of being patched
@@ -626,7 +627,7 @@ impl StorageEngine {
     #[tracing::instrument(skip(self), level = "debug", err)]
     pub fn get_with_snapshot(&self, id: u128, snapshot: &Snapshot) -> Result<Option<UnifiedNode>> {
         self.touch_activity();
-        self.quantization_governor.record_access(id);
+        self.governors.quantization_governor.record_access(id);
 
         // Read from committed store with MVCC filter
         let key = id.to_le_bytes();
@@ -656,13 +657,14 @@ impl StorageEngine {
             }
         }
 
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let Some((storage_offset, index_vec)) = hnsw.node_view(id) else {
             return Ok(None);
         };
         let (seg_id, local_off) = unpack_offset(storage_offset);
 
         let vstore = self
+            .persistence
             .vector_store
             .get(seg_id as usize)
             .ok_or_else(|| {

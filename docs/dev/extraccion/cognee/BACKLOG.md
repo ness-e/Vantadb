@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe cognee: readiness por hitos, ownership de derivados, resultado por etapa, orden de locks, update incremental, contexto autorizado, promoción de sesiones y canales tipados"
 tags: [extraccion, backlog, cognee]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\cognee` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `topoteretes/cognee` en esa ruta (rama `main`, SHA `8853378eae5366addb064e758e560a456146ae1a`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Cognee
 

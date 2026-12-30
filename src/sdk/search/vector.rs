@@ -388,7 +388,7 @@ impl Embedded {
         // blind, so "one namespace" had to be inferred from a field's presence,
         // an inference that entity nodes and lazily-expired records break. The
         // index answers both with a measurement instead.
-        let node_count = engine.hnsw.load().node_count();
+        let node_count = engine.indexes.hnsw.load().node_count();
         // FIND-917: one probe, two readers. The gate below reads `count`; the
         // hydration loop further down reads `exact_ids` when the scan ran out.
         // Evaluating it twice would be a second prefix scan for the same answer.
@@ -671,7 +671,7 @@ mod tests {
 
         // Verify total population in index is 500
         let engine = db.engine_handle().expect("engine handle");
-        assert_eq!(engine.hnsw.load().node_count(), 500);
+        assert_eq!(engine.indexes.hnsw.load().node_count(), 500);
 
         // Search with filter for `tag = "rare"`
         let mut filters = MemoryMetadata::new();
@@ -1115,7 +1115,7 @@ mod tests {
         top_k: usize,
     ) -> bool {
         let engine = db.engine_handle().expect("engine handle");
-        let node_count = engine.hnsw.load().node_count();
+        let node_count = engine.indexes.hnsw.load().node_count();
         let candidates = db
             .probe_candidates(
                 &engine,
@@ -1335,7 +1335,7 @@ mod tests {
 
         let top_k = 10;
         let engine = db.engine_handle().expect("engine handle");
-        let node_count = engine.hnsw.load().node_count();
+        let node_count = engine.indexes.hnsw.load().node_count();
         let probe = db
             .probe_candidates(
                 &engine,

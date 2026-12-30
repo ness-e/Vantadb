@@ -16,9 +16,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "vantadb-python/**"
-      - "vantadb-ts/**"
-      - "vantadb-node/**"
-      - "vantadb-wasm/**"
+      - "vantadb/ts/**"
+      - "vantadb/native/**"
+      - "vantadb/wasm/**"
       - "vantadb-ffi-core/**"
       - "tests/parity/**"
       - "dev-tools/parity-compare.mjs"
@@ -45,9 +45,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "vantadb-python/**"
-      - "vantadb-ts/**"
-      - "vantadb-node/**"
-      - "vantadb-wasm/**"
+      - "vantadb/ts/**"
+      - "vantadb/native/**"
+      - "vantadb/wasm/**"
       - "vantadb-ffi-core/**"
       - "tests/parity/**"
       - "dev-tools/parity-compare.mjs"
@@ -153,9 +153,10 @@ jobs:
           cache: pip
 
       - name: Install maturin (prebuilt binary, same route everywhere)
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: maturin
+        # pip wheel instead of install-action: its bash startup fails on the
+        # Windows runner image (actions/partner-runner-images#169); pip is the
+        # same prebuilt-wheel route on every OS.
+        run: python -m pip install maturin
 
       - name: Build vantadb_py wheel (maturin)
         run: maturin build --release --out dist --manifest-path ./vantadb-python/Cargo.toml
@@ -200,7 +201,10 @@ jobs:
       - name: "Python smoke: semantic_kernel_memory"
         run: python examples/python/semantic_kernel_memory.py
   parity:
-    if: github.actor != 'dependabot[bot]' && (github.event_name != 'schedule')
+    # FIND-1148 (extends FIND-470): required on `main` (ci-gate.yml REQUIRED).
+    # No actor guard — a skipped job counts as Success in GitHub, so skipping
+    # on dependabot PRs left this required check vacuously green.
+    if: github.event_name != 'schedule'
 
     name: Cross-language conformance (Py/Node/WASM)
     runs-on: ubuntu-latest
@@ -231,12 +235,19 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: |
-            vantadb-ts/package-lock.json
-            vantadb-node/package-lock.json
+            vantadb/ts/package-lock.json
+            vantadb/native/package-lock.json
 
       - name: Build WASM package
-        working-directory: vantadb-wasm
+        working-directory: vantadb/wasm
         run: wasm-pack build --release
+
+      # JS-01: the wasm output is vendored inside the unified package; the
+      # .d.ts override below operates on that copy.
+      - name: Vendor WASM build into the unified package (JS-01)
+        run: |
+          mkdir -p vantadb/ts/vendor/wasm
+          cp -r vantadb/wasm/pkg/. vantadb/ts/vendor/wasm/
 
       # WSM-05: replace the auto-generated .d.ts (mostly `any`) with the
       # hand-written source, mirroring release-npm-61.yml.
@@ -244,24 +255,29 @@ jobs:
         run: node dev-tools/build-wasm-types.mjs
 
       - name: Build Node binding (napi)
-        working-directory: vantadb-node
+        working-directory: vantadb/native
         run: |
           npm ci
           npm run build
 
       - name: Install TS dependencies
-        working-directory: vantadb-ts
+        working-directory: vantadb/ts
         run: npm ci
+
+      # JS-01C: the native loader and .node are vendored inside the package;
+      # regenerate them from the freshly built binding before typechecking.
+      - name: Vendor native loader into the unified package (JS-01)
+        run: node vantadb/ts/scripts/vendor-native.mjs
 
       # FIND-1023: el typecheck de `vantadb-ts` vivia SOLO en
       # release-npm-wasm.yml y en el pre-push (salteable con SKIP=ts, y se
-      # saltea justo cuando falta `vantadb-wasm/pkg/`), asi que una regresion
+      # saltea justo cuando falta `vantadb/wasm/pkg/`), asi que una regresion
       # de tipos llegaba a develop sin que ningun gate la viera: `c129fa47d`
       # dejo 4 x TS2345 en `src/vantadb.ts` y paso verde (FIND-1022).
       # Precondiciones ya resueltas arriba en este job: el pkg del wasm esta
       # construido y el .d.ts a mano ya inyectado (WSM-05). Coste: ~3 s.
       - name: Typecheck TypeScript (FIND-1023)
-        working-directory: vantadb-ts
+        working-directory: vantadb/ts
         run: npx --no-install tsc --noEmit
 
       - name: Set up Python
@@ -270,9 +286,10 @@ jobs:
           python-version: "3.11"
 
       - name: Build Python extension (maturin)
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: maturin
+        # pip wheel instead of install-action: its bash startup fails on the
+        # Windows runner image (actions/partner-runner-images#169); pip is the
+        # same prebuilt-wheel route on every OS.
+        run: python -m pip install maturin
 
       - name: Build wheel + install
         run: |
@@ -290,11 +307,11 @@ jobs:
         run: python -m pytest vantadb-python/tests/test_cross_language_parity.py -q
 
       - name: WASM producer — canonical scenario
-        working-directory: vantadb-ts
+        working-directory: vantadb/ts
         run: npx vitest run src/__tests__/parity.test.ts
 
       - name: Node producer — canonical scenario
-        working-directory: vantadb-node
+        working-directory: vantadb/native
         run: npx vitest run tests/parity.test.ts
 
       - name: Compare canonical outputs (hash + diff)
@@ -308,6 +325,18 @@ jobs:
           path: target/bindings-parity/
           if-no-files-found: warn
   compat-matrix:
+    # FIND-791 - NEVER a required check while this stays schedule/dispatch-only.
+    # On a pull request the `if:` below is false, the job never starts, and
+    # GitHub publishes its check as `skipped` under the LITERAL, unexpanded name
+    # `Adapter compat (${{ matrix.adapter }}/${{ matrix.framework_version }})`
+    # (measured on 43e41f055) - a matrix name is only expanded for jobs that
+    # actually start. Requiring the literal name would be satisfied by that
+    # skipped job (a required check accepts `skipped`: a green that never ran,
+    # FIND-787); requiring a per-combination name is impossible, those contexts
+    # only exist on schedule/dispatch runs (Pending forever, FIND-765). Do not
+    # add it to ruleset 23692587/16844590. If it must ever be required, the
+    # shape is an aggregator job with a literal name (no matrix) that `needs:`
+    # this one and decides explicitly when the matrix was skipped.
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
 
     name: Adapter compat (${{ matrix.adapter }}/${{ matrix.framework_version }})
@@ -533,9 +562,10 @@ jobs:
           cargo clippy --manifest-path providers/litellm/Cargo.toml --locked -- -D warnings
 
       - name: Install maturin (prebuilt binary, same route everywhere)
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: maturin
+        # pip wheel instead of install-action: its bash startup fails on the
+        # Windows runner image (actions/partner-runner-images#169); pip is the
+        # same prebuilt-wheel route on every OS.
+        run: python -m pip install maturin
 
       # maturin develop refuses to run outside a virtualenv/conda env
       # (was failing all 3 matrix jobs with "Couldn't find a virtualenv").

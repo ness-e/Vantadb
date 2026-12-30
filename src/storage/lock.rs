@@ -54,6 +54,25 @@ impl LockMetadata {
     }
 }
 
+/// Maximum bytes read from `.vanta.lock` metadata before rejecting it.
+///
+/// Legitimate `LockMetadata` JSON is a few hundred bytes; reading via
+/// `take(MAX_LOCK_METADATA_BYTES + 1)` bounds heap allocation against a
+/// corrupt or attacker-replaced lock file without truncating valid input.
+pub(crate) const MAX_LOCK_METADATA_BYTES: u64 = 64 * 1024;
+
+/// Convert a `u32` PID to a positive `i32` suitable for POSIX `kill(2)`.
+///
+/// Rejects `0` and values above `i32::MAX`, which would otherwise wrap to a
+/// negative value and target a process group (or all processes for `-1`).
+#[cfg(any(all(unix, not(target_arch = "wasm32")), test))]
+fn checked_posix_pid(pid: u32) -> Option<i32> {
+    if pid == 0 {
+        return None;
+    }
+    i32::try_from(pid).ok()
+}
+
 /// Check if a process with the given PID is currently alive on the host system.
 pub fn is_process_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -79,7 +98,12 @@ pub fn is_process_alive(pid: u32) -> bool {
         }
 
         let mut exit_code: u32 = 0;
+        // SAFETY: `handle` is the non-null handle opened above with
+        // `PROCESS_QUERY_LIMITED_INFORMATION` (the access right this call needs),
+        // and `exit_code` is a valid stack `u32` out-parameter.
         let success = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+        // SAFETY: `handle` is owned by this branch, non-null, and closed exactly
+        // once on every path.
         unsafe { CloseHandle(handle) };
 
         if success != 0 {
@@ -92,8 +116,16 @@ pub fn is_process_alive(pid: u32) -> bool {
 
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
+        let Some(raw_pid) = checked_posix_pid(pid) else {
+            return false;
+        };
         // Signal 0 checks process existence without delivering a signal.
-        let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        // SAFETY: `kill(pid, 0)` only probes the process table (signal 0 is never
+        // delivered); `raw_pid` is guaranteed positive (`1..=i32::MAX`) so it
+        // never targets a process group or all processes; `kill` dereferences no
+        // pointer. `EPERM` below means the process exists but belongs to another
+        // user.
+        let res = unsafe { libc::kill(raw_pid as libc::pid_t, 0) };
         if res == 0 {
             true
         } else {
@@ -105,11 +137,24 @@ pub fn is_process_alive(pid: u32) -> bool {
 }
 
 /// Read and parse `LockMetadata` from a `.vanta.lock` file path.
+///
+/// Returns `None` if the file exceeds `MAX_LOCK_METADATA_BYTES`, cannot be
+/// read, or does not contain valid `LockMetadata` JSON.
 pub fn read_lock_metadata(path: &Path) -> Option<LockMetadata> {
-    let mut file = File::open(path).ok()?;
-    let mut contents = String::new();
-    file.read_to_string(&mut contents).ok()?;
-    serde_json::from_str(&contents).ok()
+    let file = File::open(path).ok()?;
+    read_lock_metadata_from_reader(file)
+}
+
+fn read_lock_metadata_from_reader<R: Read>(reader: R) -> Option<LockMetadata> {
+    let mut buf = Vec::new();
+    reader
+        .take(MAX_LOCK_METADATA_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_LOCK_METADATA_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
 }
 
 /// Write `LockMetadata` to an open lock file.
@@ -159,5 +204,69 @@ mod tests {
         let read_meta = read_lock_metadata(path).expect("read metadata");
         assert_eq!(read_meta.pid, meta.pid);
         assert_eq!(read_meta.process_name, meta.process_name);
+    }
+
+    #[test]
+    fn test_read_lock_metadata_rejects_oversized_file() {
+        let temp = tempfile::NamedTempFile::new().expect("temp file");
+        let path = temp.path();
+
+        let base = LockMetadata {
+            pid: 1,
+            timestamp_ms: 0,
+            process_name: String::new(),
+            hostname: "localhost".to_string(),
+        };
+        let empty_len = serde_json::to_vec(&base).expect("serialize base").len() as u64;
+        let pad_len = (MAX_LOCK_METADATA_BYTES - empty_len + 1) as usize;
+        let oversized = LockMetadata {
+            process_name: "a".repeat(pad_len),
+            ..base
+        };
+        let json = serde_json::to_vec(&oversized).expect("serialize oversized");
+        assert!(json.len() as u64 > MAX_LOCK_METADATA_BYTES);
+        std::fs::write(path, &json).expect("write oversized lock");
+
+        assert!(
+            read_lock_metadata(path).is_none(),
+            "lock metadata larger than MAX_LOCK_METADATA_BYTES must be rejected"
+        );
+    }
+
+    #[test]
+    fn test_read_lock_metadata_accepts_exact_cap_and_rejects_invalid_json() {
+        let temp = tempfile::NamedTempFile::new().expect("temp file");
+        let path = temp.path();
+
+        let base = LockMetadata {
+            pid: 42,
+            timestamp_ms: 100,
+            process_name: String::new(),
+            hostname: "localhost".to_string(),
+        };
+        let empty_len = serde_json::to_vec(&base).expect("serialize base").len() as u64;
+        let pad_len = (MAX_LOCK_METADATA_BYTES - empty_len) as usize;
+        let at_cap = LockMetadata {
+            process_name: "b".repeat(pad_len),
+            ..base
+        };
+        let json = serde_json::to_vec(&at_cap).expect("serialize exact cap");
+        assert_eq!(json.len() as u64, MAX_LOCK_METADATA_BYTES);
+        std::fs::write(path, &json).expect("write cap lock");
+
+        let parsed = read_lock_metadata(path).expect("exact cap must succeed");
+        assert_eq!(parsed.pid, 42);
+
+        std::fs::write(path, b"{\"pid\": 42").expect("write truncated json");
+        assert!(read_lock_metadata(path).is_none());
+    }
+
+    #[test]
+    fn test_checked_posix_pid_rejects_zero_and_i32_overflow() {
+        assert_eq!(checked_posix_pid(0), None);
+        assert_eq!(checked_posix_pid(i32::MAX as u32 + 1), None);
+        assert_eq!(checked_posix_pid(u32::MAX), None);
+        assert_eq!(checked_posix_pid(1), Some(1));
+        assert_eq!(checked_posix_pid(i32::MAX as u32), Some(i32::MAX));
     }
 }

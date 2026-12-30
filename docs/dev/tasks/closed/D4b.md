@@ -1,12 +1,7 @@
 ---
 title: "D4b â€” Enum `Error`: `IoErrorâ†’Io`, `BackendErrorâ†’Backend`, â€¦ (DISEÃ‘O, cero cÃ³digo)"
 kind: task
----
-
---
 status: completed
-title: "D4b â€” Enum `Error`: `IoErrorâ†’Io`, `BackendErrorâ†’Backend`, â€¦ (DISEÃ‘O, cero cÃ³digo)"
-kind: task
 ---
 
 # D4b â€” Enum `Error`: `IoErrorâ†’Io`, `BackendErrorâ†’Backend`, â€¦ (DISEÃ‘O, cero cÃ³digo)

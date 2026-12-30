@@ -5,6 +5,8 @@ status: active
 description: "Cuatro candidatas del informe Serviette (fingerprint de derivados, manifest/retirada, lifecycle de parse y evidencia documental) como filas del esquema canónico de 10 columnas"
 tags: [extraccion, serviette, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\serviette` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `pathwaycom/serviette` en esa ruta (rama `main`, SHA `84e92a33728cf843026f4011d86568b403e38fb4`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # serviette — dossier de extracción
 

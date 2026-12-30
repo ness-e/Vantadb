@@ -6,6 +6,7 @@
 | `claude/settings.example.json` | 1.1.0 | https://docs.anthropic.com/en/docs/claude-code/hooks | 2026-09-17 |
 | `cursor/hooks.json` | 1.1.0 | https://cursor.com/docs/agent/hooks | 2026-09-17 |
 | `codex/hooks.json` | 1.1.0 | https://developers.openai.com/codex/hooks | 2026-09-17 |
+| `git/post-commit` | 1.0.0 | https://git-scm.com/docs/githooks | 2026-12-09 |
 | Policy consumed | FIND-103 `c01baa90` | `../references/recall-policy.md` | 2026-09-17 |
 | Installer split | FIND-104 `a1bea54b` | `../install/` (untouched) | 2026-09-17 |
 

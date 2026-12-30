@@ -85,6 +85,18 @@ pub(crate) fn field_value_heap(value: &crate::node::FieldValue) -> usize {
         V::ListBool(v) => v.capacity(),
         V::ListDateTime(v) => v.capacity() * std::mem::size_of::<jiff::Timestamp>(),
         V::Int(_) | V::Float(_) | V::Bool(_) | V::DateTime(_) | V::Null => 0,
+        // EGO-10: charge the owned nodes/entries, not just the enum size.
+        V::Map(map) => {
+            map.len() * std::mem::size_of::<(String, V)>()
+                + map
+                    .iter()
+                    .map(|(key, value)| key.capacity() + field_value_heap(value))
+                    .sum::<usize>()
+        }
+        V::Array(items) => {
+            items.capacity() * std::mem::size_of::<V>()
+                + items.iter().map(field_value_heap).sum::<usize>()
+        }
     }
 }
 
@@ -238,6 +250,21 @@ mod tests {
         );
         assert_eq!(field_value_heap(&FieldValue::Int(1)), 0);
         assert_eq!(field_value_heap(&FieldValue::Null), 0);
+        // EGO-10: the composite variants charge their owned entries too.
+        assert!(
+            field_value_heap(&FieldValue::Map(std::collections::BTreeMap::from([(
+                "k".to_string(),
+                FieldValue::String("x".repeat(1000)),
+            )])))
+                >= 1000,
+            "Map must charge the values it owns"
+        );
+        assert!(
+            field_value_heap(&FieldValue::Array(vec![FieldValue::String(
+                "x".repeat(1000)
+            )])) >= 1000,
+            "Array must charge the values it owns"
+        );
     }
 
     /// FIND-561 (P2-01 R3): one authority for the window measurement (scan and
@@ -819,6 +846,19 @@ mod tests {
             crate::sdk::serialization::FIELD_CREATED_AT_MS.into(),
             FieldValue::Int(500),
         );
+        // FIND-1133: the memory-record view filters read these after the plan.
+        node.relational.insert(
+            crate::sdk::serialization::FIELD_NAMESPACE.into(),
+            FieldValue::String("ns".into()),
+        );
+        node.relational.insert(
+            crate::sdk::serialization::FIELD_QUARANTINED_AT_MS.into(),
+            FieldValue::Int(1),
+        );
+        node.relational.insert(
+            crate::sdk::serialization::FIELD_SUPERSEDED_BY.into(),
+            FieldValue::String("k2".into()),
+        );
         node.relational
             .insert("_owner_role".into(), FieldValue::String("admin".into()));
 
@@ -843,6 +883,9 @@ mod tests {
             crate::sdk::serialization::FIELD_VALID_AT_MS,
             crate::sdk::serialization::FIELD_INVALID_AT_MS,
             crate::sdk::serialization::FIELD_CREATED_AT_MS,
+            crate::sdk::serialization::FIELD_NAMESPACE,
+            crate::sdk::serialization::FIELD_QUARANTINED_AT_MS,
+            crate::sdk::serialization::FIELD_SUPERSEDED_BY,
         ] {
             assert!(
                 result.relational.contains_key(field),

@@ -1,12 +1,7 @@
 ---
 title: "AUDREP-08: WalArchiver::archive_segment â€” colisiÃ³n de timestamps + rename no atÃ³mico"
 kind: task
----
-
---
 status: completed
-title: "AUDREP-08: WalArchiver::archive_segment â€” colisiÃ³n de timestamps + rename no atÃ³mico"
-kind: task
 description: cargo check -p vantadb pasa; cargo clippy -p vantadb -- -D warnings pasa; archivesegment genera nombres Ãºnicos en <1ms (test de colisiÃ³n); no hay removefile + rename no atÃ³mico para el destino; parsesegmenttimestamp sigue parseando los...
 ---
 

@@ -86,7 +86,7 @@ description: "Δt promedio (solo fallos reales, exit ≠ -1): 0.1h sobre 31 pare
 | DEF-02 | 0 | `rg "v0\.1\.x" docs/user/operations/EXPERIMENTAL_FEATURES.md` | fallo real | 1.0s |
 | WIRE-10 | 1 | `pwsh -NoProfile -File dev-tools/verify.ps1` | fallo real | 8.0s |
 | DEF-01 | -1 | `rg -n "three entry points" README.md docs/dev/vision/VISION.` | no-ejecutado (espurio) | 1.1s |
-| DEF-03 | -1 | `actionlint .github/workflows/gate-docs.yml` | no-ejecutado (espurio) | 2min |
+| DEF-03 | -1 | `actionlint .github/workflows/docs-gates.yml` | no-ejecutado (espurio) | 2min |
 | DEF-03 | 1 | `"C:\Users\Eros\AppData\Local\Microsoft\WinGet\Packages\rhysd` | fallo real | 40.3s |
 | DEF-05 | -1 | `rg -n "North Star" SPEC.md docs/dev/vision/VISION.md` | no-ejecutado (espurio) | 3.6s |
 | DEF-03 | -1 | `& 'C:\Users\Eros\AppData\Local\Microsoft\WinGet\Packages\rhy` | no-ejecutado (espurio) | 1.09h |

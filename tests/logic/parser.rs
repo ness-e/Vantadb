@@ -2,10 +2,7 @@
 //! Vanta Lisp & DQL Parser Modernized Test Suite
 //! Part of the Vanta Certification ecosystem.
 
-#[path = "../common/mod.rs"]
-mod common;
-
-use common::{TerminalReporter, VantaHarness};
+use crate::common::{TerminalReporter, VantaHarness};
 use vantadb::node::FieldValue;
 use vantadb::parser::*;
 use vantadb::query::*;
@@ -153,9 +150,10 @@ fn dql_aggregation_certification() {
         other => panic!("expected Select, got {other:?}"),
     }
 
-    // Loud rejections of the deferred combinations (FIND-316).
+    // Loud rejections that remain (mixed fields, non-SELECT surface, AS OF).
     assert!(parse_statement("SELECT name, COUNT(*) FROM Invoice").is_err());
     assert!(parse_statement("FROM Invoice GROUP BY category").is_err());
-    assert!(parse_statement("SELECT COUNT(*) FROM Invoice LIMIT 5").is_err());
     assert!(parse_statement("SELECT COUNT(*) FROM Invoice AS OF 5").is_err());
+    // FIND-316: LIMIT over aggregation now parses (paginates output groups).
+    assert!(parse_statement("SELECT COUNT(*) FROM Invoice LIMIT 5").is_ok());
 }

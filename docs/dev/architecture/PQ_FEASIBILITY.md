@@ -98,7 +98,7 @@ is well under RAM on the target nodes.
 ## 4. How it would fit (scoping only, not to build)
 
 - Add `VectorRepresentations::PQ` storing packed centroid-IDs, padded to the
-  existing `MMAP_ALIGNMENT` (8) mmap-safety convention (src/node.rs).
+  existing `MMAP_ALIGNMENT` (8) mmap-safety convention (`src/vector/quantization.rs:10`).
 - Add `pq_quantize` / `pq_similarity` (ADC lookup table) in quantization.rs;
   the k-means codebook trainer is vanta-engine hot-path work.
 - Either extend `ScannIndex` or add an `IndexType::Pq` backend reusing `VecIndex`;

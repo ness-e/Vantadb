@@ -10,6 +10,7 @@ use proptest::prelude::*;
 use std::collections::HashSet;
 use vantadb::config::Config;
 use vantadb::node::UnifiedNode;
+use vantadb::parser::{parse_statement, MAX_SUBQUERY_DEPTH};
 use vantadb::storage::StorageEngine;
 use vantadb::wal::WalRecord;
 use vantadb::BackendKind;
@@ -94,6 +95,60 @@ proptest! {
         let result = engine.delete(id.into(), "test");
         prop_assert!(result.is_ok(), "Second delete should not error or panic");
         prop_assert!(engine.get(id.into()).unwrap().is_none());
+    }
+}
+
+proptest! {
+    /// FIND-529: input arbitrario → el parser nunca panic (proptest captura el
+    /// unwind y falla con el input shrunk; por eso el cuerpo no necesita assert).
+    #[test]
+    fn test_iql_parse_arbitrary_input_never_panics(input in ".{0,120}") {
+        let _ = parse_statement(&input);
+    }
+
+    /// FIND-529: prefijo válido + sufijo arbitrario → si el parseo es Ok, el
+    /// resto es vacío o solo `;` (pina `reject_trailing_input`). El prefijo
+    /// garantiza que la rama Ok se ejerza: un string random casi nunca parsea.
+    #[test]
+    fn test_iql_parse_valid_prefix_with_random_suffix_is_fully_consumed((prefix, suffix) in (
+        prop_oneof![
+            Just("FROM Doc"),
+            Just("MATCH Node"),
+            Just("SELECT * FROM t"),
+            Just("SELECT * FROM t WHERE a = 1"),
+            Just("INSERT NODE#1 TYPE N { a: 1 }"),
+        ],
+        ".{0,40}",
+    )) {
+        let input = format!("{prefix}{suffix}");
+        if let Ok((rest, _)) = parse_statement(&input) {
+            prop_assert!(
+                rest.trim().trim_end_matches(';').trim().is_empty(),
+                "Ok must mean fully consumed (or `;` only): input={input:?} rest={rest:?}"
+            );
+        }
+    }
+
+    /// FIND-529: la profundidad de subqueries está acotada (`MAX_SUBQUERY_DEPTH`):
+    /// dentro del tope parsea, por encima es un `Err` limpio (nunca stack overflow).
+    #[test]
+    fn test_iql_subquery_depth_is_bounded(depth in 0usize..=(MAX_SUBQUERY_DEPTH + 3)) {
+        let mut q = String::new();
+        for _ in 0..depth {
+            q.push_str("SELECT * FROM t WHERE x > (");
+        }
+        q.push_str("SELECT * FROM t");
+        for _ in 0..depth {
+            q.push(')');
+        }
+        prop_assert_eq!(
+            parse_statement(&q).is_ok(),
+            depth <= MAX_SUBQUERY_DEPTH,
+            "depth {} vs MAX_SUBQUERY_DEPTH {}: {}",
+            depth,
+            MAX_SUBQUERY_DEPTH,
+            q
+        );
     }
 }
 

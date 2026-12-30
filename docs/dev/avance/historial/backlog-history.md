@@ -374,3 +374,5 @@ Cuatro lotes midieron **37 filas** contra HEAD: **27 VIVA** (8 de ellas con la c
 - **FIND-950** - **refutada** (2026-12-04): `git log -S'update-homebrew-formula' -- Formula/README.md` no devuelve ningun commit - la mencion al script borrado **nunca existio** en ese fichero, ni en `4912a2d95` (el commit que lo borro), donde `:40` ya decia 'verify and update the SHA256 checksums in `vantadb.rb`'. El procedimiento real esta en `Formula/vantadb.rb:8-11` (bucle `curl` de los 4 sidecars) y en `packaging/homebrew/vantadb.rb:8-16`, que nombra el script borrado **para decir que ya no existe**. Ningun documento remite a un fichero inexistente.
 
 - **FIND-486** retirada previa (premisa muerta) y **FIND-950** refutada; ambas cerradas en la Wave 0 del plan `2026-12-04-correcciones-lote.md`.
+
+- `FIND-1089` (2026-12-08): duplicado de `FIND-1073` (watcher en vivo) - retirada por consolidación, sin trabajo propio; contenido fusionado en la fila canónica.

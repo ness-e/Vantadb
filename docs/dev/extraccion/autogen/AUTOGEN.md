@@ -5,6 +5,8 @@ status: proposed
 description: "Lectura del AutoGen historico, Memory/ListMemory/RAG, contexto y AgBench sin confundirlo con Microsoft Agent Framework"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\autogen` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `microsoft/autogen` en esa ruta (rama `main`, SHA `d07c667a3239ea4ab7af62a53b0f4ff205a1f23d`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # AutoGen: interfaz de memoria y persistencia de estado separadas
 

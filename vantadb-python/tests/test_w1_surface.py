@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import inspect
 
-import vantadb as vanta
 import vantadb_py.vantadb_py as _native
+
+import vantadb as vanta
 
 
 def _client_cls():
@@ -102,6 +103,7 @@ def test_search_multi_signature_matches_matrix():
         "as_of_ms",  # SCH-07: valid-time point (ADR-046 §D3)
         "valid_window",  # SCH-07: valid-time window overlap
         "include_quarantined",  # SCH-07: quarantine view (ADR-046 §D5)
+        "group_by",  # FIND-656/WIRE-08: grouped selection (additive, end of signature)
     ], f"search_multi params {params} drifted from the W1 matrix"
 
 

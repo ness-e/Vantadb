@@ -5,6 +5,8 @@ status: proposed
 description: "Informe autónomo del engine Go congelado: identidad, withdrawal, generaciones, monitoring, demo web y evaluación, contrastados con VantaDB."
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\quivr` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `The-Vibe-Company/quivr` en esa ruta (rama `main`, SHA `bb1b19ecf4094dbd1e309e521ce8b5fed4fb539f`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Quivr 2: aceptación durable, proyecciones y observaciones corregibles
 

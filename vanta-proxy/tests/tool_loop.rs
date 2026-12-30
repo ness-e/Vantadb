@@ -102,6 +102,7 @@ async fn setup(path: &'static str, responses: Vec<String>) -> Env {
             api_key: String::new(),
             forward_timeout_secs: 600,
             models: Vec::new(),
+            retry_post_on_429: false,
         },
         upstreams: Vec::new(),
         auth: AuthConfig::default(),
@@ -528,5 +529,83 @@ async fn loop_e2e_search_stays_session_scoped() {
         tool_msg["content"].as_str().unwrap_or(""),
         "No relevant memories found.",
         "sess-B must never see sess-A turns"
+    );
+}
+
+// ── Fix 1: SSE > 4 MiB streams remainder verbatim without tool interception ─
+#[tokio::test]
+async fn sse_over_capture_cap_streams_verbatim_without_tool_loop() {
+    let prefix = openai_tool_call_sse("vanta_memory_capture", json!({"text": "should not run"}));
+    let chunk = bytes::Bytes::from(format!("data: {{\"pad\":\"{}\"}}\n\n", "x".repeat(65_536)));
+    let pad_chunks = 65usize; // 65 * ~65 KiB > 4 MiB MAX_SSE_CAPTURE_BYTES
+    let tail_marker = "data: {\"tail\":\"end-sentinel\"}\n\ndata: [DONE]\n\n";
+
+    let mut expected =
+        Vec::with_capacity(prefix.len() + pad_chunks * chunk.len() + tail_marker.len());
+    expected.extend_from_slice(prefix.as_bytes());
+    for _ in 0..pad_chunks {
+        expected.extend_from_slice(&chunk);
+    }
+    expected.extend_from_slice(tail_marker.as_bytes());
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h2 = hits.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let hits = h2.clone();
+            let prefix = bytes::Bytes::from(prefix.clone());
+            let chunk = chunk.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let mut items = Vec::with_capacity(pad_chunks + 2);
+                items.push(Ok::<_, std::convert::Infallible>(prefix));
+                for _ in 0..pad_chunks {
+                    items.push(Ok(chunk.clone()));
+                }
+                items.push(Ok(bytes::Bytes::from_static(tail_marker.as_bytes())));
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(futures::stream::iter(items)))
+                    .unwrap()
+            }
+        }),
+    );
+    let upstream_url = spawn(app).await;
+    let engine = seeded_engine();
+    let cfg = ProxyConfig {
+        upstream: UpstreamConfig {
+            url: upstream_url,
+            api_key: String::new(),
+            forward_timeout_secs: 600,
+            models: Vec::new(),
+            retry_post_on_429: false,
+        },
+        writeback: vanta_proxy::config::WritebackConfig {
+            persist_path: String::new(),
+        },
+        ..ProxyConfig::default()
+    };
+    let proxy_url = spawn(server::router(
+        server::AppState::from_engine(cfg, engine).unwrap(),
+    ))
+    .await;
+
+    let resp = post_json(
+        &proxy_url,
+        OPENAI_PATH,
+        json!({"model":"gpt-test","messages":[{"role":"user","content":"big stream"}]}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+    let got = resp.bytes().await.unwrap();
+    assert_eq!(got.len(), expected.len(), "no silent HTTP 200 truncation");
+    assert_eq!(got.as_ref(), expected.as_slice(), "verbatim byte equality");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "partial tool call in capped prefix must not trigger tool loop"
     );
 }

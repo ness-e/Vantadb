@@ -24,7 +24,7 @@ policy — that is [CI_POLICY.md](./dev/operations/CI_POLICY.md).
 | `vantadb` (core) | `Cargo.toml:155-199` | **27** (`default` + 26 opt-in) |
 | `vanta-memory` | `vanta-memory/Cargo.toml:61-102` | 8 |
 | `vantadb-server` | `vantadb-server/Cargo.toml:66-84` | 8 |
-| `vantadb-wasm` | `vantadb-wasm/Cargo.toml:46-50` | 3 (`default` = `tracing-wasm`) |
+| `vantadb-wasm` | `vantadb/wasm/Cargo.toml:46-50` | 3 (`default` = `tracing-wasm`) |
 | `vantadb-mcp` | `vantadb-mcp/Cargo.toml:40-43` | 2 |
 | `vantadb-python`, `vantadb-node`, `vantadb-ffi-core` | — | none (fixed feature sets) |
 
@@ -65,7 +65,7 @@ pipelines. 9 is named in the finding that produced this page and is answered her
 ## 3. Combinations that are "unsupported" and how they resolve
 
 There is no `compile_error!` guard anywhere in the tree (0 hits in `src/`,
-`vantadb-wasm/src/`, `vantadb-server/src/`), so every combination below either *works by
+`vantadb/wasm/src/`, `vantadb-server/src/`), so every combination below either *works by
 configuration* or fails with a generic compiler/linker message. That distinction is the
 whole point of this section: a combination that is unsupported silently is a debugging
 session for the user.

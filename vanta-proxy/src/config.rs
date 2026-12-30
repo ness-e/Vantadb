@@ -6,8 +6,14 @@ use serde::Deserialize;
 
 use crate::error::ProxyError;
 
-/// Default forward timeout in seconds (specification parity: config.ts:10 — 600_000 ms).
+/// Default forward idle read timeout in seconds (specification parity: config.ts:10 — 600_000 ms).
+/// Applied as `read_timeout` (not total request timeout) so long, active SSE streams are preserved.
 pub const DEFAULT_FORWARD_TIMEOUT_SECS: u64 = 600;
+/// Default TCP/TLS connect timeout in seconds (FIND-1165: separated from read timeout).
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
+/// Explicit axum request body limit (FIND-1165): 16 MiB so multi-turn LLM
+/// conversations >2 MiB (axum 0.8 default) are accepted without affecting SSE streaming responses.
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Default listen port (canonical specification).
 pub const DEFAULT_PORT: u16 = 8096;
 
@@ -293,6 +299,14 @@ impl ProxyConfig {
                     .to_string(),
             ));
         }
+        for upstream in self.upstreams_resolved() {
+            if is_insecure_remote_upstream(&upstream.url) {
+                tracing::warn!(
+                    upstream = %redact_url_for_log(&upstream.url),
+                    "upstream URL does not use https:// — credentials and payloads travel in cleartext"
+                );
+            }
+        }
         if provisioned_user_keys == 0 && !is_loopback_host(&self.server.host) {
             return Err(ProxyError::Config(format!(
                 "refusing to start: non-loopback bind '{}' with no provisioned user keys — \
@@ -307,19 +321,111 @@ impl ProxyConfig {
     }
 }
 
+/// Whether `url` uses a non-`https://` scheme to a non-loopback host.
+/// Loopback hosts (`127.0.0.0/8`, `::1`, `localhost`) are exempt for local
+/// development and tests. Empty URLs return `false` (handled as an error by
+/// [`ProxyConfig::validate_startup`]).
+pub(crate) fn is_insecure_remote_upstream(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return true;
+    };
+    if scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or(after_bracket)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    !is_loopback_host(host)
+}
+
+/// Redact optional `userinfo@`, `?query`, and `#fragment` components from a URL
+/// before emitting it in logs or error messages so embedded credentials cannot
+/// leak into diagnostic output. Handles URLs with or without a scheme.
+pub(crate) fn redact_url_for_log(url: &str) -> String {
+    let trimmed = url.trim();
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((s, r)) => (Some(s), r),
+        None => (None, trimmed),
+    };
+    let (authority, suffix) = match rest.find(['/', '\\', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let redacted_authority = match authority.rsplit_once('@') {
+        Some((_, host_port)) => format!("***@{host_port}"),
+        None => authority.to_string(),
+    };
+    let redacted_suffix = match suffix.find(['?', '#']) {
+        Some(idx) => {
+            let path = &suffix[..idx];
+            let tail = &suffix[idx..];
+            if tail.starts_with('?') {
+                if tail.contains('#') {
+                    format!("{path}?<redacted>#<redacted>")
+                } else {
+                    format!("{path}?<redacted>")
+                }
+            } else {
+                format!("{path}#<redacted>")
+            }
+        }
+        None => suffix.to_string(),
+    };
+    match scheme {
+        Some(s) => format!("{s}://{redacted_authority}{redacted_suffix}"),
+        None => format!("{redacted_authority}{redacted_suffix}"),
+    }
+}
+
 /// Whether `host` binds only the loopback interface (`127.0.0.0/8`,
-/// `::1`, or the literal name `localhost`). Unresolvable hostnames are
-/// treated as non-loopback (fail closed). Copy of the FIND-07 helper in
+/// `::1`, IPv4-mapped loopback `::ffff:127.0.0.0/8`, or the literal name
+/// `localhost` with optional trailing `.`). Unresolvable hostnames are treated
+/// as non-loopback (fail closed). Copy of the FIND-07 helper in
 /// `vantadb::server::bootstrap` (kept local: no shared util crate exists;
 /// see WIRE-07 `ffi-core` plans).
 fn is_loopback_host(host: &str) -> bool {
     let h = host.trim();
     let h = h.strip_prefix('[').unwrap_or(h);
     let h = h.strip_suffix(']').unwrap_or(h);
-    h.eq_ignore_ascii_case("localhost")
+    h.strip_suffix('.')
+        .unwrap_or(h)
+        .eq_ignore_ascii_case("localhost")
         || h.parse::<std::net::IpAddr>()
-            .map(|ip| ip.is_loopback())
+            .map(|ip| match ip {
+                std::net::IpAddr::V4(v4) => v4.is_loopback(),
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                }
+            })
             .unwrap_or(false)
+}
+
+/// Whether `host` targets this machine itself for self-forwarding detection:
+/// any loopback host (via [`is_loopback_host`]) or unspecified address
+/// (`0.0.0.0`, `::`, `::ffff:0.0.0.0`).
+fn is_self_host(host: &str) -> bool {
+    if is_loopback_host(host) {
+        return true;
+    }
+    let h = host.trim();
+    let h = h.strip_prefix('[').unwrap_or(h);
+    let h = h.strip_suffix(']').unwrap_or(h);
+    h.parse::<std::net::IpAddr>()
+        .map(|ip| match ip {
+            std::net::IpAddr::V4(v4) => v4.is_unspecified(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_unspecified() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified())
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// Local auth/session store settings (D25: RBAC local entity_*, no remote gateway).
@@ -349,39 +455,61 @@ pub struct UpstreamConfig {
     /// If non-empty, overrides the `Authorization` header sent upstream;
     /// otherwise the incoming header is passed through verbatim.
     pub api_key: String,
-    /// Total forward timeout in seconds (D31/Vanta memory engine: default 600).
+    /// Per-read idle timeout in seconds (reqwest `read_timeout`, safe for long
+    /// active SSE streams; D31/Vanta memory engine: default 600).
     pub forward_timeout_secs: u64,
     /// Model IDs served by `GET /v1/models` (PRX-05: derived from config,
     /// never hardcoded — a stale list breaks the Claude Code picker).
     /// Empty (default) → `{"object":"list","data":[]}`.
     pub models: Vec<String>,
+    /// Opt-in (decisión A3): retry non-idempotent requests (`POST`/`PATCH`)
+    /// without an `Idempotency-Key` header **exclusively** on HTTP `429`
+    /// responses (never on `5xx` or post-send transport errors). Default
+    /// `false` preserves the strict FIND-1165 no-replay behavior.
+    pub retry_post_on_429: bool,
 }
 
 impl UpstreamConfig {
     /// True when this upstream URL would route back into this proxy itself
-    /// (loopback host + our own listen port) — a self-forwarding loop that
-    /// recurses until the forward timeout (PRX-08 S2). Pure and total.
+    /// (loopback or unspecified address + our own listen port) — a
+    /// self-forwarding loop that recurses until timeout (PRX-08 S2). Pure and
+    /// total.
     pub fn points_at_self(&self, listen_port: u16) -> bool {
         let Some((host, port)) = split_host_port(&self.url) else {
             return false;
         };
-        let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1");
-        loopback && port == listen_port
+        is_self_host(&host) && port == listen_port
     }
 }
 
-/// Split `scheme://authority/rest` into lowercase (host, port). `None` when
-/// unparseable or portless (portless → cannot be a self-loop on our port).
+/// Split `scheme://authority[/?#\]rest` into lowercase `(host, port)`.
+/// Infers default ports `80` (`http`) and `443` (`https`) when omitted.
+/// Returns `None` when unparseable or when no port can be inferred.
 fn split_host_port(url: &str) -> Option<(String, u16)> {
-    let authority = url.split("://").nth(1)?.split('/').next()?;
-    let authority = authority.split('@').next_back()?;
-    if let Some(rest) = authority.strip_prefix('[') {
-        // [::1]:port
-        let (host, port) = rest.split_once("]:")?;
-        Some((host.to_ascii_lowercase(), port.parse().ok()?))
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        Some(80u16)
+    } else if scheme.eq_ignore_ascii_case("https") {
+        Some(443u16)
     } else {
-        let (host, port) = authority.split_once(':')?;
-        Some((host.to_ascii_lowercase(), port.parse().ok()?))
+        None
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (host, tail) = after_bracket.split_once(']')?;
+        let port = if let Some(port_str) = tail.strip_prefix(':') {
+            port_str.parse().ok()?
+        } else if tail.is_empty() {
+            default_port?
+        } else {
+            return None;
+        };
+        Some((host.to_ascii_lowercase(), port))
+    } else if let Some((host, port_str)) = authority.split_once(':') {
+        Some((host.to_ascii_lowercase(), port_str.parse().ok()?))
+    } else {
+        Some((authority.to_ascii_lowercase(), default_port?))
     }
 }
 
@@ -395,6 +523,7 @@ impl Default for UpstreamConfig {
             api_key: String::new(),
             forward_timeout_secs: DEFAULT_FORWARD_TIMEOUT_SECS,
             models: Vec::new(),
+            retry_post_on_429: false,
         }
     }
 }
@@ -529,6 +658,22 @@ mod tests {
         let list = cfg.upstreams_resolved();
         assert_eq!(list.len(), 2);
         assert_eq!(list[1].api_key, "b");
+        assert!(!list[0].retry_post_on_429);
+        assert!(!list[1].retry_post_on_429);
+    }
+
+    #[test]
+    fn toml_with_retry_post_on_429_defaults_false_and_opts_in() {
+        let cfg: ProxyConfig = toml::from_str(
+            "[upstream]\nurl = \"http://127.0.0.1:9001\"\n\
+             [[upstreams]]\nurl = \"http://127.0.0.1:9001\"\nretry_post_on_429 = true\n\
+             [[upstreams]]\nurl = \"http://127.0.0.1:9002\"\n",
+        )
+        .expect("retry_post_on_429 TOML must parse");
+        assert!(!cfg.upstream.retry_post_on_429);
+        let list = cfg.upstreams_resolved();
+        assert!(list[0].retry_post_on_429);
+        assert!(!list[1].retry_post_on_429);
     }
 
     // ─── WIRE-09: refuse-to-start (FIND-07 parity) ──────────────
@@ -604,5 +749,112 @@ mod tests {
     fn refuse_start_non_loopback_with_keys_ok() {
         let cfg = proxy_cfg_with_host("0.0.0.0");
         assert!(cfg.validate_startup(1).is_ok());
+    }
+
+    #[test]
+    fn points_at_self_covers_unspecified_mapped_trailing_dot_delimiters_and_default_ports() {
+        for (url, port) in [
+            ("http://0.0.0.0:8096", 8096),
+            ("http://[::]:8096", 8096),
+            ("http://127.0.0.2:8096", 8096),
+            ("http://[::ffff:127.0.0.1]:8096", 8096),
+            ("http://127.0.0.1:8096?x=1", 8096),
+            ("http://127.0.0.1:8096#frag", 8096),
+            ("http://127.0.0.1:8096\\path", 8096),
+            ("http://localhost.:8096", 8096),
+            ("http://user:p@ss@127.0.0.1:8096/v1", 8096),
+            ("http://127.0.0.1", 80),
+            ("http://[::1]/v1", 80),
+            ("https://localhost", 443),
+            ("https://127.0.0.1/v1", 443),
+        ] {
+            let cfg = UpstreamConfig {
+                url: url.to_string(),
+                ..UpstreamConfig::default()
+            };
+            assert!(
+                cfg.points_at_self(port),
+                "expected {url} to point at self port {port}"
+            );
+        }
+        // Default port mismatch must not false-positive.
+        assert!(!UpstreamConfig {
+            url: "http://127.0.0.1".to_string(),
+            ..UpstreamConfig::default()
+        }
+        .points_at_self(443));
+        assert!(!UpstreamConfig {
+            url: "https://localhost".to_string(),
+            ..UpstreamConfig::default()
+        }
+        .points_at_self(80));
+    }
+
+    #[test]
+    fn insecure_remote_upstream_flags_non_https_non_loopback() {
+        // Safe: https (case-insensitive) and loopback hosts for local dev/tests.
+        for safe in [
+            "https://api.anthropic.com",
+            "HTTPS://api.openai.com/v1",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.2:9000",
+            "http://localhost:11434",
+            "http://localhost.:11434",
+            "http://[::1]:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+            "",
+        ] {
+            assert!(
+                !is_insecure_remote_upstream(safe),
+                "expected safe or exempt upstream: {safe}"
+            );
+        }
+        // Insecure: plain http (or missing scheme) to non-loopback hosts,
+        // including userinfo and backslash tricks attempting to spoof loopback.
+        for insecure in [
+            "http://api.openai.com",
+            "http://10.0.0.5:8080/v1",
+            "http://127.0.0.1@evil.example/v1",
+            "http://evil.example\\@127.0.0.1",
+            "ws://remote.example/stream",
+            "api.example.com",
+        ] {
+            assert!(
+                is_insecure_remote_upstream(insecure),
+                "expected insecure remote upstream: {insecure}"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_url_for_log_strips_userinfo_query_and_fragment() {
+        assert_eq!(
+            redact_url_for_log("http://user:secret@remote.example:8080/v1"),
+            "http://***@remote.example:8080/v1"
+        );
+        assert_eq!(
+            redact_url_for_log("http://user:p@ss@remote.example:8080/v1"),
+            "http://***@remote.example:8080/v1"
+        );
+        assert_eq!(
+            redact_url_for_log("http://remote.example:8080/v1?api_key=sk-secret"),
+            "http://remote.example:8080/v1?<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_log("http://remote.example:8080/v1?api_key=sk-secret#frag"),
+            "http://remote.example:8080/v1?<redacted>#<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_log("https://remote.example:8080/v1#frag"),
+            "https://remote.example:8080/v1#<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_log("user:pass@remote.example/v1?api_key=secret"),
+            "***@remote.example/v1?<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_log("http://remote.example:8080/v1"),
+            "http://remote.example:8080/v1"
+        );
     }
 }

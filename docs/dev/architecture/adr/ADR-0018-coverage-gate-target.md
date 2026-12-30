@@ -17,22 +17,34 @@ Accepted. Supersedes [ADR-0015](./ADR-0015-coverage-policy.md) §Decision #1 (th
 workspace-wide ≥ 80% gate target) — see §Decision #3 below. The remaining sections of
 ADR-0015 stay in force.
 
-> **Implementation gap (flagged 2026-09-29, not fixed here):** this ADR is DOC-ONLY by
-> its own §Context — it decided the target without touching the workflow. The workflow
-> still enforces the **workspace aggregate** (`.github/workflows/ci-rust.yml:411-424`
-> runs `cargo llvm-cov nextest --workspace` and gates `pct >= 80.0` over the aggregate,
-> excluding only `vantadb-wasm/-server/-mcp`). The root-only scoping this ADR asks for is
-> therefore **not yet implemented**, and the step name still cites the superseded ADR-0015
-> by name at `.github/workflows/ci-rust.yml:411`. Closing that is a separate task; the
-> owner was not asked to treat the ADR as unimplemented because the decision itself is
-> settled and in force.
+> **Implementation gap (flagged 2026-09-29, closed 2026-12-15 by FIND-1062):** this ADR was
+> DOC-ONLY by its own §Context — it decided the target without touching the workflow. At
+> the time, the workflow enforced the **workspace aggregate**
+> (`.github/workflows/ci-rust.yml` ran `cargo llvm-cov nextest --workspace` and gated
+> `pct >= 80.0` over the aggregate, excluding only `vantadb-wasm/-server/-mcp`). The
+> root-only scoping this ADR asked for was therefore **not implemented then**, and the step
+> name cited the superseded ADR-0015 by name. The owner was not asked to treat the ADR as
+> unimplemented because the decision itself is settled and in force.
+
+> **Implemented 2026-12-15 (FIND-1062) for §Decision #1-#3:** the `coverage` job now
+> enforces the gate on the root crate (`cargo llvm-cov report -p vantadb`) and the step is
+> named "(>=80%, root crate, audit profile)" — the `audit profile` qualifier states the
+> execution subset, §Decision #5 prescribed "(>=80%, root crate)". The workspace aggregate
+> remains a report only.
+> **§Decision #4 is still open:** the `audit` profile's default-filter still excludes
+> `cli_tests` from execution (`.config/nextest.toml`), so the CLI suite does not lift the
+> root number yet. It has no tracker yet: FIND-1036 covers durability/storage binaries, not
+> `cli_tests`; a follow-up row is needed.
+> The line numbers cited in the original note (`:411-424`, `:411`) were already stale when
+> it closed: they do not point at the coverage job anymore. Numbers drift; the step name is
+> the stable anchor.
 
 ## Context
 
 The CI coverage gate lives in `.github/workflows/ci-rust.yml` (`coverage`
-job, lines 315–386). ADR-0015 recorded the policy but left it internally
+job). ADR-0015 recorded the policy but left it internally
 inconsistent: its prose says "the gate stays workspace-wide ≥ 80%", while the
-in-tree CI comment (line 363) reads "root-gate 80% en CI (bindings/wasm/server/mcp
+in-tree CI comment read "root-gate 80% en CI (bindings/wasm/server/mcp
 miden en runners nativos)". The two cannot both be true, and this ADR resolves
 the ambiguity.
 
@@ -42,13 +54,13 @@ Measured baselines (COV campaign, 2026-08-12):
 - **Workspace aggregate (root + `vantadb-python` Rust glue): 72.76%** — below 80%.
 
 So gating on the workspace aggregate fails the build on every run, while gating
-on the root crate passes. The `coverage` job currently enforces `pct >= 80.0`
+on the root crate passes. At the time, the `coverage` job enforced `pct >= 80.0`
 from `cargo llvm-cov report --json` after a `--workspace` run with
-`vantadb-wasm/-server/-mcp` excluded; the in-tree comment documents the *intent*
+`vantadb-wasm/-server/-mcp` excluded; the in-tree comment documented the *intent*
 as a root gate. The decision is to make that intent explicit and authoritative.
 
-This task is DOC-ONLY: the CI YAML is not modified here. Implementing the gate
-(scoping the measurement to the root crate) is a separate task.
+That task was DOC-ONLY: the CI YAML was not modified there. Implementing the gate
+(scoping the measurement to the root crate) was a separate task.
 
 ## Decision
 
@@ -111,7 +123,7 @@ This task is DOC-ONLY: the CI YAML is not modified here. Implementing the gate
 
 ## Related
 
-- `.github/workflows/ci-rust.yml` (`coverage` job, lines 315–386)
+- `.github/workflows/ci-rust.yml` (`coverage` job)
 - `ADR-0015-coverage-policy.md` (superseded §Decision #1; binding expectations preserved)
 - `docs/dev/operations/CI_POLICY.md` (experimental crate policy)
 - Plan `2026-08-12-cov-coverage` (COV-002 TS c8, COV-003 cli_tests)

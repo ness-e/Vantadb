@@ -4,7 +4,7 @@ from typing import Any, Callable, List, Optional
 
 import uuid
 
-import vantadb_py as vanta
+import vantadb as vanta  # FIND-1048: canonical name (vantadb_py is the deprecated alias)
 
 try:
     from crewai.tools import BaseTool as CrewAIBaseTool

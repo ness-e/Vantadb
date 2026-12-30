@@ -241,3 +241,67 @@ tags: [vantadb, avance, investigacion, research]
 - **Resultado:** ✅ — `LICENSES.md`, `AUDIT-REPO.md` y `AUDIT-REPORT.md` generados; 0 links rotos; índices regenerados. La matriz legal es el gate previo declarado para las épicas diferidas `FIND-691` (`v0.11.0+`).
 - **Commit:** `600650381`
 - **Dominio:** investigaciones
+
+### MGR-01: Placement de la gobernanza (dónde vive cada dimensión D1-D8)
+
+- **Fecha:** 2026-12-21
+- **Objetivo:** decidir qué vive en core (`vantadb`), qué en `vanta-memory` y qué en server/MCP (la «regla core/server»): medir la duplicación por dimensión D1-D8 y dejar la decisión escrita como ADR.
+- **Resultado:** ✅ `docs/dev/research/mgr-01-governance-placement.md` (evidencia medida: el core no tiene arista a `vanta-memory`; D1-D6 con lógica en tres crates; D4 = tres implementaciones de skills, ~3.700 L; `MemoryRecord` definido dos veces, 23 vs 20 campos) + `docs/dev/architecture/adr/ADR-0070-governance-placement.md` con **`status: proposed`** — la decisión de placement la articula el owner (6 preguntas en §7 del research). La «regla core/server» heredada de INV-011 no existe como norma vigente (0 hits en `.opencode/rules/`) y su research citado (`docs/dev/research/INV-011-core-server-separation.md`) no está en el árbol aunque `investigaciones.md:54` lo enlace.
+- **Commit:** `docs: MGR-01` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-03: Interacción de las 8 dimensiones en una operación (precedencia + fallo parcial)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** definir orden, precedencia y fallo parcial cuando D1-D8 intervienen en una misma operación (put/search): tabla de precedencia y modos degradados, con evidencia de código por dimensión.
+- **Resultado:** ✅ `docs/dev/research/mgr-03-governance-dimensions.md` (306 L): las 8 dimensiones medidas en las tres casas (implementa hoy por archivo:línea, qué falta, dueño, solapes MGR, preguntas); precedencia transcrita del código (`src/sdk/search/page.rs:443-495` lectura, `src/sdk/api/memory.rs:1514-1927` escritura, `vanta-memory/src/context_engine/engine.rs:285-357` ensamblado, `src/sdk/search/multi.rs:60-132` multi-namespace); fallo parcial: pre-commit todo-o-nada y post-commit con 4 clases (Err propagado, `let _`, contador, audit) incluyendo `:1914` (Err con el record ya durable). Cierre MGR: 7 preguntas al owner (§6) y plan de 8 tareas (§7). Review P2-01: ronda 1 cambios requeridos → ronda 2 APPROVE (vanta-review, contexto fresco; modelo igual al autor por fallback declarado).
+- **Commit:** `docs(MGR-03)` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-06: Resolución de conflictos entre axiomas (AGM/TMS) (spec + slice mínimo)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** decidir el modelo formal de conflicto entre axiomas (AGM/TMS: justificaciones IN/OUT, nogoods, retirada) y entregar el slice mínimo sobre las piezas existentes, sin tocar el wire ni la API pública.
+- **Resultado:** ✅ [Spec](../research/mgr-06-conflict-resolution.md): belief base (no belief set: un record es texto+metadata, sin `Cn`), oráculo de inconsistencia en vez de clausura, estado IN/OUT/suspendida, retirada = marcar OUT con justificación (nunca borrar, ADR-0028), revisión no priorizada (el trust gate es el único rechazo), entrenchment total determinista (proveniencia > confianza > aplicabilidad temporal > reloj > tie-break canónico). Clasificación: **severe withdrawal** (el puntero `superseded_by` es único y no se re-escribe → Recovery no puede valer). Nogoods: forma canónica `(namespace, {a,b})` + persistencia propuesta en `_nogoods` (patrón `_axioms`), justificaciones múltiples en el edge set hasta schema v3 (MEMG-25). Huecos medidos: `mark_contradiction` no cierra `invalid_at_ms` (dos definiciones de IN), segunda contradicción descartada, `resolve_axioms` sirve axiomas OUT, `delete_axiom` sin retirada, CARE no aplicado al recall. Slice: `EntrenchmentBasis`/`Entrenchment`/`entrenchment` en `src/sdk/merge.rs` (orden total + basis + `is_conflict`), `resolve_merge` delega y conserva las decisiones byte a byte; `merge_tests.rs` intacto. Verificación: contrato L1 15/15, lib merge 26/26, clippy/fmt 0, docs gates all clear (check-links 0 broken, check-docs 0 gating, cobertura 0 gaps). Review P2-01 3 rondas (8 findings r1, 2 r2 → approve r3); mismo modelo del autor en contexto fresco por indisponibilidad del pin (fallback declarado). Task file: [MGR-06](../tasks/complete/MGR-06.md).
+- **Commit:** `docs(MGR-06): spec AGM/TMS de conflictos entre axiomas + entrenchment en merge` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-05: Entity resolution automática (spec final + slice mínimo)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** cerrar la spec final de entity resolution que WIRE-05 dejó a MGR-05: determinista vs LLM-juez y su placement, blocking, merge policy, replay; y entregar el slice mínimo aditivo sin romper la API pública.
+- **Resultado:** ✅ [Spec](../research/mgr-05-entity-resolution.md): cascada de 6 etapas con dueño (señales/blocking/scoring/vista en el core; juicio y apply fuera); juez LLM opcional solo sobre la banda de review y fuera del core por el invariante de ADR-0070 (`cargo tree -p vantadb` sin arista a `vanta-memory`); blocking opt-in especificado sin implementar (Regla 9: sin bench no hay optimización); merge policy recomendada alias/supersede (decisión del owner); replay de veredictos persistido. Slice: `LinkReport::canonical_of` (canonicalización de menciones) + marcador `ponytail:` del O(n²). Verificación: contrato 80/80, clippy/fmt 0, snapshot público PASS con el pin `nightly-2026-10-01`, docs gates all clear. Review P2-01 3 rondas (2 de cambios por evidencia stale → approve); mismo modelo del autor en contexto fresco por indisponibilidad de alternativas (pin inexistente → region → workspace → rate limit), confirmación del owner pendiente. Task file: [MGR-05](../tasks/complete/MGR-05.md).
+- **Commit:** `feat(entity): LinkReport::canonical_of + ponytail marker (MGR-05)` + `docs(MGR-05): spec final de entity resolution` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-09: Auditoría de vigencia + retention policies (AM5)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** cerrar MGR-09: el research de retención ya existía; especificar `audit_vigency` (reporte read-only de vigencias por namespace) y dejar el Cierre MGR (preguntas al owner + plan), sin fijar horizontes de borrado por tipo.
+- **Resultado:** ✅ [Spec](../research/MGR-09-retention-policy.md): `audit_vigency` → 0 hits en `src`/`vanta-memory` (medido; `purge_expired` `memory.rs:3941`, `expires_at_ms` `record.rs:473`, `namespace_stats` `namespaces.rs:444`). Contrato propuesto `VigencyAudit`/`VigencyStats` con ejes ortogonales (expiring/expired/superseded/cuarentena/linaje colgado), read-only y sin derivar «vigente» en el core (ADR-0070: política en `vanta-memory`); partición de dueños con MGR-11 (ranking/decay) y MGR-08 (consolidación/reparación); tres predicados de expiración medidos y declarados; §6 8 preguntas al owner con recomendación y §7 plan de 7 tareas. Sin API pública nueva: Gate D pendiente de GO del owner. Review P2-01: ronda 1 cambios requeridos (bookkeeping) → ronda 2 APPROVE (`vanta-review`, contexto fresco). Task file: [MGR-09](../tasks/complete/MGR-09.md).
+- **Commit:** `docs(MGR-09)` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-11: Ranking y decaimiento temporal (AM3/AM5)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** especificar la señal temporal del ranking de búsqueda: hoy el SDK solo filtra por vigencia (`as_of_ms`/`valid_window`/`exclude_superseded`) y el decay por tipo vive opt-in en `vanta-memory` (MEMG-07/21).
+- **Resultado:** ✅ [Spec](../research/mgr-11-temporal-ranking.md): ADR-0028 se declara reabierto y NO se cambia (el decay en el core sigue rechazado; ADR-0070 manda la política a `vanta-memory`, donde ya existe), N-09 sigue abierto → se propone la fórmula A `s' = s·(1−w+w·R)` con `R=2^(−age/half_life)` (acotada, local, `w=0` identidad) y el diseño futuro (`TemporalDecayConfig`, punto de inserción, fingerprint, invariantes). Slice implementado sin fórmula: tie-break ordinal `valid_at_ms` desc bajo vista temporal explícita (`sort_hits_temporal` en `fusion.rs`, aplicado en `page.rs:477-484`) + orden total de NaN en `sort_hits`; medido antes/después en tests (`["a","b"]` → `["b","a"]`; NaN primero → último) y bench sin regresión (recall 0.9400, 47/50). Review P2-01: APPROVE (`vanta-review`, contexto fresco). Task file: [MGR-11](../tasks/complete/MGR-11.md).
+- **Commit:** `feat(search): MGR-11 señal temporal ordinal en vistas temporales + spec de decay` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-14: Versionado de resúmenes del context engine (D3)
+
+- **Fecha:** 2026-12-22
+- **Objetivo:** versionar los resúmenes de compactación del context engine: qué se versiona, cuándo se promueve y cómo se descarta, con un slice mínimo que use la versión al recomprimir.
+- **Resultado:** ✅ [Spec](../research/mgr-14-summary-versioning.md): medido que no existía campo de versión (`rg "summary.*version|version.*summary" vanta-memory/src` → exit 1) y que un resumen se re-resumía (`[compacted 900 chars]` → `[compacted 21 chars]`, doble conteo de pérdida ya reportada al spill). Modelo: la versión vive en el texto del stub (`[compacted vN M chars]`, legacy = v1, único parser `summary_version`), el resumen es terminal en el engine (nunca se re-resume in-place), y la promoción ocurre fuera (dream L1 inmutable + quality gate de supersedes + `MemoryRecord.version` monotónica); el descarte es con el mensaje o por retención del spill. Slice en `engine.rs` con 3 tests RED→GREEN. Review P2-01: APPROVE (`vanta-review`, contexto fresco, 27/27 contrato re-ejecutado). Task file: MGR-14.
+- **Commit:** `feat(memory): MGR-14 versionar resúmenes del context engine y hacerlos terminales` (local, sin push)
+- **Dominio:** investigaciones
+
+### MGR-08: Consolidación automática y grafo de reemplazo (C4)
+
+- **Fecha:** 2026-12-23
+- **Objetivo:** re-definir «consolidación L2→L3» contra lo que el dream hace hoy y especificar el grafo de reemplazo antes de diseñar un `consolidate(ns)` nuevo.
+- **Resultado:** ✅ [Spec](../research/mgr-08-consolidation.md): la premisa L2→L3 se refuta contra el código (L2 = escenas `scene/<s>`, L3 = persona `persona/<s>`, stages separados del worker encadenados por enqueue; el dream consolida L1 en `dream/<s>/<run>` sin mutar L1 y la promoción aplica con quality gate). No existe `consolidate(ns)` público (`rg "pub fn consolidate\("` → exit 1): no se construye uno nuevo. El grafo de reemplazo se especifica con dos planos: payload `superseded_by` (canónico) y campo/aristas del nodo (derivado); la promoción del dream escribe solo el payload (`MemoryInput` no lleva supersesión) y cerrar el plano derivado requiere API del core → Gate D al owner (§Cierre MGR: 5 preguntas + plan). Slice: gate TEC-18 renombrado a `mean_priority_score`/`auto_promotion_eligible` (score de prioridad, no confianza) con 3 tests unitarios + 2 pins de integración (payload-vs-grafo, dream-no-escribe-L2/L3). Verificación: dreaming 20/20, dream_tests 12/12, lib 506/506, clippy/fmt 0. Task file: MGR-08.
+- **Commit:** `feat(memory): MGR-08 redefinir la consolidacion como L1 y nombrar el gate TEC-18` (local, sin push)
+- **Dominio:** investigaciones

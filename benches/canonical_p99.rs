@@ -18,12 +18,59 @@
 //!   corpus loaded once outside the timed region).
 //! - Search latency histogram computed per query and printed as p50/p95/p99,
 //!   plus recall@10 against the file ground truth (untimed).
+//!
+//! ## Memory / RAM requirements (U-143)
+//! - Current corpus (`glove-100`, 100k × 100d `f32`):
+//!   - `train.f32` on disk: `40 MB` (`100_000 * 100 * 4 B`).
+//!   - `to_vecs()` (`Vec<Vec<f32>>`) + in-memory `CPIndex` copy + HNSW graph
+//!     (`m=16, m_max0=32`): ~150–300 MB peak estimated while Criterion holds
+//!     `vectors` and the built index simultaneously.
+//!   - Recommended host RAM: **≥ 2 GB free** (comfortable on 4–8 GB+ CI runners).
+//! - Legacy/superseded corpus (`100k × 1536d`, referenced in U-143):
+//!   - Raw vectors alone are `614.4 MB` per copy (`~1.2+ GB` for `vectors` +
+//!     `CPIndex` before graph overhead). Do not run concurrently with other
+//!     heavy release builds or memory-intensive benches.
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::time::{Duration, Instant};
 use vantadb::index::{CPIndex, FilterBitset, HnswConfig, VectorRepresentations};
 
 mod common;
+
+// ---- Allocator under test (FIND-215) ----------------------------------------
+// `#[global_allocator]` is process-global and must live in the final binary
+// crate. `cargo bench` links the LIBRARY, so the statics in
+// `src/bin/vanta-cli.rs` / `vantadb-server/src/main.rs` never reach this
+// process: `cargo bench --features <allocator>` alone would still measure the
+// system allocator. Mirroring them here is what makes the A/B real.
+// Same cfg precedence as the binaries: jemalloc wins on unix, mimalloc on
+// Windows (tikv-jemallocator is target-gated to linux/macos).
+#[cfg(all(feature = "jemalloc", not(target_os = "windows")))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+#[cfg(all(
+    feature = "custom-allocator",
+    any(not(feature = "jemalloc"), target_os = "windows")
+))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(all(feature = "jemalloc", not(target_os = "windows")))]
+const ACTIVE_ALLOCATOR: &str = "jemalloc";
+#[cfg(all(
+    feature = "custom-allocator",
+    any(not(feature = "jemalloc"), target_os = "windows")
+))]
+const ACTIVE_ALLOCATOR: &str = "mimalloc";
+#[cfg(not(any(
+    all(feature = "jemalloc", not(target_os = "windows")),
+    all(
+        feature = "custom-allocator",
+        any(not(feature = "jemalloc"), target_os = "windows")
+    )
+)))]
+const ACTIVE_ALLOCATOR: &str = "system";
 
 const TOP_K: usize = 10;
 
@@ -80,6 +127,9 @@ fn bench_canonical_p99(c: &mut Criterion) {
         "canonical_p99 dataset: glove-100 ({} train × {}d, {} held-out queries, k={})",
         ds.n_train, ds.dims, ds.n_queries, ds.k
     );
+    // Attribution: a p99 number is only comparable when the allocator that
+    // produced it is named next to it.
+    println!("canonical_p99 allocator: {ACTIVE_ALLOCATOR}");
 
     // ---- Insert 100k × 100d ----
     let mut group = c.benchmark_group("canonical_p99");
@@ -143,7 +193,7 @@ fn bench_canonical_p99(c: &mut Criterion) {
     common::write_metric_json(
         "canonical_summary.json",
         &format!(
-            "{{\"dataset\":\"glove-100\",\"n\":{},\"dims\":{},\"queries\":{},\"p50_ms\":{},\"p95_ms\":{},\"p99_ms\":{},\"recall\":{recall:.4}}}",
+            "{{\"dataset\":\"glove-100\",\"allocator\":\"{ACTIVE_ALLOCATOR}\",\"n\":{},\"dims\":{},\"queries\":{},\"p50_ms\":{},\"p95_ms\":{},\"p99_ms\":{},\"recall\":{recall:.4}}}",
             ds.n_train,
             ds.dims,
             queries.len(),

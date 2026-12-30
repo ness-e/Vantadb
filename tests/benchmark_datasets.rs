@@ -8,7 +8,7 @@
 use std::path::Path;
 use tempfile::TempDir;
 use vantadb::config::Config;
-use vantadb::node::{NodeTier, UnifiedNode};
+use vantadb::node::{FilterBitset, NodeTier, UnifiedNode};
 use vantadb::storage::StorageEngine;
 
 #[test]
@@ -46,6 +46,26 @@ fn test_glove100_hnsw_basic() {
         stats.node_count as usize,
         vectors.len(),
         "node_count should match inserted vectors"
+    );
+
+    // Search, not just insert: a dataset gate that never queries cannot catch a
+    // broken index. Self-recall@10 = the stored vector must retrieve its own id.
+    let index = engine.vec_index();
+    let mask = FilterBitset::all_set();
+    let mut hits = 0usize;
+    let mut probes = 0usize;
+    for (i, q) in vectors.iter().enumerate().step_by(5) {
+        probes += 1;
+        let results = index.search_nearest(q, None, None, &mask, 10, None);
+        if results.iter().any(|(id, _)| *id == i as u128) {
+            hits += 1;
+        }
+    }
+    let recall = hits as f64 / probes as f64;
+    println!("HNSW self-recall@10 on {probes} probes: {recall:.3}");
+    assert!(
+        recall >= 0.9,
+        "self-recall@10 should be >= 0.9 after insert, got {recall:.3}"
     );
 }
 

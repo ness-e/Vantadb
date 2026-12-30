@@ -20,11 +20,31 @@
 //! [`IndexType::DiskAnn`](crate::index::IndexType::DiskAnn) variant
 //! (in `crate::index`) keeps its name for API/serde stability but is
 //! documented as in-memory.
+//!
+//! # Concurrency (FIND-1055)
+//!
+//! All mutable state (`graph`, `vectors`, `bitsets`, `medoid`) lives behind a
+//! single [`RwLock`] (`DiskAnnInner`):
+//!
+//! - **Reads** (`search`, `len`, `estimate_memory_bytes`) take the read guard
+//!   and run concurrently with other reads. Before FIND-1055 a search held
+//!   the graph and vectors mutexes for its whole computation, so two searches
+//!   excluded each other.
+//! - **Writes** (`add`) take the write guard: bitset, vector, graph entry and
+//!   medoid are published together or not at all (no orphan bitset, no vector
+//!   without its graph entry).
+//! - **Lock order:** there is a single lock, so no acquisition order can be
+//!   inverted. Readers do wait for an in-flight writer (no snapshot
+//!   isolation) — `ponytail:` accepted ceiling until a contention measurement
+//!   asks for an `ArcSwap` snapshot. `std::sync::RwLock` makes no fairness
+//!   guarantee (platform-dependent): a stream of readers may delay a writer.
+//! - **Poison:** reads recover with `into_inner` (the `VecIndex` signatures
+//!   return plain values and cannot fail); writes return a typed error.
 
 use crate::index::distance::calculate_similarity;
 use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 /// Configuration for the DiskANN index.
 #[derive(Clone, Debug)]
@@ -50,12 +70,27 @@ impl Default for DiskAnnConfig {
     }
 }
 
+/// Every piece of mutable index state, owned by ONE lock (FIND-1055).
+///
+/// `graph`, `vectors`, `bitsets` and `medoid` used to be four independent
+/// `Mutex`es: two searches excluded each other, and a failed insert could
+/// leave an orphan bitset or a vector without its graph entry. With one owner
+/// every multi-structure update is atomic by construction and there is no
+/// lock order to invert.
+#[derive(Default)]
+struct DiskAnnInner {
+    graph: HashMap<u128, Vec<u128>>,
+    vectors: HashMap<u128, Vec<f32>>,
+    bitsets: HashMap<u128, FilterBitset>,
+    medoid: Option<u128>,
+}
+
 /// In-memory Vamana graph index.
 pub struct DiskAnnIndex {
-    graph: Mutex<HashMap<u128, Vec<u128>>>,
-    vectors: Mutex<HashMap<u128, Vec<f32>>>,
-    bitsets: Mutex<HashMap<u128, FilterBitset>>,
-    pub medoid: Mutex<Option<u128>>,
+    /// Single owner of all mutable state (FIND-1055). Concurrency contract:
+    /// readers (`search`, `len`, `estimate_memory_bytes`) share the read
+    /// guard; the writer (`add`) is exclusive. One lock ⇒ no order to invert.
+    inner: RwLock<DiskAnnInner>,
     config: DiskAnnConfig,
 }
 
@@ -63,10 +98,7 @@ pub struct DiskAnnIndex {
 impl DiskAnnIndex {
     pub fn new(config: DiskAnnConfig) -> Self {
         Self {
-            graph: Mutex::new(HashMap::new()),
-            vectors: Mutex::new(HashMap::new()),
-            bitsets: Mutex::new(HashMap::new()),
-            medoid: Mutex::new(None),
+            inner: RwLock::new(DiskAnnInner::default()),
             config,
         }
     }
@@ -77,15 +109,14 @@ impl DiskAnnIndex {
     /// and a result set that holds the top results.
     fn greedy_search(
         &self,
+        inner: &DiskAnnInner,
         query: &[f32],
         start: u128,
         l_size: usize,
         visited: &mut HashSet<u128>,
     ) -> Vec<(u128, f32)> {
-        // INVARIANT (B2b): `greedy_search` feeds `search`, which returns `Vec`
-        // (trait `VecIndex`) — recover via `into_inner`, don't panic.
-        let graph = self.graph.lock().unwrap_or_else(|e| e.into_inner());
-        let vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
+        let graph = &inner.graph;
+        let vectors = &inner.vectors;
 
         // Max-heap: best similarity first
         let mut candidates: BinaryHeap<OrderedSim> = BinaryHeap::new();
@@ -158,113 +189,132 @@ impl DiskAnnIndex {
     /// 2. Build neighbor set from search results (up to R)
     /// 3. Apply robust pruning: keep only diverse neighbors
     /// 4. Update reverse edges
-    // B2b: returns `Result` so poisoned locks / missing vectors fail the
-    // insert with a typed error instead of panicking (called once, from
-    // `add`, which propagates with `?`).
-    fn insert_vector(&self, id: u128, vec: Vec<f32>) -> crate::error::Result<()> {
+    ///
+    /// The caller holds the single write guard. All fallible work runs before
+    /// the first mutation, so an `Err` leaves the index untouched (FIND-1055).
+    // B2b: returns `Result` so missing vectors fail the insert with a typed
+    // error instead of panicking (called once, from `add`, which propagates
+    // with `?`). Re-adding an existing id is not a supported operation: the
+    // traversal sees its previous vector.
+    fn insert_vector(
+        &self,
+        inner: &mut DiskAnnInner,
+        id: u128,
+        vec: Vec<f32>,
+    ) -> crate::error::Result<()> {
         let config = &self.config;
-        let mut graph = self.graph.lock().map_err(|_| {
-            crate::error::Error::Runtime(crate::error::ChainedError::msg(
-                "DiskAnnIndex graph lock poisoned",
-            ))
-        })?;
-        let mut vectors = self.vectors.lock().map_err(|_| {
-            crate::error::Error::Runtime(crate::error::ChainedError::msg(
-                "DiskAnnIndex vectors lock poisoned",
-            ))
-        })?;
-        let medoid_opt = *self.medoid.lock().map_err(|_| {
-            crate::error::Error::Runtime(crate::error::ChainedError::msg(
-                "DiskAnnIndex medoid lock poisoned",
-            ))
-        })?;
 
-        // Store the vector first
-        vectors.insert(id, vec.clone());
+        let Some(medoid) = inner.medoid else {
+            // First node: becomes the medoid. Infallible.
+            inner.graph.insert(id, Vec::new());
+            inner.vectors.insert(id, vec);
+            inner.medoid = Some(id);
+            return Ok(());
+        };
 
-        if let Some(medoid) = medoid_opt {
-            // Use medoid as start point for greedy search
-            let mut visited = HashSet::new();
-            let candidates = self.do_greedy_search_internal(
-                &vec,
-                medoid,
-                config.search_list_size_construction,
-                &graph,
-                &vectors,
-                &mut visited,
-            );
+        // Everything fallible happens BEFORE any mutation: on `Err` the index
+        // is untouched (FIND-1055 atomicity under the write guard).
+        let mut visited = HashSet::new();
+        let candidates = self.do_greedy_search_internal(
+            inner,
+            &vec,
+            medoid,
+            config.search_list_size_construction,
+            &mut visited,
+        );
 
-            // Apply robust pruning: select up to R diverse neighbors
-            let pruned = self.robust_prune(
-                candidates,
-                config.search_list_size_construction,
-                config.alpha,
-                &graph,
-                &vectors,
-            );
+        // Apply robust pruning: select up to R diverse neighbors
+        let pruned = self.robust_prune(
+            candidates,
+            config.search_list_size_construction,
+            config.alpha,
+            &inner.graph,
+            &inner.vectors,
+        );
 
-            // Update forward edges
-            graph.insert(id, pruned.clone());
-
-            // Update reverse edges
-            for &neighbor_id in &pruned {
-                let entry = graph.entry(neighbor_id).or_default();
-                entry.push(id);
-                // Trim reverse edge list to 2*R to bound growth
-                if entry.len() > 2 * config.search_list_size_construction {
-                    // B2b: similarities are precomputed fallibly — the old code
-                    // unwrapped `vectors.get` twice inside the sort closure,
-                    // where `?` cannot reach. Every id in `entry` has
-                    // a vector (inserted above), so `Err` here signals index
-                    // corruption, not a routine miss.
-                    let mut sims: HashMap<u128, f32> = HashMap::with_capacity(entry.len());
-                    for &nid in entry.iter() {
-                        let v = vectors
-                            .get(&nid)
-                            .ok_or(crate::error::Error::NodeNotFound(nid))?;
-                        sims.insert(
-                            nid,
-                            calculate_similarity(
-                                &vec,
-                                None,
-                                None,
-                                None,
-                                &VectorRepresentations::Full(v.clone()),
-                                config.distance_metric,
-                            ),
-                        );
-                    }
-                    entry.sort_unstable_by(|&a, &b| {
-                        sims.get(&b)
-                            .partial_cmp(&sims.get(&a))
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    });
-                    entry.truncate(2 * config.search_list_size_construction);
-                }
+        // Plan the reverse-edge updates without mutating: the only fallible
+        // work left is the similarity lookup, and it must fail before the
+        // graph is half-updated.
+        let cap = 2 * config.search_list_size_construction;
+        // `None` = plain push of `id`; `Some(list)` = trimmed replacement.
+        let mut reverse_updates: Vec<(u128, Option<Vec<u128>>)> = Vec::new();
+        for &neighbor_id in &pruned {
+            if neighbor_id == id {
+                // Reverse edges only: re-adding an existing id is unsupported,
+                // so the forward list may still reference it (:300).
+                continue;
             }
-            Ok(())
-        } else {
-            // First node: becomes medoid
-            graph.insert(id, Vec::new());
-            *self.medoid.lock().map_err(|_| {
-                crate::error::Error::Runtime(crate::error::ChainedError::msg(
-                    "DiskAnnIndex medoid lock poisoned",
-                ))
-            })? = Some(id);
-            Ok(())
+            let existing = inner
+                .graph
+                .get(&neighbor_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if existing.len() + 1 > cap {
+                // B2b: similarities are precomputed fallibly. Every listed id
+                // has a vector (or is the one being inserted), so `Err` here
+                // signals index corruption, not a routine miss.
+                let mut entry: Vec<u128> = existing.to_vec();
+                entry.push(id);
+                let mut sims: HashMap<u128, f32> = HashMap::with_capacity(entry.len());
+                for &nid in entry.iter() {
+                    let v = if nid == id {
+                        &vec
+                    } else {
+                        inner
+                            .vectors
+                            .get(&nid)
+                            .ok_or(crate::error::Error::NodeNotFound(nid))?
+                    };
+                    sims.insert(
+                        nid,
+                        calculate_similarity(
+                            &vec,
+                            None,
+                            None,
+                            None,
+                            &VectorRepresentations::Full(v.clone()),
+                            config.distance_metric,
+                        ),
+                    );
+                }
+                entry.sort_unstable_by(|&a, &b| {
+                    sims.get(&b)
+                        .partial_cmp(&sims.get(&a))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                entry.truncate(cap);
+                reverse_updates.push((neighbor_id, Some(entry)));
+            } else {
+                reverse_updates.push((neighbor_id, None));
+            }
         }
+
+        // Apply phase: infallible and all-or-nothing under the write guard.
+        for (neighbor_id, replacement) in reverse_updates {
+            match replacement {
+                Some(list) => {
+                    inner.graph.insert(neighbor_id, list);
+                }
+                None => inner.graph.entry(neighbor_id).or_default().push(id),
+            }
+        }
+        inner.graph.insert(id, pruned);
+        // The vector lands last: graph edges never point at a missing vector.
+        inner.vectors.insert(id, vec);
+        Ok(())
     }
 
-    /// Perform greedy search on pre-locked graph/vectors (internal helper).
+    /// Perform greedy search on a borrowed inner state (internal helper).
     fn do_greedy_search_internal(
         &self,
+        inner: &DiskAnnInner,
         query: &[f32],
         start: u128,
         l_size: usize,
-        graph: &HashMap<u128, Vec<u128>>,
-        vectors: &HashMap<u128, Vec<f32>>,
         visited: &mut HashSet<u128>,
     ) -> Vec<(u128, f32)> {
+        let graph = &inner.graph;
+        let vectors = &inner.vectors;
         let mut candidates: BinaryHeap<OrderedSim> = BinaryHeap::new();
         let mut results: Vec<(u128, f32)> = Vec::new();
 
@@ -405,15 +455,19 @@ impl crate::index::VecIndex for DiskAnnIndex {
             return Vec::new();
         }
 
-        // INVARIANT (B2b): `search` returns `Vec` (trait `VecIndex`) — recover
-        // via `into_inner`, don't panic. Hot read path, zero-cost happy path.
-        let medoid = match *self.medoid.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(m) => m,
-            None => return Vec::new(),
+        // One read guard for the whole search: graph, vectors, medoid and
+        // bitsets come from the SAME consistent state, and other searches run
+        // concurrently (FIND-1055). INVARIANT (B2b): `search` returns `Vec`
+        // (trait `VecIndex`) — recover from poison via `into_inner`, don't
+        // panic. Hot read path, zero-cost happy path.
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let Some(medoid) = inner.medoid else {
+            return Vec::new();
         };
 
         let mut visited = HashSet::new();
         let mut candidates = self.greedy_search(
+            &inner,
             query_vec,
             medoid,
             self.config.search_list_size.max(top_k),
@@ -421,17 +475,15 @@ impl crate::index::VecIndex for DiskAnnIndex {
         );
 
         // Filter by bitset
-        // INVARIANT (B2b): same as above — recover, don't panic.
-        let bitsets = self.bitsets.lock().unwrap_or_else(|e| e.into_inner());
         if !query_mask.is_all_set() {
             candidates.retain(|(id, _)| {
-                bitsets
+                inner
+                    .bitsets
                     .get(id)
                     .map(|bs| bs.matches_mask(query_mask))
                     .unwrap_or(false)
             });
         }
-        drop(bitsets);
 
         candidates.truncate(top_k);
         candidates
@@ -454,39 +506,44 @@ impl crate::index::VecIndex for DiskAnnIndex {
             }
         };
 
+        // One write guard for the whole insert: bitset, vector, graph entry
+        // and medoid are published together or not at all (FIND-1055).
         // B2b: poisoned lock fails the insert (don't persist torn state).
-        self.bitsets
-            .lock()
-            .map_err(|_| {
-                crate::error::Error::Runtime(crate::error::ChainedError::msg(
-                    "DiskAnnIndex bitsets lock poisoned",
-                ))
-            })?
-            .insert(id, bitset);
-        self.insert_vector(id, vec)?;
+        let mut inner = self.inner.write().map_err(|_| {
+            crate::error::Error::Runtime(crate::error::ChainedError::msg(
+                "DiskAnnIndex lock poisoned",
+            ))
+        })?;
+        self.insert_vector(&mut inner, id, vec)?;
+        // Infallible: nothing can fail between the graph update and this line.
+        inner.bitsets.insert(id, bitset);
         Ok(())
     }
 
     fn estimate_memory_bytes(&self) -> usize {
         // INVARIANT (B2b): non-`Result` introspection — recover, don't panic.
-        let graph = self.graph.lock().unwrap_or_else(|e| e.into_inner());
-        let vectors = self.vectors.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
 
-        let graph_bytes: usize = graph
+        let graph_bytes: usize = inner
+            .graph
             .values()
             .map(|neighbors| {
                 neighbors.len() * std::mem::size_of::<u128>() + std::mem::size_of::<u128>()
             })
             .sum();
 
-        let vec_bytes: usize = vectors.values().map(|v| v.len() * 4 + 16).sum();
+        let vec_bytes: usize = inner.vectors.values().map(|v| v.len() * 4 + 16).sum();
 
         graph_bytes + vec_bytes + std::mem::size_of::<DiskAnnConfig>()
     }
 
     fn len(&self) -> usize {
         // INVARIANT (B2b): non-`Result` introspection — recover, don't panic.
-        self.vectors.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .vectors
+            .len()
     }
 }
 
@@ -590,16 +647,23 @@ mod tests {
         assert_eq!(idx.len(), 0, "rejected insert must not be stored");
     }
 
-    // B2b RED: a poisoned lock must surface as `Err` on the write path
-    // (`add` → `insert_vector`), not a panic.
-    #[test]
-    fn add_returns_error_on_poisoned_lock() {
-        let idx = DiskAnnIndex::new(DiskAnnConfig::default());
+    /// Poison the single owner lock: panic while holding the write guard.
+    fn poison_lock(idx: &DiskAnnIndex) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = idx.bitsets.lock().unwrap();
-            panic!("poison the diskann bitsets lock");
+            let _guard = idx.inner.write().unwrap();
+            panic!("poison the diskann lock");
         }));
-        assert!(idx.bitsets.is_poisoned());
+    }
+
+    // B2b + FIND-1055: a poisoned lock surfaces as `Err` on the write path
+    // (`add`), not a panic; and the failed add publishes NOTHING (before the
+    // fix the bitset was inserted before the vector/graph, so a failure in
+    // between left it orphaned).
+    #[test]
+    fn failed_add_is_all_or_nothing_on_poisoned_lock() {
+        let idx = DiskAnnIndex::new(DiskAnnConfig::default());
+        poison_lock(&idx);
+        assert!(idx.inner.is_poisoned());
         let err = idx
             .add(
                 1,
@@ -612,5 +676,167 @@ mod tests {
             matches!(err, crate::error::Error::Runtime(_)),
             "expected Runtime, got {err:?}"
         );
+        let inner = idx.inner.read().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !inner.bitsets.contains_key(&1),
+            "a failed add must not leave an orphan bitset"
+        );
+        assert!(!inner.vectors.contains_key(&1));
+        assert!(!inner.graph.contains_key(&1));
+    }
+
+    // FIND-1055 (review Medium): force an `Err` from the planning phase (not
+    // from lock acquisition) and assert nothing was published. A graph edge to
+    // an id without a vector, on a node whose reverse list is at the cap, makes
+    // the similarity precompute return `NodeNotFound` after traversal.
+    #[test]
+    fn insert_error_leaves_index_untouched() {
+        let idx = DiskAnnIndex::new(DiskAnnConfig {
+            search_list_size: 4,
+            search_list_size_construction: 1, // reverse-edge cap = 2
+            ..DiskAnnConfig::default()
+        });
+        idx.add(
+            1,
+            FilterBitset::new(),
+            VectorRepresentations::Full(vec![1.0, 0.0]),
+            0,
+        )
+        .unwrap();
+        idx.add(
+            2,
+            FilterBitset::new(),
+            VectorRepresentations::Full(vec![0.0, 1.0]),
+            0,
+        )
+        .unwrap();
+        {
+            let mut inner = idx.inner.write().unwrap();
+            // Corrupt on purpose: 99 has no vector, and node 1 is at the cap.
+            inner.graph.insert(1, vec![2, 99]);
+        }
+
+        // Node 3 is identical to node 1, so the prune keeps node 1 and the
+        // reverse-edge trim has to look up 99.
+        let err = idx
+            .add(
+                3,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![1.0, 0.0]),
+                0,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::error::Error::NodeNotFound(99)),
+            "expected NodeNotFound(99), got {err:?}"
+        );
+
+        let inner = idx.inner.read().unwrap();
+        assert!(!inner.vectors.contains_key(&3), "no half-inserted vector");
+        assert!(
+            !inner.graph.contains_key(&3),
+            "no half-inserted graph entry"
+        );
+        assert!(!inner.bitsets.contains_key(&3), "no orphan bitset");
+        assert_eq!(
+            inner.graph.get(&1),
+            Some(&vec![2, 99]),
+            "existing edges untouched"
+        );
+    }
+
+    // FIND-1055: reads must not exclude each other. Before the fix a search
+    // held `graph`+`vectors` for its whole computation, so two searches were
+    // mutually exclusive. Cross-thread on purpose: recursive same-thread reads
+    // have platform-dependent semantics.
+    #[test]
+    fn two_readers_do_not_exclude_each_other() {
+        let idx = DiskAnnIndex::new(DiskAnnConfig::default());
+        idx.add(
+            1,
+            FilterBitset::new(),
+            VectorRepresentations::Full(vec![1.0, 0.0]),
+            0,
+        )
+        .unwrap();
+        let first = idx.inner.read().unwrap();
+        let second = std::thread::scope(|scope| {
+            scope.spawn(|| idx.inner.try_read().is_ok()).join().unwrap()
+        });
+        assert!(
+            second,
+            "a second reader on another thread must not wait for a reader"
+        );
+        drop(first);
+    }
+
+    // FIND-1055: the writer is exclusive in both directions. Documented
+    // semantics: readers wait for an in-flight writer (no snapshot isolation).
+    #[test]
+    fn writer_excludes_readers() {
+        let idx = DiskAnnIndex::new(DiskAnnConfig::default());
+        let writer = idx.inner.write().unwrap();
+        assert!(
+            idx.inner.try_read().is_err(),
+            "a reader must wait for the writer"
+        );
+        drop(writer);
+
+        let reader = idx.inner.read().unwrap();
+        assert!(
+            idx.inner.try_write().is_err(),
+            "a writer must wait for readers"
+        );
+        drop(reader);
+        assert!(idx.inner.try_write().is_ok());
+    }
+
+    // FIND-1055: readers and inserts running concurrently neither deadlock nor
+    // leave the structures inconsistent.
+    #[test]
+    fn concurrent_searches_and_inserts_keep_structures_consistent() {
+        let idx = DiskAnnIndex::new(DiskAnnConfig {
+            search_list_size: 16,
+            search_list_size_construction: 16,
+            ..DiskAnnConfig::default()
+        });
+        for i in 0..8u128 {
+            idx.add(
+                i,
+                FilterBitset::new(),
+                VectorRepresentations::Full(vec![i as f32, 1.0]),
+                0,
+            )
+            .unwrap();
+        }
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        let hits =
+                            idx.search(&[1.0, 0.0], &ALL_BITSET, 5, None, DistanceMetric::Cosine);
+                        assert!(hits.len() <= 5);
+                    }
+                });
+            }
+            scope.spawn(|| {
+                for i in 8..16u128 {
+                    idx.add(
+                        i,
+                        FilterBitset::new(),
+                        VectorRepresentations::Full(vec![i as f32, 1.0]),
+                        0,
+                    )
+                    .unwrap();
+                }
+            });
+        });
+
+        let inner = idx.inner.read().unwrap();
+        assert_eq!(inner.vectors.len(), 16, "every vector published");
+        assert_eq!(inner.graph.len(), 16, "every graph entry published");
+        assert_eq!(inner.bitsets.len(), 16, "every bitset published");
+        assert!(inner.medoid.is_some());
     }
 }

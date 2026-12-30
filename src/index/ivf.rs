@@ -25,7 +25,10 @@ pub struct IvfEntry {
 /// Configuration for the IVF index.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IvfConfig {
-    /// Number of centroids / clusters. Default: `sqrt(n)` clamped to `[1, n]`.
+    /// Number of centroids / clusters, clamped to `[1, n]` at build time
+    /// (`n` = entries that enter the index). `IvfConfig::default()` is 100;
+    /// the lazy search path derives `⌊√node_count⌋ + 1`
+    /// (`src/index/search/alternate.rs`), not `√n`.
     pub nlist: usize,
     /// Number of nearest clusters to probe during search. Default: 10.
     pub nprobe: usize,
@@ -68,7 +71,14 @@ fn node_to_f32_slice(vector: &VectorRepresentations) -> Option<Vec<f32>> {
 /// The flattened `(id, bitset, vector)` view the builder clusters.
 type IvfEntries = Vec<(u128, FilterBitset, Vec<f32>)>;
 
-/// Collect the non-empty vectors of a node map for k-means.
+/// Collect the non-empty vectors of a node map for k-means, in `id` order.
+///
+/// `DashMap::iter` yields no stable order (it depends on shard layout and
+/// insertion history), and the seeded Forgy shuffle in [`IvfIndex::build_entries`]
+/// draws centroids **by position** from this Vec: `seed=42` fixes the RNG
+/// stream, not its input. Sorting here is what makes the build reproducible
+/// across processes (FIND-671; the recall@10 drift is recorded in
+/// `docs/user/operations/BENCHMARKS.md` §14).
 fn collect_entries(nodes: &dashmap::DashMap<u128, crate::index::graph::HnswNode>) -> IvfEntries {
     let mut entries: IvfEntries = Vec::new();
     for r in nodes.iter() {
@@ -82,6 +92,7 @@ fn collect_entries(nodes: &dashmap::DashMap<u128, crate::index::graph::HnswNode>
             entries.push((node.id, node.bitset.clone(), v));
         }
     }
+    entries.sort_unstable_by_key(|(id, _, _)| *id);
     entries
 }
 
@@ -395,7 +406,7 @@ impl IvfIndex {
     /// Format (all values little-endian):
     /// - nlist (u64)
     /// - nprobe (u64)
-    /// - distance_metric (u8: 0=Cosine, 1=Euclidean)
+    /// - distance_metric (u8: 0=Cosine, 1=Euclidean, 2=SparseDot)
     /// - Number of centroids (u64)
     /// - For each centroid: dim (u64), then dim × f32 values
     /// - Number of inverted lists (u64, = nlist)
@@ -487,9 +498,15 @@ impl IvfIndex {
         let nlist = read_u64(&mut cursor)? as usize;
         let nprobe = read_u64(&mut cursor)? as usize;
         let metric_byte = read_u8(&mut cursor)?;
+        // Symmetric with the tags `serialize_to_bytes` writes (0/1/2). An
+        // unknown tag is a corrupt image, not a Cosine index: the old
+        // `_ => Cosine` silently turned a SparseDot image (tag 2) into a
+        // Cosine one, rescoring every search after a reload (FIND-1129).
         let distance_metric = match metric_byte {
+            0 => DistanceMetric::Cosine,
             1 => DistanceMetric::Euclidean,
-            _ => DistanceMetric::Cosine,
+            2 => DistanceMetric::SparseDot,
+            _ => return None,
         };
 
         // Centroids
@@ -696,6 +713,68 @@ mod tests {
         assert_eq!(ivf.inverted_lists.len(), 4);
         let total: usize = ivf.inverted_lists.iter().map(|l| l.len()).sum();
         assert_eq!(total, 8);
+    }
+
+    /// FIND-671: the same node set inserted in opposite orders must build the
+    /// SAME IVF. `DashMap` iteration order is not stable across insertion
+    /// orders, and the seeded Forgy shuffle draws centroids by position from
+    /// `collect_entries`' output — `seed=42` fixes the RNG stream, not the
+    /// input order. Fails without the `sort_unstable_by_key` in `collect_entries`.
+    #[test]
+    fn ivf_build_is_deterministic_across_insert_orders() {
+        let n = 32u128;
+        let vectors: Vec<(u128, Vec<f32>)> = (0..n)
+            .map(|i| {
+                let angle = (i as f32) * std::f32::consts::TAU / (n as f32);
+                (i, vec![angle.cos(), angle.sin(), (i % 5) as f32])
+            })
+            .collect();
+        let forward = DashMap::new();
+        let reverse = DashMap::new();
+        for (id, v) in &vectors {
+            forward.insert(*id, node_with(*id, v.clone()));
+        }
+        for (id, v) in vectors.iter().rev() {
+            reverse.insert(*id, node_with(*id, v.clone()));
+        }
+
+        // The only input of the k-means must already be in id order for both.
+        for nodes in [&forward, &reverse] {
+            let ids: Vec<u128> = collect_entries(nodes)
+                .iter()
+                .map(|(id, _, _)| *id)
+                .collect();
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                ids, sorted,
+                "collect_entries must yield id-sorted entries (DashMap order is not stable)"
+            );
+        }
+
+        let config = IvfConfig {
+            nlist: 4,
+            nprobe: 2,
+            distance_metric: DistanceMetric::Cosine,
+        };
+        let a = IvfIndex::build(&forward, &config, 3).expect("homogeneous 3d batch");
+        let b = IvfIndex::build(&reverse, &config, 3).expect("homogeneous 3d batch");
+
+        assert_eq!(
+            a.centroids, b.centroids,
+            "centroids must not depend on the DashMap insertion order"
+        );
+        let list_ids = |idx: &IvfIndex| -> Vec<Vec<u128>> {
+            idx.inverted_lists
+                .iter()
+                .map(|list| list.iter().map(|e| e.id).collect())
+                .collect()
+        };
+        assert_eq!(
+            list_ids(&a),
+            list_ids(&b),
+            "cluster assignment must not depend on the DashMap insertion order"
+        );
     }
 
     // ── FIND-495: the dimension comes from the index, never from the batch ──
@@ -998,6 +1077,56 @@ mod tests {
         let bytes = ivf.serialize_to_bytes();
         let deser = IvfIndex::deserialize_from_bytes(&bytes).expect("deserialize");
         assert_eq!(deser.config.distance_metric, DistanceMetric::Euclidean);
+    }
+
+    /// FIND-1129: every tag `serialize_to_bytes` can write must come back as
+    /// the same metric. The old mapping (`_ => Cosine`) turned a SparseDot
+    /// image into a Cosine index on load, silently rescoring every search.
+    #[test]
+    fn test_ivf_serialize_roundtrips_every_metric() {
+        for metric in [
+            DistanceMetric::Cosine,
+            DistanceMetric::Euclidean,
+            DistanceMetric::SparseDot,
+        ] {
+            let ivf = IvfIndex {
+                centroids: Vec::new(),
+                inverted_lists: Vec::new(),
+                config: IvfConfig {
+                    nlist: 1,
+                    nprobe: 1,
+                    distance_metric: metric,
+                },
+            };
+            let bytes = ivf.serialize_to_bytes();
+            // Pin the WIRE tag, not just serialize↔deserialize self-consistency:
+            // a coordinated change of both mappings would still roundtrip while
+            // breaking the on-disk format. nlist (8) + nprobe (8) precede it.
+            let expected_tag = match metric {
+                DistanceMetric::Cosine => 0,
+                DistanceMetric::Euclidean => 1,
+                DistanceMetric::SparseDot => 2,
+            };
+            assert_eq!(bytes[16], expected_tag, "wire tag for {metric:?} changed");
+            let deser = IvfIndex::deserialize_from_bytes(&bytes).expect("roundtrip");
+            assert_eq!(
+                deser.config.distance_metric, metric,
+                "the metric tag must survive the roundtrip"
+            );
+        }
+    }
+
+    /// FIND-1129: an unknown metric tag means the image is invalid — it is
+    /// not a Cosine index in disguise.
+    #[test]
+    fn test_ivf_deserialize_rejects_unknown_metric_tag() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&0u64.to_le_bytes()); // nlist
+        buf.extend_from_slice(&0u64.to_le_bytes()); // nprobe
+        buf.push(3); // no writer emits this tag
+        buf.extend_from_slice(&0u64.to_le_bytes()); // centroid count
+        buf.extend_from_slice(&0u64.to_le_bytes()); // inverted list count
+        assert!(IvfIndex::deserialize_from_bytes(&buf).is_none());
     }
 
     // ── bitset filter tests ─────────────────────────────────────────

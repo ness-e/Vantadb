@@ -9,81 +9,48 @@ use super::types::*;
 use crate::error::{Error, Result};
 use crate::node::{FieldValue, SparseVector, UnifiedNode, VectorRepresentations};
 use twox_hash::XxHash3_128;
-use web_time::{SystemTime, UNIX_EPOCH};
+
+// Pure node-schema constants and helpers live in `crate::node::memory_schema`
+// so `executor` carries no dependency on `sdk` (breaks the `sdk <-> executor`
+// cycle). Re-exported here verbatim to keep all existing paths unchanged.
+#[allow(unused_imports)]
+pub use crate::node::memory_schema::project_relational_field;
+#[allow(unused_imports)]
+#[cfg(not(feature = "remote-inference"))]
+pub use crate::node::memory_schema::EMBED_STATUS_UNAVAILABLE;
+pub use crate::node::memory_schema::{
+    metadata_hash_bit, FIELD_CREATED_AT_MS, FIELD_EMBED_STATUS, FIELD_INVALID_AT_MS, FIELD_KEY,
+    FIELD_NAMESPACE, FIELD_PAYLOAD, FIELD_QUARANTINED_AT_MS, FIELD_SUPERSEDED_BY,
+    FIELD_UPDATED_AT_MS, FIELD_VALID_AT_MS, FIELD_VERSION,
+};
+pub(crate) use crate::node::memory_schema::{now_ms, validate_vector_dimension};
+#[allow(unused_imports)]
+#[cfg(feature = "remote-inference")]
+pub use crate::node::memory_schema::{EMBED_STATUS_FAILED, EMBED_STATUS_SYNTHETIC};
 
 const RESERVED_PREFIX: &str = "__vanta_";
-/// Internal field name used to store the namespace on a memory record node.
-pub const FIELD_NAMESPACE: &str = "__vanta_namespace";
-/// Internal field name used to store the record key on a memory record node.
-pub const FIELD_KEY: &str = "__vanta_key";
-/// Internal field name used to store the payload text on a memory record node.
-pub const FIELD_PAYLOAD: &str = "__vanta_payload";
-/// Internal field name storing the Unix-ms creation timestamp.
-pub const FIELD_CREATED_AT_MS: &str = "__vanta_created_at_ms";
-/// Internal field name storing the Unix-ms last-update timestamp.
-pub const FIELD_UPDATED_AT_MS: &str = "__vanta_updated_at_ms";
-/// Internal field name storing the monotonic version counter.
-pub const FIELD_VERSION: &str = "__vanta_version";
 /// Internal field name storing the optional Unix-ms expiry deadline.
 pub const FIELD_EXPIRES_AT_MS: &str = "__vanta_expires_at_ms";
-/// Internal field name storing the key of the record that supersedes this one (ADR-028).
-pub const FIELD_SUPERSEDED_BY: &str = "__vanta_superseded_by";
 /// Internal field name storing the Unix-ms timestamp when the supersession was recorded (ADR-028).
 pub const FIELD_SUPERSEDED_AT_MS: &str = "__vanta_superseded_at_ms";
-/// v2 (ADR-046 §D2): start of the validity window. Presence of this field also
-/// marks a node as v2 — a v1 node lacks it and normalizes `valid_at := created_at`.
-pub const FIELD_VALID_AT_MS: &str = "__vanta_valid_at_ms";
-/// v2 (ADR-046 §D2): end of the validity window (exclusive).
-pub const FIELD_INVALID_AT_MS: &str = "__vanta_invalid_at_ms";
 /// v2 (ADR-046 §D2): provenance class wire name (`Asserted`/`Derived`).
 pub const FIELD_CONFIDENCE_CLASS: &str = "__vanta_confidence_class";
 /// v2 (ADR-046 §D2): last successful re-validation timestamp.
 pub const FIELD_LAST_VALIDATED_AT_MS: &str = "__vanta_last_validated_at_ms";
 /// v2 (ADR-046 §D2): same-namespace derivation parent keys.
 pub const FIELD_DERIVED_FROM: &str = "__vanta_derived_from";
-/// v2 (ADR-046 §D5): quarantine entry timestamp (`Some` = quarantined).
-pub const FIELD_QUARANTINED_AT_MS: &str = "__vanta_quarantined_at_ms";
 /// v2 (ADR-046 §D5): stable quarantine reason code.
 pub const FIELD_QUARANTINE_REASON: &str = "__vanta_quarantine_reason";
 /// v2 (ADR-046 §D5): principal that applied the quarantine.
 pub const FIELD_QUARANTINED_BY: &str = "__vanta_quarantined_by";
 /// v2 (ADR-046 §D5): quarantine review deadline signal.
 pub const FIELD_QUARANTINE_REVIEW_DUE_MS: &str = "__vanta_quarantine_review_due_ms";
+/// v2 (MEMG-22): JSON-encoded map of field-level provenance (`field -> source`).
+pub const FIELD_PROPERTY_SOURCES: &str = "__vanta_property_sources";
 /// Internal `ext_metadata` key storing the sparse vector on a memory record
 /// node as interleaved `ListFloat` pairs (ADR-019). Kept out of the
 /// bincode-graph so old databases read missing keys as `None`.
 pub const SPARSE_VECTOR_EXT_KEY: &str = "__vanta_sparse_vector";
-/// FIND-485: why an `INSERT` with an auto-embedded `text` field ended up
-/// **without** a vector. Present only on degraded writes; **absent** means the
-/// auto-embedding never ran (explicit `VECTOR`, no `text`, or empty text).
-///
-/// Values: `failed` (provider errored — e.g. no provider reachable),
-/// `synthetic` (provider has no real model session, so the vector is not
-/// semantic) and `unavailable` (build without the `remote-inference` feature,
-/// so there is no provider at all).
-///
-/// A plain relational key so it round-trips through storage and every read
-/// surface that returns raw fields shows it (`vanta-cli query … --json` lists
-/// all of them); the error detail stays in the adjacent `tracing::warn!`.
-/// It is listed in `RESERVED_FIELDS`, so the SDK memory API keeps it out of
-/// `MemoryRecord.metadata`.
-///
-/// Applying an explicit `VECTOR` clears it (FIND-711): a node that now has a
-/// valid vector must not keep a stale degradation mark.
-pub const FIELD_EMBED_STATUS: &str = "__vanta_embed_status";
-/// FIND-485: [`FIELD_EMBED_STATUS`] value — the provider returned an error.
-#[cfg(feature = "remote-inference")]
-pub const EMBED_STATUS_FAILED: &str = "failed";
-/// FIND-485: [`FIELD_EMBED_STATUS`] value - the provider has no real model
-/// session, so the vector it produced is not semantic. Both write paths
-/// (`INSERT` and `INSERT MESSAGE`) **drop** it and mark the record
-/// (FIND-710: one policy, not two).
-#[cfg(feature = "remote-inference")]
-pub const EMBED_STATUS_SYNTHETIC: &str = "synthetic";
-/// FIND-485: [`FIELD_EMBED_STATUS`] value — the build has no `remote-inference`
-/// feature, so there is no provider at all.
-#[cfg(not(feature = "remote-inference"))]
-pub const EMBED_STATUS_UNAVAILABLE: &str = "unavailable";
 pub(crate) const EXPORT_SCHEMA_VERSION: u32 = 2;
 /// Layout marker of the derived (namespace + payload) index keys.
 ///
@@ -109,13 +76,6 @@ pub(crate) mod impl_sparse_index;
 pub(crate) mod impl_text_index;
 pub mod vector_types;
 
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 /// Deterministic node id for a memory record: `XxHash3_128(ns + "\0" + key)`.
 ///
 /// MEMG-03 (DIST-19 S6): the grafo↔memoria bridge. Every record projects to
@@ -127,26 +87,6 @@ pub fn memory_node_id(namespace: &str, key: &str) -> u128 {
     hasher.write(&[0]);
     hasher.write(key.as_bytes());
     hasher.finish_128()
-}
-
-/// Deterministic 64-bit metadata hash bit for Bloom-like filter matching.
-/// Uses 64-bit FNV-1a modulo 64.
-pub fn metadata_hash_bit(key: &str, val_repr: &str) -> usize {
-    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
-    const FNV_PRIME: u64 = 0x100000001b3;
-
-    let mut hash = FNV_OFFSET_BASIS;
-    for byte in key.as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash ^= b'=' as u64;
-    hash = hash.wrapping_mul(FNV_PRIME);
-    for byte in val_repr.as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    (hash % 64) as usize
 }
 
 /// Canonical string representation of a metadata `Value` for consistent hashing.
@@ -193,6 +133,27 @@ pub fn value_canonical_repr(v: &Value) -> String {
             format!("ld:{dts:?}")
         }
         Value::Null => "n:".to_string(),
+        // EGO-10: recursive over the scalar reprs (never `Debug`): f64 equality
+        // treats `-0.0 == 0.0` and the scalar arm normalizes the signed zero on
+        // purpose, so a Debug-based repr would hash equal maps differently and
+        // drop hits on the cold path. Length prefixes keep it unambiguous.
+        Value::Map(map) => {
+            let mut repr = String::from("m:");
+            for (key, value) in map {
+                repr.push_str(&format!("{}:{key}", key.len()));
+                let nested = value_canonical_repr(value);
+                repr.push_str(&format!("{}:{nested}", nested.len()));
+            }
+            repr
+        }
+        Value::Array(items) => {
+            let mut repr = String::from("a:");
+            for value in items {
+                let nested = value_canonical_repr(value);
+                repr.push_str(&format!("{}:{nested}", nested.len()));
+            }
+            repr
+        }
     }
 }
 
@@ -217,22 +178,6 @@ pub(crate) fn iql_table_name_for_namespace(namespace: &str) -> String {
         out.insert(0, '_');
     }
     out
-}
-
-/// Validate a vector dimension against the dimension established by the
-/// vector index (`expected = None` → the index holds no vector yet, so
-/// there is nothing to validate against).
-///
-/// FIND-411: a vector index holds vectors of **one** dimension. A vector
-/// (or a query vector) of a different length used to be accepted and then
-/// scored as a *perfect* match — the distance kernels returned `0.0` for two
-/// vectors of different lengths, which is the best possible Euclidean
-/// score. The mismatch is now rejected at the entry point.
-pub(crate) fn validate_vector_dimension(expected: Option<usize>, got: usize) -> Result<()> {
-    match expected {
-        Some(expected) if expected != got => Err(Error::dimension_mismatch(expected, got)),
-        _ => Ok(()),
-    }
 }
 
 pub(crate) fn validate_namespace(namespace: &str) -> Result<()> {
@@ -298,6 +243,108 @@ pub(crate) fn validate_metadata(metadata: &MemoryMetadata) -> Result<()> {
     Ok(())
 }
 
+/// Hard caps for `property_sources` (MEMG-22 adversarial hardening).
+const MAX_PROPERTY_SOURCES_ENTRIES: usize = 256;
+const MAX_PROPERTY_SOURCE_KEY_BYTES: usize = 256;
+const MAX_PROPERTY_SOURCE_VALUE_BYTES: usize = 1024;
+
+/// Validate field-level provenance entries (`property_sources`, MEMG-22).
+/// Rejects unbounded maps, empty or oversized keys/values, and embedded NUL
+/// bytes using the same `Error::Validation` variant as [`validate_metadata`].
+pub(crate) fn validate_property_sources(
+    map: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    if map.len() > MAX_PROPERTY_SOURCES_ENTRIES {
+        return Err(Error::Validation {
+            field: "property_sources".into(),
+            reason: format!(
+                "property_sources has {} entries; maximum is {MAX_PROPERTY_SOURCES_ENTRIES}",
+                map.len()
+            ),
+        });
+    }
+    for (key, value) in map {
+        if key.is_empty() {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: "property_sources key must not be empty".into(),
+            });
+        }
+        if key.len() > MAX_PROPERTY_SOURCE_KEY_BYTES {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: format!(
+                    "property_sources key '{}' exceeds {MAX_PROPERTY_SOURCE_KEY_BYTES} bytes",
+                    key.chars().take(32).collect::<String>()
+                ),
+            });
+        }
+        if key.as_bytes().contains(&0) {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: "property_sources key must not contain NUL bytes".into(),
+            });
+        }
+        if value.len() > MAX_PROPERTY_SOURCE_VALUE_BYTES {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: format!(
+                    "property_sources value for key '{}' exceeds {MAX_PROPERTY_SOURCE_VALUE_BYTES} bytes",
+                    key
+                ),
+            });
+        }
+        if value.as_bytes().contains(&0) {
+            return Err(Error::Validation {
+                field: "property_sources".into(),
+                reason: format!(
+                    "property_sources value for key '{}' must not contain NUL bytes",
+                    key
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate a **filter** metadata map (FIND-180).
+///
+/// Same checks as [`validate_metadata`], plus: `$`-prefixed keys are reserved
+/// for filter operators (`$or`, `$eq`, ...) and are rejected here so a filter
+/// such as `{"$or": [...]}` can never be read as a metadata field name (the
+/// silent no-match bug this guard exists for). Metadata *writes* keep
+/// accepting such keys ([`validate_metadata`] is unchanged): the reservation
+/// is about filter syntax, not stored data.
+pub(crate) fn validate_filter_metadata(metadata: &MemoryMetadata) -> Result<()> {
+    validate_metadata(metadata)?;
+    if let Some(key) = metadata.keys().find(|key| key.starts_with('$')) {
+        return Err(Error::Validation {
+            field: "filters".into(),
+            reason: format!(
+                "filter key '{key}' is reserved for filter operators; operator groups like \
+                 $or are only supported where documented (memory list/count/delete)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Reject `$`-prefixed field names in a flat filter (FIND-180): they are
+/// operator syntax, never metadata fields, so evaluating them would silently
+/// match nothing.
+pub(crate) fn validate_filter_ops(filter_ops: &crate::sdk::types::MemoryFilter) -> Result<()> {
+    if let Some(item) = filter_ops.iter().find(|item| item.field.starts_with('$')) {
+        return Err(Error::Validation {
+            field: "filter_ops".into(),
+            reason: format!(
+                "filter field '{}' is reserved for filter operators",
+                item.field
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// `FIND-830`: the derived keys carried the record key in clear — an `ls` of
 /// the backend read which record (and, through the payload index, with which
 /// payload) each entry belonged to. The record key now travels as the same
@@ -347,6 +394,8 @@ pub(crate) fn is_scalar_indexable(value: &Value) -> bool {
             | Value::ListFloat(_)
             | Value::ListBool(_)
             | Value::ListDateTime(_)
+            | Value::Map(_)
+            | Value::Array(_)
     )
 }
 
@@ -378,6 +427,10 @@ pub(crate) fn encoded_scalar_value(value: &Value) -> Result<Vec<u8>> {
         | Value::ListDateTime(_) => Err(Error::Validation {
             field: "value".into(),
             reason: "Cannot encode list value as scalar index key".into(),
+        }),
+        Value::Map(_) | Value::Array(_) => Err(Error::Validation {
+            field: "value".into(),
+            reason: "Cannot encode composite value as scalar index key".into(),
         }),
         Value::Null => Ok(b"n:".to_vec()),
     }
@@ -443,6 +496,35 @@ pub(crate) fn get_string_list_field(fields: &Fields, key: &str) -> Option<Vec<St
     match fields.get(key) {
         Some(Value::ListString(values)) => Some(values.clone()),
         _ => None,
+    }
+}
+
+fn get_property_sources_field(
+    fields: &Fields,
+    key: &str,
+    node_id: u128,
+) -> std::collections::BTreeMap<String, String> {
+    match fields.get(key) {
+        None => std::collections::BTreeMap::new(),
+        Some(Value::String(json)) => match serde_json::from_str(json) {
+            Ok(map) => map,
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %node_id,
+                    error = %err,
+                    "corrupt property_sources payload ignored during read"
+                );
+                std::collections::BTreeMap::new()
+            }
+        },
+        Some(other) => {
+            tracing::warn!(
+                node_id = %node_id,
+                value_type = ?other,
+                "corrupt property_sources payload (expected string) ignored during read"
+            );
+            std::collections::BTreeMap::new()
+        }
     }
 }
 
@@ -560,6 +642,7 @@ pub(crate) const RESERVED_FIELDS: &[&str] = &[
     FIELD_QUARANTINE_REASON,
     FIELD_QUARANTINED_BY,
     FIELD_QUARANTINE_REVIEW_DUE_MS,
+    FIELD_PROPERTY_SOURCES,
     SPARSE_VECTOR_EXT_KEY,
     FIELD_EMBED_STATUS,
 ];
@@ -631,6 +714,7 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
     let quarantine_reason = get_string_field(&fields, FIELD_QUARANTINE_REASON);
     let quarantined_by = get_string_field(&fields, FIELD_QUARANTINED_BY);
     let quarantine_review_due_ms = get_u64_field(&fields, FIELD_QUARANTINE_REVIEW_DUE_MS);
+    let property_sources = get_property_sources_field(&fields, FIELD_PROPERTY_SOURCES, node.id);
 
     let reserved_started = crate::storage::engine::probe::start(probe_on);
     for reserved in RESERVED_FIELDS {
@@ -692,6 +776,7 @@ fn memory_record_from_node_inner(node: &UnifiedNode, apply_lazy_ttl: bool) -> Op
         quarantine_reason,
         quarantined_by,
         quarantine_review_due_ms,
+        property_sources,
     })
 }
 
@@ -705,6 +790,7 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
     let metadata = std::mem::take(&mut record.metadata);
     let vector = record.vector.take();
     let sparse_vector = std::mem::take(&mut record.sparse_vector);
+    let property_sources = std::mem::take(&mut record.property_sources);
 
     let mut node = UnifiedNode::new(record.node_id);
     node.set_field(FIELD_NAMESPACE, FieldValue::String(namespace.clone()));
@@ -779,6 +865,20 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
             FieldValue::Int(review_due as i64),
         );
     }
+    if !property_sources.is_empty() {
+        match serde_json::to_string(&property_sources) {
+            Ok(json) => {
+                node.set_field(FIELD_PROPERTY_SOURCES, FieldValue::String(json));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    node_id = %record.node_id,
+                    error = %err,
+                    "failed to serialize property_sources map"
+                );
+            }
+        }
+    }
 
     // Populate Bloom-like FilterBitset for multi-tenant and equality filtering
     node.bitset.set_bit(metadata_hash_bit("__ns__", &namespace));
@@ -809,6 +909,7 @@ pub fn memory_record_to_node_owned(mut record: MemoryRecord) -> (UnifiedNode, Me
     record.metadata = metadata;
     record.vector = vector;
     record.sparse_vector = sparse_vector;
+    record.property_sources = property_sources;
 
     (node, record)
 }
@@ -839,6 +940,7 @@ pub fn export_line_from_record(record: MemoryRecord) -> MemoryExportLine {
         quarantine_reason: record.quarantine_reason,
         quarantined_by: record.quarantined_by,
         quarantine_review_due_ms: record.quarantine_review_due_ms,
+        property_sources: record.property_sources,
     }
 }
 
@@ -943,6 +1045,12 @@ pub fn record_from_export_line(line: MemoryExportLine) -> Result<MemoryRecord> {
             line.quarantine_review_due_ms,
         )
     };
+    let property_sources = if is_v1 {
+        std::collections::BTreeMap::new()
+    } else {
+        line.property_sources
+    };
+    validate_property_sources(&property_sources)?;
 
     validate_confidence_fields(confidence_class, &derived_from, confidence)?;
     if let Some(invalid_at) = invalid_at_ms {
@@ -986,6 +1094,7 @@ pub fn record_from_export_line(line: MemoryExportLine) -> Result<MemoryRecord> {
         quarantine_reason,
         quarantined_by,
         quarantine_review_due_ms,
+        property_sources,
     })
 }
 
@@ -1060,10 +1169,109 @@ pub(crate) fn matches_advanced_filters(
     })
 }
 
+/// Does a record satisfy an OR-of-AND-clauses group? (FIND-180)
+///
+/// Reuses [`matches_advanced_filters`] for every branch, so OR and AND share
+/// one comparison implementation (parity by construction). Cost is
+/// O(branches × items × records) with short-circuit on the first matching
+/// branch (`Iterator::any`) and on the first failing item inside a branch
+/// (`Iterator::all`) — the same post-filter path as the flat filter, no index.
+pub(crate) fn matches_filter_any(
+    record: &MemoryRecord,
+    filter_any: &crate::sdk::types::FilterAny,
+) -> bool {
+    filter_any
+        .branches()
+        .iter()
+        .any(|branch| matches_advanced_filters(record, branch))
+}
+
+/// Combined filter decision for a list/count/delete request (FIND-180): the
+/// flat filter (`filter_ops`, else the legacy `filters`) ANDed with the
+/// optional `$or` group.
+#[allow(deprecated)]
+pub(crate) fn matches_list_filters(
+    record: &MemoryRecord,
+    options: &crate::sdk::types::MemoryListOptions,
+    filter_any: Option<&crate::sdk::types::FilterAny>,
+) -> bool {
+    let flat = match &options.filter_ops {
+        Some(ops) => matches_advanced_filters(record, ops),
+        None => matches_memory_filters(record, &options.filters),
+    };
+    flat && filter_any.is_none_or(|any| matches_filter_any(record, any))
+}
+
 #[cfg(test)]
 #[allow(missing_docs)]
 mod tests {
     use super::*;
+
+    /// EGO-10 (review r1): the composite repr must respect `Value` equality.
+    /// `Value::Float(-0.0) == Value::Float(0.0)` is true, and the scalar arm
+    /// normalizes the signed zero; a `Debug`-based composite repr would hash
+    /// them differently and the bloom pre-filter would drop the hit on a cold
+    /// read. Same map, one with `-0.0`: same repr, by construction.
+    #[test]
+    fn test_value_canonical_repr_normalizes_signed_zero_in_composites() {
+        let pos = Value::Map(std::collections::BTreeMap::from([(
+            "x".to_string(),
+            Value::Float(0.0),
+        )]));
+        let neg = Value::Map(std::collections::BTreeMap::from([(
+            "x".to_string(),
+            Value::Float(-0.0),
+        )]));
+        assert_eq!(pos, neg, "f64 equality treats the signed zeros as equal");
+        assert_eq!(
+            value_canonical_repr(&pos),
+            value_canonical_repr(&neg),
+            "equal values must have equal canonical reprs"
+        );
+        let pos = Value::Array(vec![Value::Float(0.0)]);
+        let neg = Value::Array(vec![Value::Float(-0.0)]);
+        assert_eq!(value_canonical_repr(&pos), value_canonical_repr(&neg));
+        // And distinct composites stay distinct (no separator ambiguity).
+        let a = Value::Array(vec![Value::String("1:s:a".into())]);
+        let b = Value::Array(vec![Value::String("a".into()), Value::Int(1)]);
+        assert_ne!(value_canonical_repr(&a), value_canonical_repr(&b));
+    }
+
+    #[test]
+    fn test_field_value_canonical_repr_matches_value_canonical_repr() {
+        let dt: jiff::Timestamp = "2024-05-01T12:00:00.123456Z".parse().unwrap();
+        let samples = vec![
+            FieldValue::String("hello".into()),
+            FieldValue::Int(-42),
+            FieldValue::Float(0.0),
+            FieldValue::Float(-0.0),
+            FieldValue::Float(1.5),
+            FieldValue::Bool(true),
+            FieldValue::Bool(false),
+            FieldValue::DateTime(dt),
+            FieldValue::ListString(vec!["a".into(), "b".into()]),
+            FieldValue::ListInt(vec![1, -2]),
+            FieldValue::ListFloat(vec![0.0, -0.0, 2.5]),
+            FieldValue::ListBool(vec![true, false]),
+            FieldValue::ListDateTime(vec![dt]),
+            FieldValue::Null,
+            FieldValue::Map(std::collections::BTreeMap::from([
+                ("k".into(), FieldValue::Float(-0.0)),
+                ("n".into(), FieldValue::Array(vec![FieldValue::Int(7)])),
+            ])),
+            FieldValue::Array(vec![
+                FieldValue::String("1:s:a".into()),
+                FieldValue::DateTime(dt),
+            ]),
+        ];
+        for fv in samples {
+            assert_eq!(
+                crate::node::memory_schema::field_value_canonical_repr(&fv),
+                value_canonical_repr(&Value::from(fv.clone())),
+                "canonical repr diverged for {fv:?}"
+            );
+        }
+    }
 
     #[test]
     fn test_parse_term_stats_key_valid() {
@@ -1133,7 +1341,7 @@ mod tests {
         assert_eq!(result, None);
     }
 
-    // ΓöÇΓöÇΓöÇ now_ms ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── now_ms ────────────────────────────────────────────────
 
     #[test]
     fn test_now_ms_non_zero() {
@@ -1144,7 +1352,7 @@ mod tests {
         );
     }
 
-    // ΓöÇΓöÇΓöÇ memory_node_id ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── memory_node_id ────────────────────────────────────────
 
     #[test]
     fn test_memory_node_id_deterministic() {
@@ -1182,7 +1390,7 @@ mod tests {
         );
     }
 
-    // ΓöÇΓöÇΓöÇ validate_namespace ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── validate_namespace ────────────────────────────────────
 
     #[test]
     fn test_validate_namespace_empty() {
@@ -1213,7 +1421,7 @@ mod tests {
         assert!(validate_namespace("default").is_ok());
     }
 
-    // ΓöÇΓöÇΓöÇ validate_key ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── validate_key ──────────────────────────────────────────
 
     #[test]
     fn test_validate_key_empty() {
@@ -1238,10 +1446,10 @@ mod tests {
     fn test_validate_key_valid() {
         assert!(validate_key("hello_world").is_ok());
         assert!(validate_key("a").is_ok());
-        assert!(validate_key("Σ╜áσÑ╜").is_ok());
+        assert!(validate_key("你好").is_ok());
     }
 
-    // ΓöÇΓöÇΓöÇ validate_metadata ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── validate_metadata ─────────────────────────────────────
 
     #[test]
     fn test_validate_metadata_reserved_prefix() {
@@ -1267,7 +1475,34 @@ mod tests {
         assert!(validate_metadata(&MemoryMetadata::new()).is_ok());
     }
 
-    // ΓöÇΓöÇΓöÇ namespace_index_key / namespace_index_prefix ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    #[test]
+    fn validate_filter_metadata_rejects_dollar_keys_but_metadata_writes_do_not() {
+        // FIND-180: `$`-keys are operator syntax in FILTERS (never field
+        // names) but stay storable metadata (no breaking change on writes).
+        let mut meta = MemoryMetadata::new();
+        meta.insert("$or".into(), Value::String("x".into()));
+        assert!(
+            validate_metadata(&meta).is_ok(),
+            "metadata writes keep accepting $ keys"
+        );
+        let err = validate_filter_metadata(&meta).expect_err("filters reject $ keys");
+        assert!(
+            matches!(err, Error::Validation { ref field, .. } if field == "filters"),
+            "got {err:?}"
+        );
+
+        let ops = vec![MemoryFilterItem {
+            field: "$or".into(),
+            op: FilterOp::Eq,
+            value: Value::String("x".into()),
+        }];
+        assert!(
+            validate_filter_ops(&ops).is_err(),
+            "filter_ops rejects $ field names"
+        );
+    }
+
+    // ─── namespace_index_key / namespace_index_prefix ──────────
 
     #[test]
     fn test_namespace_index_key_format() {
@@ -1293,7 +1528,7 @@ mod tests {
         assert_eq!(prefix, b"myns\0");
     }
 
-    // ΓöÇΓöÇΓöÇ encoded_scalar_value ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── encoded_scalar_value ──────────────────────────────────
 
     #[test]
     fn test_encoded_scalar_value_string() {
@@ -1342,7 +1577,7 @@ mod tests {
         assert!(encoded_scalar_value(&Value::ListDateTime(vec![])).is_err());
     }
 
-    // ΓöÇΓöÇΓöÇ payload_index_prefix / payload_index_key ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── payload_index_prefix / payload_index_key ──────────────
 
     #[test]
     fn test_payload_index_prefix_string() {
@@ -1379,7 +1614,7 @@ mod tests {
         );
     }
 
-    // ΓöÇΓöÇΓöÇ node_id_bytes / decode_node_id ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── node_id_bytes / decode_node_id ────────────────────────
 
     #[test]
     fn test_node_id_roundtrip() {
@@ -1403,7 +1638,7 @@ mod tests {
         assert_eq!(decode_node_id(&bytes), Some(0));
     }
 
-    // ΓöÇΓöÇΓöÇ get_string_field / get_u64_field ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── get_string_field / get_u64_field ──────────────────────
 
     #[test]
     fn test_get_string_field_present() {
@@ -1452,7 +1687,7 @@ mod tests {
         assert_eq!(get_u64_field(&fields, "name"), None);
     }
 
-    // ΓöÇΓöÇΓöÇ memory_record_from_node ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── memory_record_from_node ───────────────────────────────
 
     fn make_memory_node(id: u128, namespace: &str, key: &str) -> UnifiedNode {
         use crate::node::FieldValue;
@@ -1624,7 +1859,7 @@ mod tests {
         assert_eq!(record.expires_at_ms, Some(0));
     }
 
-    // ΓöÇΓöÇΓöÇ memory_record_to_node_owned ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── memory_record_to_node_owned ───────────────────────────
 
     #[test]
     fn test_memory_record_to_node_owned_roundtrip() {
@@ -1718,7 +1953,7 @@ mod tests {
         assert_eq!(node.vector, expected);
     }
 
-    // ΓöÇΓöÇΓöÇ export_line_from_record / record_from_export_line ΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── export_line_from_record / record_from_export_line ─────
 
     #[test]
     fn test_export_line_roundtrip() {
@@ -1870,6 +2105,7 @@ mod tests {
             quarantine_reason: Some("unreviewed_import".into()),
             quarantined_by: Some("system:test".into()),
             quarantine_review_due_ms: Some(9999),
+            property_sources: std::collections::BTreeMap::new(),
         };
         let record = record_from_export_line(line).expect("v2 line imports");
         assert_eq!(record.valid_at_ms, 1200);
@@ -1978,6 +2214,7 @@ mod tests {
             quarantine_reason: Some("explicit_write".into()),
             quarantined_by: Some("system:dream_promote".into()),
             quarantine_review_due_ms: Some(9999),
+            property_sources: std::collections::BTreeMap::new(),
         };
         let (node, _) = memory_record_to_node_owned(record.clone());
         assert_eq!(
@@ -2184,7 +2421,7 @@ mod tests {
         assert_eq!(record.superseded_at_ms, None);
     }
 
-    // ΓöÇΓöÇΓöÇ matches_memory_filters ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ─── matches_memory_filters ────────────────────────────────
 
     #[test]
     fn test_matches_memory_filters_exact() {
@@ -2272,7 +2509,7 @@ mod tests {
         assert!(!matches_memory_filters(&record, &bad));
     }
 
-    // ΓöÇΓöÇ matches_advanced_filters ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+    // ── matches_advanced_filters ──────────────────────────────────────────────
 
     fn make_record_with_meta(pairs: &[(&str, Value)]) -> MemoryRecord {
         let mut record = MemoryRecord {
@@ -2587,5 +2824,121 @@ mod tests {
                 "dims inválidas deben devolver None, no saturar silencioso"
             );
         }
+    }
+
+    // ── FilterAny: evaluación por rama y paridad AND↔OR (FIND-180) ──────────
+
+    fn eq_filter(field: &str, value: Value) -> crate::sdk::types::MemoryFilter {
+        vec![crate::sdk::types::MemoryFilterItem {
+            field: field.into(),
+            op: crate::sdk::types::FilterOp::Eq,
+            value,
+        }]
+    }
+
+    #[test]
+    fn filter_any_matches_the_union_of_its_branches() {
+        use crate::sdk::types::FilterAny;
+        let r = make_record_with_meta(&[
+            ("kind", Value::String("note".into())),
+            ("lang", Value::String("en".into())),
+        ]);
+
+        let note = eq_filter("kind", Value::String("note".into()));
+        let task = eq_filter("kind", Value::String("task".into()));
+        let en = eq_filter("lang", Value::String("en".into()));
+
+        assert!(matches_filter_any(&r, &FilterAny::Any(vec![note])));
+        assert!(!matches_filter_any(&r, &FilterAny::Any(vec![task.clone()])));
+        assert!(
+            matches_filter_any(&r, &FilterAny::Any(vec![task, en])),
+            "any branch may match"
+        );
+        assert!(
+            !matches_filter_any(
+                &r,
+                &FilterAny::Any(vec![
+                    eq_filter("kind", Value::String("task".into())),
+                    eq_filter("lang", Value::String("es".into())),
+                ])
+            ),
+            "no branch matches -> whole group is false"
+        );
+    }
+
+    #[test]
+    fn filter_any_branch_must_match_the_whole_and_clause() {
+        use crate::sdk::types::FilterAny;
+        let r = make_record_with_meta(&[("kind", Value::String("note".into()))]);
+        // kind=note AND lang=en: first item matches, second does not.
+        let branch = vec![
+            crate::sdk::types::MemoryFilterItem {
+                field: "kind".into(),
+                op: crate::sdk::types::FilterOp::Eq,
+                value: Value::String("note".into()),
+            },
+            crate::sdk::types::MemoryFilterItem {
+                field: "lang".into(),
+                op: crate::sdk::types::FilterOp::Eq,
+                value: Value::String("en".into()),
+            },
+        ];
+        assert!(
+            !matches_filter_any(&r, &FilterAny::Any(vec![branch])),
+            "a branch is AND: one failing item falsifies the branch"
+        );
+    }
+
+    #[test]
+    fn filter_any_single_branch_is_exactly_the_flat_and_filter() {
+        // AND↔OR parity: Any([A]) ≡ A and Any([A,B]) ≡ A || B for the same
+        // branches, because both sides share matches_advanced_filters.
+        use crate::sdk::types::FilterAny;
+        let r = make_record_with_meta(&[
+            ("kind", Value::String("note".into())),
+            ("score", Value::Int(50)),
+        ]);
+        let branches = vec![
+            eq_filter("kind", Value::String("note".into())),
+            eq_filter("score", Value::Int(50)),
+            eq_filter("kind", Value::String("task".into())),
+        ];
+        for b in &branches {
+            assert_eq!(
+                matches_filter_any(&r, &FilterAny::Any(vec![b.clone()])),
+                matches_advanced_filters(&r, b),
+                "a one-branch OR is the AND clause itself"
+            );
+        }
+        assert_eq!(
+            matches_filter_any(&r, &FilterAny::Any(branches.clone())),
+            branches.iter().any(|b| matches_advanced_filters(&r, b)),
+            "OR is exactly the union of AND decisions"
+        );
+    }
+
+    #[test]
+    fn matches_list_filters_ands_flat_filter_with_or_group() {
+        use crate::sdk::types::{FilterAny, MemoryListOptions};
+        let r = make_record_with_meta(&[
+            ("kind", Value::String("note".into())),
+            ("lang", Value::String("en".into())),
+        ]);
+        let mut options = MemoryListOptions {
+            limit: 10,
+            ..Default::default()
+        };
+        options.filter_ops = Some(eq_filter("kind", Value::String("note".into())));
+
+        // flat AND group both match
+        let any_en = FilterAny::Any(vec![eq_filter("lang", Value::String("en".into()))]);
+        assert!(matches_list_filters(&r, &options, Some(&any_en)));
+
+        // flat matches, OR group does not → AND fails
+        let any_es = FilterAny::Any(vec![eq_filter("lang", Value::String("es".into()))]);
+        assert!(!matches_list_filters(&r, &options, Some(&any_es)));
+
+        // no OR group → exactly the flat decision
+        assert!(matches_list_filters(&r, &options, None));
     }
 }

@@ -8,8 +8,73 @@ on:
     branches: [main]
 
 jobs:
+  # FIND-1115: la puerta mide el commit que release-plz va a TAGGEAR, que no
+  # siempre es `github.sha`. `release-plz release` (release-plz_core
+  # command/release.rs, `should_release`): HEAD -> PRs asociados -> el primero
+  # cuya rama empieza por `release-plz-` -> ULTIMO commit de ese PR, y hace
+  # checkout de el para tagear SOLO si es ancestro de HEAD. Con
+  # `release_always = false` (release-plz.toml:11) y sin PR de release asociado,
+  # release-plz no publica nada. Este job replica esa decision con las mismas
+  # llamadas de API para que el gate mida exactamente lo que se publica.
+  resolve-release-target:
+    name: Resolve the commit release-plz will tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # `GET /commits/{sha}/pulls` y `GET /pulls/{n}/commits` son "Pull requests" read.
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      wait: ${{ steps.resolve.outputs.wait }}
+    steps:
+      - name: Mirror release-plz's target resolution
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          PR=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" \
+                 --jq '[.[] | select(.head.ref | startswith("release-plz-"))] | first | .number // empty')
+          SHA="${HEAD_SHA}"
+          WAIT=false
+          if [ -n "${PR}" ]; then
+            # Hay release pendiente: el gate espera veredicto (ci-gate.yml).
+            WAIT=true
+            # per_page=100: superset of release-plz's unpaginated GET (default 30);
+            # the LAST commit of the PR is the one it checks out to tag.
+            PR_LAST=$(gh api "repos/${REPO}/pulls/${PR}/commits?per_page=100" --jq 'last.sha')
+            if [ -n "${PR_LAST}" ] && [ "${PR_LAST}" != "${HEAD_SHA}" ]; then
+              STATUS=$(gh api "repos/${REPO}/compare/${PR_LAST}...${HEAD_SHA}" --jq .status)
+              case "${STATUS}" in
+                ahead|identical) SHA="${PR_LAST}" ;;
+                *) echo "::warning::release PR #${PR} last commit ${PR_LAST} is not an ancestor of ${HEAD_SHA} (compare: ${STATUS}); release-plz will tag HEAD" ;;
+              esac
+            fi
+            echo "Release pending (PR #${PR}): gating ${SHA}"
+          else
+            echo "No release-plz PR associated with ${HEAD_SHA}: release-plz skips with release_always=false. Gating HEAD without waiting."
+          fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "wait=${WAIT}" >> "$GITHUB_OUTPUT"
+
+  ci-gate:
+    name: Release commit is green
+    needs: [resolve-release-target]
+    uses: ./.github/workflows/ci-gate.yml
+    permissions:
+      checks: read
+      contents: read
+    with:
+      sha: ${{ needs.resolve-release-target.outputs.sha }}
+      wait: ${{ needs.resolve-release-target.outputs.wait == 'true' }}
+
   release-plz-release:
     name: Release-plz release
+    # FIND-1115: no se tagea ni publica sin veredicto de CI sobre el commit del tag.
+    needs: [ci-gate]
     runs-on: ubuntu-latest
     # 45 min, same rationale as release-plz-pr: `cargo publish --verify`
     # compiles the crate (ONNX Runtime, arrow, simsimd) on the same 7GB
@@ -108,7 +173,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: "22"
       - name: Run release-plz
         id: release-plz
         uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5.139
@@ -119,6 +184,7 @@ jobs:
       - name: Sync workspace version across monorepo manifests on Release PR branch
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || github.token }}
+          PRS_CREATED: ${{ steps.release-plz.outputs.prs_created }}
         run: |
           set -euo pipefail
           git fetch origin
@@ -130,9 +196,27 @@ jobs:
           # Ademas la seleccion es determinista: se ordena por createdAt
           # descendente y se toma el PR abierto mas reciente (no el [0]
           # arbitrario que devuelva la API).
-          PR_BRANCH=$(gh pr list --state open --base main --json headRefName,createdAt --jq '[.[] | select(.headRefName | test("^release-plz-[0-9]{4}-"))] | sort_by(.createdAt) | reverse | .[0].headRefName // empty')
+          # FIND-449/AUD-13 / FIND-1169: release-plz puede legítimamente no abrir PR
+          # (`prs_created != 'true'`), en cuyo caso el skip es normal y emite `::notice::`.
+          # Si `prs_created == 'true'` pero tras 3 intentos el selector sigue vacío,
+          # es un fallo real de sincronización y corta con `exit 1`.
+          PR_BRANCH=""
+          for attempt in 1 2 3; do
+            PR_BRANCH=$(gh pr list --state open --base main --json headRefName,createdAt --jq '[.[] | select(.headRefName | test("^release-plz-[0-9]{4}-"))] | sort_by(.createdAt) | reverse | .[0].headRefName // empty')
+            if [ -n "$PR_BRANCH" ]; then
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Attempt $attempt/3: no open release-plz PR yet; retrying in 10s..."
+              sleep 10
+            fi
+          done
           if [ -z "$PR_BRANCH" ]; then
-            echo "No open release-plz PR branch found; skipping manifest sync."
+            if [ "${PRS_CREATED:-}" = "true" ]; then
+              echo "::error::release-plz reported prs_created=true, but no open release-plz PR matched ^release-plz-[0-9]{4}- after 3 attempts; failing instead of skipping manifest sync."
+              exit 1
+            fi
+            echo "::notice::No open release-plz PR found (prs_created=${PRS_CREATED:-unset}); skipping manifest sync (nothing to release)."
             exit 0
           fi
           echo "Checking out Release PR branch: $PR_BRANCH"
@@ -141,7 +225,43 @@ jobs:
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
+            # Explicit targets only: this is exactly the set of paths
+            # `sync-workspace-version.mjs --write` can modify (its
+            # buildTargetSpecs list + the gen-surface-manifest/gen-index
+            # regenerations). If a target is added there, add it here too.
+            git add -- \
+              Cargo.toml \
+              fuzz/Cargo.lock \
+              server.json \
+              release-manifest.json \
+              vantadb/ts/package.json \
+              vantadb/ts/package-lock.json \
+              vantadb/native/Cargo.toml \
+              vantadb/native/Cargo.lock \
+              docs/api/openapi.yaml \
+              docs/api/MCP.md \
+              docs/api/SURFACE_MANIFEST.md \
+              docs/index.md \
+              docs/api/index.md \
+              docs/specs/index.md \
+              docs/user/index.md \
+              docs/dev/architecture/adr/README.md \
+              llms.txt \
+              integrations/crewai/pyproject.toml \
+              integrations/dspy/pyproject.toml \
+              integrations/haystack/pyproject.toml \
+              integrations/langchain/pyproject.toml \
+              integrations/letta/pyproject.toml \
+              integrations/llamaindex/pyproject.toml \
+              integrations/mem0/pyproject.toml \
+              integrations/ollama/pyproject.toml \
+              integrations/openai/pyproject.toml \
+              providers/openai/Cargo.toml \
+              providers/openai/Cargo.lock \
+              providers/ollama/Cargo.toml \
+              providers/ollama/Cargo.lock \
+              providers/litellm/Cargo.toml \
+              providers/litellm/Cargo.lock
             NEW_VER=$(node -e 'const fs=require("fs");const m=fs.readFileSync("Cargo.toml","utf8").match(/\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);console.log(m[1]);')
             git commit -m "chore(release): sync monorepo surface manifests to v${NEW_VER}"
             # The checkout uses persist-credentials: false (RULES: least
@@ -195,13 +315,12 @@ jobs:
           fi
           echo "Fanning out on tag $TAG"
           gh workflow run release-wheels.yml -R "${{ github.repository }}" --ref "$TAG"
-          gh workflow run release-npm-wasm.yml -R "${{ github.repository }}" --ref "$TAG" -f package=both
-          # FIND-977 (decision del owner: opcion A): el binding nativo publica con
-          # el tren. Su matriz esta restaurada a las 7 entradas de `napi.targets` y
-          # el step `Verify all targets present` se rehusa a publicar recortado.
-          gh workflow run release-npm-node.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
-          # PRE-PUB lanes manuales (dispatch): al lanzar, reactivar estas 3 lineas.
-          # gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
-          # gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
+          # JS-01E: un solo workflow npm publica el paquete unico `vantadb`
+          # (wasm + matriz nativa 7x + un publish). El gate `Verify all targets
+          # present` se rehusa a publicar la matriz recortada.
+          gh workflow run release-npm.yml -R "${{ github.repository }}" --ref "$TAG" -f publish=true
+          # DIST-18 (2026-12-27, owner decision A4): fan-out reactivated for adapters, providers, and binaries.
+          gh workflow run release-adapters.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
+          gh workflow run release-providers.yml -R "${{ github.repository }}" --ref "$TAG" -f publish_pypi=true
           # (sbom fusionado como step en release-binaries.yml)
-          # gh workflow run release-binaries.yml -R "${{ github.repository }}" --ref "$TAG" -f release_tag="$TAG"
+          gh workflow run release-binaries.yml -R "${{ github.repository }}" --ref "$TAG" -f release_tag="$TAG"

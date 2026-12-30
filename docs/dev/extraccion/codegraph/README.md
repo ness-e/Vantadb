@@ -5,6 +5,8 @@ status: active
 description: "Candidatas del informe CodeGraph: frescura revisionada de la evidencia entregada, publicación por generación de fuente, referencias pendientes, límite dinámico y puerto visual"
 tags: [extraccion, codegraph, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\codegraph` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `colbymchenry/codegraph` en esa ruta (rama `main`, SHA `f72c9d2efb14454ff4f9fd7b8460abd82f19a287`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # codegraph — dossier de extracción
 

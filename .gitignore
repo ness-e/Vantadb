@@ -23,10 +23,8 @@ release/
 .cargo/*
 !.cargo/config.toml
 !.cargo/audit.toml
-# Fuzz lockfile — intencionalmente ignorado.
-# Decision: fuzz/ es secundario; el churn del lockfile mete ruido.
-# Revisar si builds fuzz reproducibles pasan a ser requisito de CI.
-fuzz/Cargo.lock
+# Fuzz lockfile — versionado (FIND-404): los builds de fuzz en CI son
+# reproducibles; el lock vive en el repo como el del workspace.
 # Outputs de release locales (no publicados)
 vanta-server-rc*.exe
 vanta-server-rc*.exe.sha256
@@ -56,15 +54,16 @@ vanta-server-rc*.exe.sha256
 # artefactos `npm pack` (no son fuente)
 *.tgz
 # addons napi-rs (`npm run build` los regenera)
-vantadb-node/*.node
+vantadb/native/*.node
 
 # ── 4. DBs locales, fixtures de test y estado runtime ───────
 # !!! PATRONES AMPLIOS heredados (no anadir mas; preferir rutas
 # explicitas). `*db/` obliga las negaciones de abajo: tanto
-# `skills/vantadb/` como `vantadb-python/vantadb/` terminan en "db".
+# `skills/vantadb/` como `vantadb-python/vantadb/` y el monorepo
+# `vantadb/` (FIND-1101) terminan en "db".
 **/test_load_db_*/
 vantadb-python/test_load_db_4cbc46ae/
-vantadb-ts/test_load_db*/
+vantadb/ts/test_load_db*/
 *.db
 *.rdb
 vanta.db*
@@ -104,8 +103,12 @@ release_test/
 # NEGACION OBLIGATORIA (termina en "db")
 !skills/vantadb/
 !vantadb-python/vantadb/
+!vantadb/
+!docs/dev/extraccion/lancedb/
+!docs/dev/extraccion/surrealdb/
+!docs/dev/extraccion/tidb/
 # AMPLIO: cualquier dir tests_*/test_*
-# (ej. vantadb-ts/test_perf_15_16_db_*/)
+# (ej. vantadb/ts/test_perf_15_16_db_*/)
 tests_*/
 test_*/
 
@@ -172,7 +175,9 @@ evals/results/*.log
 !metricas/README.md
 lcov.info
 *.profraw
-vantadb-ts/coverage/
+vantadb/ts/coverage/
+# vendored build outputs (wasm pkg + native .node) copied before npm pack (JS-01)
+vantadb/ts/vendor/
 clippy_output.txt
 # sin / inicial: cubre e2e/screenshots/
 screenshots/
@@ -260,9 +265,8 @@ notion_backup_batches/
 .github/workflows-dl/
 
 # ── 11. Miscelaneos con flag ────────────────────────────────
-# FLAG: sin / inicial, tambien ignora docs/user/discord/todo.md
-# (quiza no intencional)
-todo.md
+# Raiz solamente: evita ignorar docs/user/discord/todo.md (FIND-1172, DISC-01)
+/todo.md
 quickstart_data/
 quickstart-agent-main.jsonl
 # FLAG: nombre generico ignorado globalmente
@@ -303,3 +307,9 @@ llama-index-vector-stores-vantadb/
 # tras el trabajo del 2026-11-24 - asi entraron tambien docs/.obsidian (16,5 MB)
 # y las bases de datos de test de 64 MB que hoy pesan en la historia.
 /web/
+
+# Obsidian vault config (FIND-1172 / B6-A2: preserved locally on disk, untracked from git)
+docs/.obsidian/
+
+# Graphify: cache AST y salidas del grafo (generadas; el escaneo de UA las tomaba como codigo)
+graphify-out/

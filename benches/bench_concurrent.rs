@@ -12,17 +12,12 @@ use vantadb::index::FilterBitset;
 use vantadb::node::{UnifiedNode, VectorRepresentations};
 use vantadb::storage::StorageEngine;
 
+mod common;
+
 const DIM: usize = 128;
 const INITIAL_COUNT: usize = 10_000;
 const TEST_DURATION: Duration = Duration::from_secs(3);
 const THREAD_COUNTS: [usize; 4] = [1, 4, 8, 16];
-
-fn generate_vectors(count: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    (0..count)
-        .map(|_| (0..dim).map(|_| rng.random::<f32>()).collect())
-        .collect()
-}
 
 /// Setup the shared storage + query pool once before running the bench group.
 /// Returns `(storage, query_pool, _dir_guard)`. Done outside `bench_function`
@@ -39,7 +34,8 @@ fn setup_storage() -> (Arc<StorageEngine>, Arc<Vec<Vec<f32>>>, TempDir) {
     eprintln!("[bench_concurrent] inserting {} nodes...", INITIAL_COUNT);
 
     let start_insert = Instant::now();
-    let vectors = generate_vectors(INITIAL_COUNT, DIM, 42);
+    // Deterministic xorshift64* `[0, 1)` vectors shared via `common::gen_f32` (U-140).
+    let vectors = common::gen_f32(INITIAL_COUNT, DIM, 42);
     for (id, vec) in vectors.into_iter().enumerate() {
         let mut node = UnifiedNode::new(id as u128);
         node.vector = VectorRepresentations::Full(vec);
@@ -51,7 +47,7 @@ fn setup_storage() -> (Arc<StorageEngine>, Arc<Vec<Vec<f32>>>, TempDir) {
         start_insert.elapsed()
     );
 
-    let query_pool = Arc::new(generate_vectors(1000, DIM, 1337));
+    let query_pool = Arc::new(common::gen_f32(1000, DIM, 1337));
     (storage, query_pool, dir)
 }
 
@@ -160,17 +156,19 @@ fn run_read_only_bench(
                 let query = std::hint::black_box(&query_pool[query_idx]);
                 let q_start = Instant::now();
 
-                // Perform query
+                // Perform query (FIND-1179: scoped read guard per candidate batch)
                 {
                     let hnsw = storage.vec_index();
-                    let vstore = storage.vector_store_read(0);
-                    let _results = hnsw.search_nearest(
+                    let vstore = storage.vector_store_access(0);
+                    let metric = hnsw.distance_metric();
+                    let _results = hnsw.search_nearest_with_access(
                         query,
                         None,
                         None,
                         &FilterBitset::all_set(),
                         10,
-                        Some(&*vstore),
+                        Some(&vstore),
+                        metric,
                     );
                     std::hint::black_box(_results);
                 }
@@ -293,17 +291,19 @@ fn run_mixed_bench(
                 let query = std::hint::black_box(&query_pool[query_idx]);
                 let q_start = Instant::now();
 
-                // Perform query
+                // Perform query (FIND-1179: scoped read guard per candidate batch)
                 {
                     let hnsw = storage.vec_index();
-                    let vstore = storage.vector_store_read(0);
-                    let _results = hnsw.search_nearest(
+                    let vstore = storage.vector_store_access(0);
+                    let metric = hnsw.distance_metric();
+                    let _results = hnsw.search_nearest_with_access(
                         query,
                         None,
                         None,
                         &FilterBitset::all_set(),
                         10,
-                        Some(&*vstore),
+                        Some(&vstore),
+                        metric,
                     );
                     std::hint::black_box(_results);
                 }

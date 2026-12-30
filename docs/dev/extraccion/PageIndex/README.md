@@ -5,6 +5,8 @@ status: active
 description: "Candidatas A–D del informe PageIndex: spans de fuente versionados, publicación coherente de generaciones documentales, navegación estructurada como adapter de recall y presupuesto de ejecución del host"
 tags: [extraccion, pageindex, backlog]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\PageIndex` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `VectifyAI/PageIndex` en esa ruta (rama `main`, SHA `2ac8694bf8fe89a3840dda9bdb88db5119b77fc4`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # PageIndex — dossier de extracción
 

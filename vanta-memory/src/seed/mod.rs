@@ -77,9 +77,24 @@ impl std::fmt::Display for SeedCounts {
 }
 
 /// Load, validate and import a seed JSON file.
+///
+/// Native only: reads the file with `std::fs`. On wasm32-unknown-unknown there
+/// is no filesystem, so the stub returns an explicit error — use
+/// [`import_seed_str`] with content you already have.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn import_seed_file(db: &Embedded, path: &std::path::Path) -> Result<SeedCounts, SeedError> {
     let raw = std::fs::read_to_string(path)?;
     import_seed_str(db, &raw)
+}
+
+/// wasm32-unknown-unknown stub of [`import_seed_file`]: no filesystem, so the
+/// failure is explicit instead of an opaque runtime error (FIND-255).
+#[cfg(target_arch = "wasm32")]
+pub fn import_seed_file(_db: &Embedded, _path: &std::path::Path) -> Result<SeedCounts, SeedError> {
+    Err(SeedError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "seed file import needs std::fs, unavailable on wasm32-unknown-unknown; use import_seed_str",
+    )))
 }
 
 /// Validate and import a seed document from raw JSON text.
@@ -113,28 +128,7 @@ fn skills_namespace(scope: &str) -> String {
 pub fn test_render_md(record: &vantadb::sdk::MemoryRecord) -> String {
     let mut meta_obj = serde_json::Map::new();
     for (k, v) in record.metadata.iter() {
-        let jv = match v {
-            vantadb::sdk::Value::Null => serde_json::Value::Null,
-            vantadb::sdk::Value::Bool(b) => serde_json::Value::Bool(*b),
-            vantadb::sdk::Value::Int(i) => serde_json::Value::from(*i),
-            vantadb::sdk::Value::Float(f) => serde_json::Number::from_f64(*f)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::Null),
-            vantadb::sdk::Value::String(s) => serde_json::Value::String(s.clone()),
-            vantadb::sdk::Value::DateTime(dt) => {
-                serde_json::Value::String(vantadb::sdk::tsfmt::to_rfc3339(*dt))
-            }
-            vantadb::sdk::Value::ListString(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListInt(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListFloat(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListBool(xs) => serde_json::Value::from(xs.clone()),
-            vantadb::sdk::Value::ListDateTime(xs) => serde_json::Value::from(
-                xs.iter()
-                    .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
-                    .collect::<Vec<_>>(),
-            ),
-        };
-        meta_obj.insert(k.clone(), jv);
+        meta_obj.insert(k.clone(), value_to_plain_json(v));
     }
     let fm = serde_json::json!({
         "schema_version": crate::seed::md_import::MD_IMPORT_SCHEMA_VERSION,
@@ -194,6 +188,42 @@ pub fn test_render_md(record: &vantadb::sdk::MemoryRecord) -> String {
     out
 }
 
+/// Plain JSON rendering (no tagged wrappers) of one metadata value, for the
+/// Markdown frontmatter `test_render_md` mirrors. EGO-10: composites recurse.
+fn value_to_plain_json(v: &vantadb::sdk::Value) -> serde_json::Value {
+    use vantadb::sdk::Value;
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Int(i) => serde_json::Value::from(*i),
+        Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        Value::String(s) => serde_json::Value::String(s.clone()),
+        Value::DateTime(dt) => serde_json::Value::String(vantadb::sdk::tsfmt::to_rfc3339(*dt)),
+        Value::ListString(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListInt(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListFloat(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListBool(xs) => serde_json::Value::from(xs.clone()),
+        Value::ListDateTime(xs) => serde_json::Value::from(
+            xs.iter()
+                .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
+                .collect::<Vec<_>>(),
+        ),
+        Value::Map(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), value_to_plain_json(v)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(value_to_plain_json).collect())
+        }
+        // #[non_exhaustive]: a future variant renders as null here until this
+        // match is extended (test helper only, never on a data path).
+        _ => serde_json::Value::Null,
+    }
+}
+
 /// Deterministic 64-bit content hash (same pattern as the skill sink).
 fn content_hash(content: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -236,6 +266,16 @@ fn apply_skill(
     metadata.insert(
         "name".into(),
         vantadb::sdk::Value::String(stored.name.clone()),
+    );
+    // proof-of-write §4.2: seed declares instruction provenance with the
+    // built-in origin.
+    metadata.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("instruction".to_string()),
+    );
+    metadata.insert(
+        vantadb::admission::ORIGIN_KEY.to_string(),
+        vantadb::sdk::Value::String("vanta-memory:seed".to_string()),
     );
     db.put(MemoryInput {
         namespace: ns,
@@ -283,6 +323,16 @@ fn apply_persona(
     };
     let mut metadata = MemoryMetadata::new();
     metadata.insert("kind".into(), vantadb::sdk::Value::String("persona".into()));
+    // proof-of-write §4.2: seed declares instruction provenance with the
+    // built-in origin.
+    metadata.insert(
+        vantadb::admission::CONTENT_KIND_KEY.to_string(),
+        vantadb::sdk::Value::String("instruction".to_string()),
+    );
+    metadata.insert(
+        vantadb::admission::ORIGIN_KEY.to_string(),
+        vantadb::sdk::Value::String("vanta-memory:seed".to_string()),
+    );
     db.put(MemoryInput {
         namespace: persona_namespace(&persona.session_key),
         key: sanitize_key(PERSONA_KEY),

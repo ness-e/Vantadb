@@ -92,10 +92,6 @@ Para los filtros de metadata no-IQL en el SDK, decidir entre:
 
 ---
 
-## Task List
-
----
-
 ## Fase 1: 🔴 SDK Functions desde Cero (P0 — Bloqueante)
 
 > **Nota sobre el orden:** Cada tarea de Fase 1 requiere que el tipo `VantaMemoryFilterOp` exista (definido en REC-001) antes de poder implementar las funciones que lo usan.

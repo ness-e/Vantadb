@@ -407,6 +407,36 @@ impl Scannable for RocksDbBackend {
         Ok(result)
     }
 
+    fn scan_page(
+        &self,
+        partition: BackendPartition,
+        after_key: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let cf = self.cf_handle(partition)?;
+        let mode = match after_key {
+            Some(cursor) => IteratorMode::From(cursor, Direction::Forward),
+            None => IteratorMode::Start,
+        };
+        let mut result = Vec::with_capacity(limit.min(1024));
+        for item in self.db.iterator_cf(&cf, mode) {
+            let (k, v) = item.map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+            if let Some(cursor) = after_key {
+                if &*k <= cursor {
+                    continue;
+                }
+            }
+            result.push((k.to_vec(), v.to_vec()));
+            if result.len() == limit {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
     fn scan_prefix_iter<'a>(
         &'a self,
         partition: BackendPartition,
@@ -629,6 +659,86 @@ mod tests {
             .scan_prefix(BackendPartition::Default, b"zz")
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn test_rocksdb_scan_page_cursor_progression_and_limits() {
+        let (b, _dir) = open_rocksdb();
+
+        // Empty partition and limit == 0 both return empty pages.
+        assert!(b
+            .scan_page(BackendPartition::Default, None, 4)
+            .unwrap()
+            .is_empty());
+        assert!(b
+            .scan_page(BackendPartition::Default, None, 0)
+            .unwrap()
+            .is_empty());
+
+        let expected: Vec<(Vec<u8>, Vec<u8>)> = (0u8..5)
+            .map(|i| {
+                (
+                    format!("k{:02}", i).into_bytes(),
+                    format!("v{:02}", i).into_bytes(),
+                )
+            })
+            .collect();
+        for (k, v) in &expected {
+            b.put(BackendPartition::Default, k, v).unwrap();
+        }
+
+        // limit == 0 on a non-empty partition still returns an empty page.
+        assert!(b
+            .scan_page(BackendPartition::Default, None, 0)
+            .unwrap()
+            .is_empty());
+
+        // Paginate across multiple pages with strict ordering, no duplicates,
+        // no skipped keys, and an empty final page.
+        let mut collected = Vec::new();
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            let page = b
+                .scan_page(BackendPartition::Default, cursor.as_deref(), 2)
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            assert!(page.len() <= 2);
+            if let Some(prev) = cursor.as_deref() {
+                assert!(page[0].0.as_slice() > prev);
+            }
+            for pair in page.windows(2) {
+                assert!(pair[0].0 < pair[1].0);
+            }
+            cursor = page.last().map(|(k, _)| k.clone());
+            collected.extend(page);
+        }
+        assert_eq!(collected, expected);
+
+        // Trailing call with the final key as cursor stays empty.
+        assert!(b
+            .scan_page(BackendPartition::Default, Some(b"k04".as_slice()), 2)
+            .unwrap()
+            .is_empty());
+
+        // Deleting the exact cursor key between pages still progresses cleanly
+        // without skipping the next key.
+        let first = b.scan_page(BackendPartition::Default, None, 2).unwrap();
+        assert_eq!(first.as_slice(), &expected[..2]);
+        let deleted_cursor = first.last().unwrap().0.clone();
+        assert_eq!(deleted_cursor, b"k01");
+        b.delete(BackendPartition::Default, &deleted_cursor)
+            .unwrap();
+
+        let next = b
+            .scan_page(
+                BackendPartition::Default,
+                Some(deleted_cursor.as_slice()),
+                2,
+            )
+            .unwrap();
+        assert_eq!(next.as_slice(), &expected[2..4]);
     }
 
     #[test]

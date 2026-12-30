@@ -741,6 +741,108 @@ fn test_memory_delete_attest_emits_purge_certificate() {
     assert_eq!(cert["chain"]["format_version"], json!(3));
 }
 
+/// VER-10: `memory_put {attest:true}` returns a write receipt that verifies
+/// through the SDK (the MCP response is the JSON document; verification is
+/// the same `Embedded::verify_write_receipt` the Rust API exposes).
+#[test]
+fn test_memory_put_attest_emits_verifiable_write_receipt() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+
+    let put = Some(json!({
+        "name": "memory_put",
+        "arguments": { "namespace": "wr_ns", "key": "wr_key", "payload": "attest me", "attest": true }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &default_config()).expect("tool call");
+    assert!(
+        res["isError"].is_null(),
+        "attested put must not error: {res}"
+    );
+    let payload: Value =
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).expect("put JSON");
+    assert_eq!(payload["namespace"], json!("wr_ns"));
+    assert_eq!(payload["key"], json!("wr_key"));
+    let receipt = &payload["receipt"];
+    assert_eq!(receipt["schema_version"], json!(1));
+    assert_eq!(receipt["status"], json!("recorded"));
+    assert_eq!(
+        receipt["integrity"]["sha256"].as_str().unwrap().len(),
+        64,
+        "receipt must carry the hex SHA-256 integrity hash"
+    );
+
+    let db = vantadb::Embedded::from_engine(storage.clone());
+    let json = serde_json::to_string(receipt).expect("serialize receipt");
+    let verification = db
+        .verify_write_receipt(&json)
+        .expect("MCP-emitted receipt must verify against the live record");
+    assert_eq!(verification.content, "match");
+
+    // Tampered → integrity failure (the receipt is not a blind echo).
+    let mut tampered = receipt.clone();
+    tampered["version"] = json!(99);
+    let err = db
+        .verify_write_receipt(&tampered.to_string())
+        .expect_err("tampered receipt must NOT verify");
+    assert!(
+        err.to_string().contains("integrity"),
+        "error must name the integrity failure, got: {err}"
+    );
+}
+
+/// VER-10 batch: `memory_put_batch {attest:true}` returns one receipt per
+/// record (parallel `receipts`), each verifiable; a re-put invalidates it.
+#[test]
+fn test_memory_put_batch_attest_emits_one_receipt_per_record() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+
+    let put = Some(json!({
+        "name": "memory_put_batch",
+        "arguments": {
+            "attest": true,
+            "inputs": [
+                { "namespace": "wrb_ns", "key": "k1", "payload": "one" },
+                { "namespace": "wrb_ns", "key": "k2", "payload": "two" }
+            ]
+        }
+    }));
+    let res = handle_tools_call(&put, &executor, &storage, &default_config()).expect("tool call");
+    assert!(
+        res["isError"].is_null(),
+        "attested batch must not error: {res}"
+    );
+    let payload: Value =
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).expect("batch JSON");
+    let records = payload["records"].as_array().expect("records");
+    let receipts = payload["receipts"].as_array().expect("receipts");
+    assert_eq!(records.len(), 2, "records shape is preserved");
+    assert_eq!(receipts.len(), 2, "one receipt per record");
+
+    let db = vantadb::Embedded::from_engine(storage.clone());
+    for receipt in receipts {
+        let json = serde_json::to_string(receipt).expect("serialize");
+        let verification = db
+            .verify_write_receipt(&json)
+            .expect("batch receipt must verify");
+        assert_eq!(verification.content, "match");
+    }
+
+    // A re-put of the first key invalidates its receipt (point-in-time).
+    let reput = Some(json!({
+        "name": "memory_put",
+        "arguments": { "namespace": "wrb_ns", "key": "k1", "payload": "changed" }
+    }));
+    handle_tools_call(&reput, &executor, &storage, &default_config()).expect("re-put");
+    let err = db
+        .verify_write_receipt(&serde_json::to_string(&receipts[0]).expect("serialize"))
+        .expect_err("stale receipt must NOT verify after re-put");
+    assert!(
+        err.to_string().contains("content"),
+        "error must name the content mismatch, got: {err}"
+    );
+}
+
 /// DIST-16: `memory_verify_certificate` closes the VER-02 loop opened by
 /// `memory_delete {attest:true}` — verifies the certificate against the live
 /// database with a typed result. Parity contract: the tool must reproduce
@@ -2870,6 +2972,89 @@ fn test_mcp_list_filters_accept_operators() {
     assert_eq!(flat_records[0]["key"], json!("low"));
 }
 
+/// FIND-180: `$or` in `memory_list` filters is an OR of AND-clauses (union,
+/// each record once); the group is capped, cannot nest, and the flat part is
+/// ANDed with it.
+#[test]
+fn test_mcp_list_filters_accept_dollar_or() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+
+    for (key, kind, lang) in [
+        ("a", "note", "en"),
+        ("b", "task", "en"),
+        ("c", "message", "es"),
+    ] {
+        let put = Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "find180_ns",
+                "key": key,
+                "payload": format!("p {key}"),
+                "metadata": { "kind": kind, "lang": lang }
+            }
+        }));
+        assert!(handle_tools_call(&put, &executor, &storage, &default_config()).is_ok());
+    }
+
+    let list = |filters: Value| {
+        handle_tools_call(
+            &Some(json!({
+                "name": "memory_list",
+                "arguments": { "namespace": "find180_ns", "filters": filters }
+            })),
+            &executor,
+            &storage,
+            &default_config(),
+        )
+    };
+    let keys_of = |val: &Value| -> Vec<String> {
+        let page: Value =
+            serde_json::from_str(val["content"][0]["text"].as_str().unwrap()).expect("page JSON");
+        let mut keys: Vec<String> = page["records"]
+            .as_array()
+            .expect("records array")
+            .iter()
+            .map(|r| r["key"].as_str().expect("key").to_string())
+            .collect();
+        keys.sort();
+        keys
+    };
+
+    // 'a' matches both branches but appears once: union {a, b}.
+    let val =
+        list(json!({"$or": [{"kind": "note"}, {"lang": "en"}]})).expect("memory_list call returns");
+    assert!(val["isError"].is_null(), "$or must not error: {val}");
+    assert_eq!(keys_of(&val), ["a", "b"], "union without duplicates: {val}");
+
+    // Flat part ANDed with the group: lang=en ∩ (kind=note ∪ kind=task) = {a, b}.
+    let val = list(json!({"lang": "en", "$or": [{"kind": "note"}, {"kind": "task"}]}))
+        .expect("memory_list call returns");
+    assert!(
+        val["isError"].is_null(),
+        "flat AND $or must not error: {val}"
+    );
+    assert_eq!(keys_of(&val), ["a", "b"], "flat AND group: {val}");
+
+    // Shape errors are JSON-RPC parameter errors (outer Err), never silence.
+    // Cap: 65 branches rejected.
+    let branches: Vec<Value> = (0..65).map(|_| json!({"kind": "note"})).collect();
+    let err = list(json!({"$or": branches})).expect_err("65 branches must error");
+    assert!(
+        err.to_string().contains("64"),
+        "cap error must name the limit: {err}"
+    );
+
+    // Nested $or rejected.
+    assert!(
+        list(json!({"$or": [{"$or": [{"kind": "note"}]}]})).is_err(),
+        "nested $or must error"
+    );
+
+    // Empty group rejected.
+    assert!(list(json!({"$or": []})).is_err(), "empty $or must error");
+}
+
 #[test]
 fn test_mcp_search_filters_accept_eq_and_reject_range() {
     let (_dir, storage) = setup_storage();
@@ -2933,6 +3118,29 @@ fn test_mcp_search_filters_accept_eq_and_reject_range() {
     assert!(
         gt_text.contains("memory_list"),
         "range-operator error must point at memory_list, got: {gt_text}"
+    );
+
+    // FIND-180: `$or` is not representable in a search request either → the
+    // same explicit rejection, never silent "$or as a field name".
+    let or_params = Some(json!({
+        "name": LEGACY_SEARCH_ALIAS,
+        "arguments": {
+            "namespace": "aud048_search_ns",
+            "text_query": "concise",
+            "filters": { "$or": [{ "category": "dev" }] },
+            "top_k": 5
+        }
+    }));
+    let or_res = handle_tools_call(&or_params, &executor, &storage, &default_config());
+    let or_val = or_res.expect("search_memory with $or should return a call result");
+    let or_text = or_val["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        or_val["isError"].is_object() || or_text.contains("not supported"),
+        "search_memory with $or must error clearly, got: {or_text}"
+    );
+    assert!(
+        or_text.contains("memory_list"),
+        "$or error must point at memory_list, got: {or_text}"
     );
 }
 
@@ -3545,6 +3753,33 @@ fn test_memory_delete_by_filter_round_trip() {
         "deleted record must not be listed"
     );
     assert!(text.contains("task_b") && text.contains("task_c"));
+
+    // FIND-180: the same wire accepts an additive `$or` group; the union is
+    // deleted once (task_b and task_c both match env=prod).
+    let del_or = Some(json!({
+        "name": "memory_delete_by_filter",
+        "arguments": {
+            "namespace": "filter_ns",
+            "filters": {"$or": [{"env": "prod"}, {"env": "staging"}]}
+        }
+    }));
+    let res = handle_tools_call(&del_or, &executor, &storage, &default_config()).unwrap();
+    assert!(
+        res["isError"].is_null(),
+        "delete_by_filter with $or should succeed: {}",
+        res["content"][0]["text"]
+    );
+    assert_eq!(
+        res["content"][0]["text"].as_str().unwrap(),
+        r#"{"deleted_count":2}"#,
+        "$or deletes the union exactly once"
+    );
+    let res = handle_tools_call(&list, &executor, &storage, &default_config()).unwrap();
+    let text = res["content"][0]["text"].as_str().unwrap();
+    assert!(
+        !text.contains("task_b") && !text.contains("task_c"),
+        "$or-deleted records must not be listed: {text}"
+    );
 }
 
 /// MCP-18: operator filter ($gt) and guard rails (empty filters rejected,
@@ -5306,7 +5541,7 @@ fn test_mcp_structured_output_and_output_schema() {
 
 /// MCP-38: Tool annotations coverage — every listed tool must expose the 4
 /// hints per spec 2025-06-18 (blog.modelcontextprotocol.io 2026-03-16).
-/// Verifies: 86 listed tools (92 defined − 6 WIRE-02 absorbed code_*
+/// Verifies: 89 listed tools (96 in handle_tools_list() − 7 WIRE-02 absorbed code_*
 /// projections), each has title + 4 bools, destructiveHint true only on
 /// mutating tools that overwrite or delete, openWorldHint only on fs paths.
 /// MEM-59 added `memory_recall` and `memory_search` (both read-only/idempotent);
@@ -5323,8 +5558,8 @@ fn test_mcp_tool_annotations_coverage() {
     let tools = res["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        86,
-        "expected 86 listed tools (92 defined − 6 WIRE-02 absorbed), got {}",
+        90,
+        "expected 90 listed tools (97 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         tools.len()
     );
 
@@ -5351,6 +5586,7 @@ fn test_mcp_tool_annotations_coverage() {
         "bulk_import_file",
         "verify_export_integrity",
         "code_index",
+        "code_watch",
     ]
     .into_iter()
     .collect();
@@ -5423,6 +5659,91 @@ fn test_mcp_tool_annotations_coverage() {
     assert!(
         ro_true >= 40,
         "expected ≥40 readOnlyHint true tools, got {ro_true}"
+    );
+}
+
+/// FIND-1143: `test_mcp_tool_annotations_coverage` uses `McpProfile::Full`, so
+/// it never sees the 6 `Brain`-exclusive tools (including `vanta_dispatch`).
+/// Cover the full `Brain` listing (16 tools) and pin `vanta_dispatch` to
+/// `destructiveHint: true` because it can dispatch destructive tools.
+#[test]
+fn test_mcp_tool_annotations_coverage_brain_vanta_dispatch() {
+    let config = vantadb_mcp::McpConfig {
+        profile: vantadb_mcp::McpProfile::Brain,
+        ..vantadb_mcp::McpConfig::default()
+    };
+    let res = handle_tools_list(&config).unwrap();
+    let tools = res["tools"].as_array().expect("brain tools array");
+    assert_eq!(
+        tools.len(),
+        16,
+        "expected 16 listed tools in brain profile, got {}",
+        tools.len()
+    );
+
+    let brain_destructive_set: std::collections::HashSet<&str> = [
+        "memory_forget",
+        "memory_supersede",
+        "vanta_dream",
+        "vanta_graph",
+        "vanta_dispatch",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut saw_dispatch = false;
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let ann = &tool["annotations"];
+        assert!(ann.is_object(), "{name} missing annotations object");
+        assert!(
+            ann["title"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "{name} missing title"
+        );
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                ann[hint].is_boolean(),
+                "{name} annotations.{hint} must be bool, got: {}",
+                ann[hint]
+            );
+        }
+
+        let ro = ann["readOnlyHint"].as_bool().unwrap();
+        let dest = ann["destructiveHint"].as_bool().unwrap();
+        let idem = ann["idempotentHint"].as_bool().unwrap();
+        let open = ann["openWorldHint"].as_bool().unwrap();
+
+        if brain_destructive_set.contains(name) {
+            assert!(dest, "{name} should have destructiveHint true");
+            assert!(!ro, "{name} destructive must not be readOnly");
+        } else {
+            assert!(!dest, "{name} should have destructiveHint false");
+        }
+        assert_eq!(
+            open,
+            name == "vanta_dispatch",
+            "{name} openWorldHint mismatch in brain profile"
+        );
+
+        if name == "vanta_dispatch" {
+            saw_dispatch = true;
+            assert!(!ro, "vanta_dispatch must not be readOnlyHint true");
+            assert!(dest, "vanta_dispatch must have destructiveHint true");
+            assert!(!idem, "vanta_dispatch must not be idempotentHint true");
+            assert!(open, "vanta_dispatch must have openWorldHint true");
+        }
+    }
+    assert!(
+        saw_dispatch,
+        "vanta_dispatch must be listed in brain profile"
     );
 }
 
@@ -5504,8 +5825,8 @@ fn test_tool_catalog_total_matches_its_families() {
 fn test_mcp_tool_profiles() {
     use vantadb_mcp::{handle_tools_list, McpConfig, McpProfile};
 
-    // Full profile — 86 listed tools (51 base + 41 extend − 6 WIRE-02 absorbed
-    // code_* projections; 92 defined total).
+    // Full profile — 90 listed tools (54 base + 43 extend − 7 WIRE-02 absorbed
+    // code_* projections; 97 in handle_tools_list()).
     let full_config = McpConfig {
         profile: McpProfile::Full,
         ..McpConfig::default()
@@ -5514,8 +5835,8 @@ fn test_mcp_tool_profiles() {
     let full_tools = full_res["tools"].as_array().unwrap();
     assert_eq!(
         full_tools.len(),
-        86,
-        "Full profile should list 86 tools (92 defined − 6 WIRE-02 absorbed), got {}",
+        90,
+        "Full profile should list 90 tools (97 in handle_tools_list() − 7 WIRE-02 absorbed), got {}",
         full_tools.len()
     );
 
@@ -5537,8 +5858,8 @@ fn test_mcp_tool_profiles() {
         "Brain profile must include query_iql"
     );
 
-    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 40 tools
-    // (23 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
+    // WIRE-02: `agent` (the WIRE-02-era default, now `brain`) — 42 tools
+    // (25 memory + 6 threads + 5 scenes + 1 context + 5 wiki-read) ≤ 45 budget.
     let agent_config = McpConfig {
         profile: McpProfile::Agent,
         ..McpConfig::default()
@@ -5547,13 +5868,13 @@ fn test_mcp_tool_profiles() {
     let agent_tools = agent_res["tools"].as_array().unwrap();
     assert_eq!(
         agent_tools.len(),
-        40,
-        "Agent profile should have 40 tools (23 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
+        42,
+        "Agent profile should have 42 tools (25 memory + 6 thread + 5 scene + 1 context + 5 wiki-read), got {}",
         agent_tools.len()
     );
 
-    // Dev profile — exact count after API-04 canonicalization: memory set (23)
-    // + dev-only tools (16) = 39. The original 35 cap was a Cursor budget
+    // Dev profile — exact count after API-04 canonicalization: memory set (25)
+    // + dev-only tools (16) = 41. The original 35 cap was a Cursor budget
     // heuristic, not a contract.
     let dev_config = McpConfig {
         profile: McpProfile::Dev,
@@ -5563,14 +5884,14 @@ fn test_mcp_tool_profiles() {
     let dev_tools = dev_res["tools"].as_array().unwrap();
     assert_eq!(
         dev_tools.len(),
-        39,
-        "Dev profile should have 39 tools (23 memory + 16 dev-only), got {}",
+        41,
+        "Dev profile should have 41 tools (25 memory + 16 dev-only), got {}",
         dev_tools.len()
     );
 
-    // Memory profile — exact count: 23 tools (core memory CRUD + search +
-    // list + recall + reinforce + quarantine + embed_texts + verify_certificate; API-04
-    // removed 2 duplicate listings).
+    // Memory profile — exact count: 25 tools (core memory CRUD + search +
+    // similar_to_key + list + recall + reinforce + quarantine + embed_texts +
+    // verify_certificate + wal_verify; API-04 removed 2 duplicate listings).
     let memory_config = McpConfig {
         profile: McpProfile::Memory,
         ..McpConfig::default()
@@ -5579,8 +5900,8 @@ fn test_mcp_tool_profiles() {
     let memory_tools = memory_res["tools"].as_array().unwrap();
     assert_eq!(
         memory_tools.len(),
-        23,
-        "Memory profile should have 23 tools, got {}",
+        25,
+        "Memory profile should have 25 tools, got {}",
         memory_tools.len()
     );
 
@@ -5649,6 +5970,7 @@ fn test_mcp_tool_profiles() {
         "code_node",
         "code_status",
         "code_files",
+        "code_cycles",
     ] {
         assert!(
             !full_names.contains(legacy)
@@ -5767,6 +6089,20 @@ fn test_mcp_profile_enforcement_dispatch() {
         "documented wire error (MCP.md §Tool Surface Profiles)"
     );
 
+    // `code_cycles` is absorbed under `code_search`: out of profile in
+    // `memory` too (the absorbed name follows its canonical tool's profile).
+    let err = call(
+        "code_cycles",
+        json!({ "namespace": "wire02" }),
+        &memory_config,
+    )
+    .expect_err("out-of-profile absorbed call must fail");
+    assert_eq!(err["code"], -32601, "must be method_not_found: {err}");
+    assert_eq!(
+        err["message"], "Tool not found: code_cycles (not in profile memory)",
+        "absorbed tools are gated by their canonical profile"
+    );
+
     // Same tool under `agent`: out of profile with the agent name.
     let err = call(
         "code_search",
@@ -5833,7 +6169,7 @@ fn test_mcp_agent_default_surface() {
         "agent smoke: tools/list must stay ≤45, got {}",
         tools.len()
     );
-    assert_eq!(tools.len(), 40, "agent surface drift: {}", tools.len());
+    assert_eq!(tools.len(), 42, "agent surface drift: {}", tools.len());
 
     let names: std::collections::HashSet<&str> =
         tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -6399,8 +6735,8 @@ fn test_api04_tools_list_canonical_names_no_duplicates() {
     );
     assert_eq!(
         names.len(),
-        86,
-        "expected 86 listed tools after WIRE-02 absorption, got {}",
+        90,
+        "expected 90 listed tools after WIRE-02 absorption, got {}",
         names.len()
     );
 }
@@ -6416,6 +6752,7 @@ fn test_api04_base_tool_schemas_strict() {
     let strict: std::collections::HashSet<&str> = [
         "memory_put",
         "memory_put_batch",
+        "memory_merge",
         "memory_get",
         "memory_delete",
         "memory_delete_by_filter",
@@ -6427,6 +6764,7 @@ fn test_api04_base_tool_schemas_strict() {
         "memory_recall",
         "memory_search",
         "search_semantic",
+        "similar_to_key",
         "search_with_method",
         "search_multi",
         "get_node_neighbors",
@@ -7377,5 +7715,330 @@ fn test_mcp_quarantine_lifecycle_ops_and_import_flag() {
             .iter()
             .any(|t| t["name"] == "memory_quarantine"),
         "memory_quarantine must be in the Memory profile"
+    );
+}
+
+// ── FIND-1164: similar_to_key + hardening (attest / strict optional strings / caveat) ──
+
+#[test]
+fn test_find1164_similar_to_key_end_to_end() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = McpConfig {
+        profile: McpProfile::Memory,
+        ..McpConfig::default()
+    };
+
+    // Seed anchor + near neighbor + far neighbor in same namespace, plus near record in another namespace.
+    for (ns, key, vec) in [
+        ("sim_ns", "anchor", json!([1.0, 0.0, 0.0])),
+        ("sim_ns", "near", json!([0.99, 0.1, 0.0])),
+        ("sim_ns", "far", json!([0.0, 1.0, 0.0])),
+        ("other_ns", "foreign_near", json!([1.0, 0.0, 0.0])),
+    ] {
+        let out = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put",
+                "arguments": {
+                    "namespace": ns,
+                    "key": key,
+                    "payload": format!("doc {key}"),
+                    "vector": vec,
+                    "dedup_policy": "off"
+                }
+            })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect("memory_put should succeed");
+        assert!(out["isError"].is_null(), "put failed: {out}");
+    }
+
+    // Also seed a vectorless record.
+    let out = handle_tools_call(
+        &Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "sim_ns",
+                "key": "no_vec",
+                "payload": "plain text without vector",
+                "dedup_policy": "off"
+            }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("vectorless memory_put should succeed");
+    assert!(out["isError"].is_null(), "vectorless put failed: {out}");
+
+    // Happy path: excludes anchor and other namespaces, returns near first.
+    let res = handle_tools_call(
+        &Some(json!({
+            "name": "similar_to_key",
+            "arguments": { "namespace": "sim_ns", "key": "anchor", "top_k": 2 }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("similar_to_key should succeed");
+    assert!(res["isError"].is_null(), "unexpected error: {res}");
+    let hits: Vec<Value> =
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).expect("hits JSON array");
+    assert!(!hits.is_empty(), "expected at least one similar record");
+    assert!(
+        hits.len() <= 2,
+        "expected <= top_k (2) hits, got {}",
+        hits.len()
+    );
+    assert!(
+        hits.iter().all(|h| h["record"]["namespace"] == "sim_ns"),
+        "must preserve namespace isolation: {hits:?}"
+    );
+    assert!(
+        hits.iter().all(|h| h["record"]["key"] != "anchor"),
+        "anchor key must be excluded: {hits:?}"
+    );
+    assert_eq!(
+        hits[0]["record"]["key"], "near",
+        "closest record in namespace should rank first: {hits:?}"
+    );
+    assert!(res["structuredContent"]["hits"].is_array());
+    assert!(res["structuredContent"]["truncated"].is_boolean());
+    assert!(res["structuredContent"]["byte_count"].is_number());
+
+    // Missing key → isError with VANTADB_NOT_FOUND (-32004).
+    let missing = handle_tools_call(
+        &Some(json!({
+            "name": "similar_to_key",
+            "arguments": { "namespace": "sim_ns", "key": "does_not_exist" }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("missing key returns isError envelope");
+    assert_eq!(missing["isError"], true, "got: {missing}");
+    let err_env: Value = serde_json::from_str(missing["content"][0]["text"].as_str().unwrap())
+        .expect("typed error JSON");
+    assert_eq!(err_env["code"], -32004, "got: {err_env}");
+    assert_eq!(err_env["data"]["code"], "VANTADB_NOT_FOUND");
+
+    // Vectorless key → isError with VANTADB_VALIDATION_ERROR (-32009).
+    let novec = handle_tools_call(
+        &Some(json!({
+            "name": "similar_to_key",
+            "arguments": { "namespace": "sim_ns", "key": "no_vec" }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect("vectorless key returns isError envelope");
+    assert_eq!(novec["isError"], true, "got: {novec}");
+    let err_env: Value = serde_json::from_str(novec["content"][0]["text"].as_str().unwrap())
+        .expect("typed error JSON");
+    assert_eq!(err_env["code"], -32009, "got: {err_env}");
+    assert_eq!(err_env["data"]["code"], "VANTADB_VALIDATION_ERROR");
+
+    // Malformed params → JSON-RPC invalid_params (-32602).
+    for bad_args in [
+        json!({ "key": "anchor" }),
+        json!({ "namespace": "sim_ns" }),
+        json!({ "namespace": 123, "key": "anchor" }),
+        json!({ "namespace": "sim_ns", "key": true }),
+        json!({ "namespace": "sim_ns", "key": "anchor", "top_k": "5" }),
+        json!({ "namespace": "sim_ns", "key": "anchor", "top_k": -1 }),
+    ] {
+        let err = handle_tools_call(
+            &Some(json!({ "name": "similar_to_key", "arguments": bad_args })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect_err("malformed similar_to_key args must return -32602");
+        assert_eq!(err["code"], -32602, "bad args {bad_args} got: {err}");
+    }
+
+    // Profile visibility: listed in memory/agent/dev/full, unlisted in brain but callable.
+    for profile in [
+        McpProfile::Memory,
+        McpProfile::Agent,
+        McpProfile::Dev,
+        McpProfile::Full,
+    ] {
+        let p_cfg = McpConfig {
+            profile,
+            ..McpConfig::default()
+        };
+        let listed = handle_tools_list(&p_cfg).expect("tools/list");
+        let tool = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "similar_to_key")
+            .unwrap_or_else(|| panic!("similar_to_key missing from profile {}", profile.as_str()));
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["destructiveHint"], false);
+        assert_eq!(tool["annotations"]["idempotentHint"], true);
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+    }
+    let brain_cfg = McpConfig {
+        profile: McpProfile::Brain,
+        ..McpConfig::default()
+    };
+    let brain_listed = handle_tools_list(&brain_cfg).expect("brain tools/list");
+    assert!(
+        !brain_listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "similar_to_key"),
+        "brain profile stays compact without listing similar_to_key"
+    );
+    let dispatched = handle_tools_call(
+        &Some(json!({
+            "name": "vanta_dispatch",
+            "arguments": {
+                "tool": "similar_to_key",
+                "arguments": { "namespace": "sim_ns", "key": "anchor" }
+            }
+        })),
+        &executor,
+        &storage,
+        &brain_cfg,
+    )
+    .expect("brain vanta_dispatch must reach similar_to_key");
+    assert!(dispatched["isError"].is_null(), "got: {dispatched}");
+}
+
+#[test]
+fn test_find1164_attest_and_optional_strings_reject_malformed_types() {
+    let (_dir, storage) = setup_storage();
+    let executor = Executor::new(&storage);
+    let cfg = default_config();
+
+    // Critical write/delete paths: non-boolean `attest` must be rejected with -32602.
+    for (tool, args) in [
+        (
+            "memory_put",
+            json!({ "namespace": "ns", "key": "k1", "payload": "p", "attest": "yes" }),
+        ),
+        (
+            "memory_put_batch",
+            json!({
+                "inputs": [{ "namespace": "ns", "key": "k2", "payload": "p" }],
+                "attest": 1
+            }),
+        ),
+        (
+            "memory_delete",
+            json!({ "namespace": "ns", "key": "k1", "attest": "true" }),
+        ),
+    ] {
+        let Err(err) = handle_tools_call(
+            &Some(json!({ "name": tool, "arguments": args })),
+            &executor,
+            &storage,
+            &cfg,
+        ) else {
+            panic!("non-bool attest on {tool} must return -32602");
+        };
+        assert_eq!(err["code"], -32602, "{tool} non-bool attest got: {err}");
+    }
+
+    // ADR/bugfix optional string fields on memory_put must reject non-strings with -32602.
+    for args in [
+        json!({
+            "namespace": "ns", "key": "adr1", "payload": "",
+            "category": "adr", "context": 123
+        }),
+        json!({
+            "namespace": "ns", "key": "adr2", "payload": "",
+            "category": "adr", "decision": ["bad"]
+        }),
+        json!({
+            "namespace": "ns", "key": "adr3", "payload": "",
+            "category": "adr", "consequences": true
+        }),
+        json!({
+            "namespace": "ns", "key": "bf1", "payload": "s",
+            "category": "bugfix", "root_cause": 42
+        }),
+        json!({
+            "namespace": "ns", "key": "bf2", "payload": "s",
+            "category": "bugfix", "fix_summary": {}
+        }),
+        json!({
+            "namespace": "ns", "key": "bf3", "payload": "s",
+            "category": "bugfix", "regression_test": false
+        }),
+    ] {
+        let err = handle_tools_call(
+            &Some(json!({ "name": "memory_put", "arguments": args })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect_err("non-string ADR/bugfix field must return -32602");
+        assert_eq!(err["code"], -32602, "got: {err}");
+    }
+
+    // context_assemble, bugfix_query, and prompts/get reject non-string optional params.
+    let ctx_err = handle_tools_call(
+        &Some(json!({
+            "name": "context_assemble",
+            "arguments": { "session_key": "s1", "token_budget": 100, "query": 123 }
+        })),
+        &executor,
+        &storage,
+        &cfg,
+    )
+    .expect_err("context_assemble non-string query must return -32602");
+    assert_eq!(ctx_err["code"], -32602, "got: {ctx_err}");
+
+    for bad in [
+        json!({ "file": 123 }),
+        json!({ "query": true }),
+        json!({ "symptom": ["x"] }),
+    ] {
+        let err = handle_tools_call(
+            &Some(json!({ "name": "bugfix_query", "arguments": bad })),
+            &executor,
+            &storage,
+            &cfg,
+        )
+        .expect_err("bugfix_query non-string arg must return -32602");
+        assert_eq!(err["code"], -32602, "got: {err}");
+    }
+
+    let prompt_err = handle_prompts_get(Some(&json!({
+        "name": "recall_search",
+        "arguments": { "namespace": "default", "query": 99 }
+    })))
+    .expect_err("recall_search non-string query must return -32602");
+    assert_eq!(prompt_err["code"], -32602, "got: {prompt_err}");
+
+    let qb_err = handle_prompts_get(Some(&json!({
+        "name": "query_builder",
+        "arguments": { "conditions": ["a=1"] }
+    })))
+    .expect_err("query_builder non-string conditions must return -32602");
+    assert_eq!(qb_err["code"], -32602, "got: {qb_err}");
+
+    // collection_stats description explicitly documents the Debug-estimate caveat (MOD-11 H6).
+    let listed = handle_tools_list(&cfg).expect("tools/list");
+    let stats_tool = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "collection_stats")
+        .expect("collection_stats must be listed");
+    let desc = stats_tool["description"].as_str().unwrap_or_default();
+    assert!(
+        desc.contains("ESTIMATE") && desc.contains("Debug"),
+        "collection_stats description must disclose Debug-based estimate caveat: {desc}"
     );
 }

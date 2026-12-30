@@ -61,18 +61,23 @@ impl StorageEngine {
 
     /// Returns detailed memory usage statistics for this engine instance.
     pub fn stats(&self) -> MemoryStats {
-        let hnsw = self.hnsw.load();
+        let hnsw = self.indexes.hnsw.load();
         let guard = self.cache.volatile.read();
 
         // ponytail: sum across all LSM levels
-        let total_vstore_size: u64 = self.vector_store.iter().map(|vs| vs.read().size).sum();
+        let total_vstore_size: u64 = self
+            .persistence
+            .vector_store
+            .iter()
+            .map(|vs| vs.read().size)
+            .sum();
 
         let logical =
             hnsw.estimate_memory_bytes() as u64 + total_vstore_size + (guard.len() as u64 * 1536);
 
         let physical = {
             let mut total: Option<u64> = None;
-            for vs in &self.vector_store {
+            for vs in &self.persistence.vector_store {
                 let guard = vs.read();
                 if let Some(rb) = guard.mmap_resident_bytes() {
                     total = Some(total.unwrap_or(0) + rb);
@@ -146,12 +151,14 @@ impl StorageEngine {
 
         // PERF-10: Check MemoryGovernor watermarks
         let above_high_water = self
+            .governors
             .memory_governor
             .as_ref()
             .map(|g| g.should_evict())
             .unwrap_or(false);
         if above_rss_limit || above_high_water {
             let reason = if self
+                .governors
                 .memory_governor
                 .as_ref()
                 .map(|g| g.needs_urgent_eviction())
@@ -180,7 +187,7 @@ impl StorageEngine {
         }
 
         // PERF-10: Periodic MemoryGovernor sync for used_bytes
-        if let Some(ref gov) = self.memory_governor {
+        if let Some(ref gov) = self.governors.memory_governor {
             // FIND-642: `effective` is process RSS and already includes the
             // resident ONNX session, which `used_bytes()` adds on top from the
             // global reservation — subtract it here or it is counted twice.

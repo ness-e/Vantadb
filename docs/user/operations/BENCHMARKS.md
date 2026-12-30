@@ -199,18 +199,15 @@ This benchmark compares query latency on a persisted dataset under `VantaFile` w
 <!-- PREFETCH_BENCHMARK_START -->
 | Metric | Without Prefetch (A) | With Prefetch (B) | Improvement (%) |
 | :--- | :--- | :--- | :--- |
-| **Average Latency** | 5.546 ms | 3.823 ms | **31.1%** |
-| **p50 Latency** | 5.018 ms | 3.793 ms | **24.4%** |
-| **p95 Latency** | 10.044 ms | 4.942 ms | **50.8%** |
-| **p99 Latency** | 15.568 ms | 5.672 ms | **63.6%** |
-| **Throughput (QPS)** | 180.3 qps | 261.6 qps | **+45.1%** |
+| **Average Latency** | 2.043 ms | 1.910 ms | **6.5%** |
+| **p50 Latency** | 1.807 ms | 1.865 ms | **-3.2%** |
+| **p95 Latency** | 3.065 ms | 2.718 ms | **11.3%** |
+| **p99 Latency** | 6.998 ms | 3.353 ms | **52.1%** |
+| **Throughput (QPS)** | 489.4 qps | 523.6 qps | **+7.0%** |
 <!-- PREFETCH_BENCHMARK_END -->
 
-> Re-measured 2026-10-29 (Windows 11 dev, Intel Core i5-1235U 12t, 31.78 GB RAM): 5k vectors × 128d, 100 queries, seed 42 (`python benchmarks/prefetch_comparison.py --size 5000 --queries 100`; Rust unit probe in `tests/prefetch_benchmark.rs`).
-> The previous table (≈1% deltas, p99 −1.3%) was two identical runs — the harness
-> set `VANTA_DISABLE_PREFETCH`, which the engine never read (renamed
-> `VANTADB_DISABLE_PREFETCH` in F3C); fixed + re-measured. Past numbers retracted.
-> **Caveat (v0.10.0):** since `PrefetchMode` defaulted to `Disabled` (`src/config.rs`), explicitly pass `VANTADB_PREFETCH=enabled` for the active arm when reproducing.
+> Re-measured 2026-12-17 (Windows 11 Pro, Intel Core i5-1235U 12t, 31.78 GB RAM; installed `vantadb` Python 0.9.0): 5k vectors × 128d, 100 queries, seed 42, warmup queries excluded, each arm in its own process (`python benchmarks/prefetch_comparison.py --size 5000 --queries 100`; Rust probe in `tests/prefetch_benchmark.rs`). On this hardware prefetch shows **no material benefit**: the deltas are run-to-run noise, and the arm order is fixed A→B (B inherits a warmer OS page cache), so a "no benefit" result is the conservative reading. Do not read single-run absolutes or the p99 delta: three runs on this host spread p99 from ~2.6 ms to ~42 ms depending on machine load.
+> The 2026-10-29 table (31.1% mean improvement) is **RETRACTED**: the harness never exported `VANTADB_PREFETCH=enabled` for the active arm, and the prefetch mode is a one-shot `OnceLock` read at open, so both arms measured the same (default `Disabled`) mode. Fixed in FIND-666: the harness sets the env before opening and runs each arm in its own process; warmup vectors are excluded from the measured set. The caveat that asked the operator to pass `VANTADB_PREFETCH=enabled` by hand is obsolete.
 
 ---
 
@@ -419,7 +416,7 @@ Micro-bench puro `f32` — sin alloc, inline O(1). Mide overhead de helpers cent
 
 > **Superseded for side-by-side comparison by [§16](#16-ab-vantadb-node-native-napi-vs-vantadb-ts-wasm--perf-bench-01):** this initial `2026-08-30` sandbox run ran under `bun 1.3.14` (where the WASM side could not initialize) at `10k × 1536d`, on **`0.5.0`** prebuilt bindings — historical, not re-run on the current binary (workspace `0.10.0`). For the complete paired Node ≥22 A/B run across both `vantadb-node` and `vantadb-ts` (`search_hybrid` improved from `1869 ms` to `115.07 ms` native / `290.98 ms` WASM at `2k × 384d`), see **§16** below.
 >
-> **Source of truth:** `vantadb-node/bench/bench-abi.mjs` (extended 2026-08-30 with per-op p50/p95/p99 percentiles).
+> **Source of truth:** `vantadb/native/bench/bench-abi.mjs` (extended 2026-08-30 with per-op p50/p95/p99 percentiles).
 >
 > **Reproduce (Regla 11 — medición antes de decidir):**
 >
@@ -427,12 +424,12 @@ Micro-bench puro `f32` — sin alloc, inline O(1). Mide overhead de helpers cent
 > # canónico (pre-mortem Fallo 2: dataset determinístico seed 42)
 > # Reducido aquí a 10k × 1536d × 100q por budget wall en este sandbox (bun);
 > # la shape completa (100k × 1536d × 1k) es válida con Node ≥22 + release build (~5-10 min).
-> bun vantadb-node/bench/bench-abi.mjs --backend native --records 10000 --dim 1536 --searches 100
+> bun vantadb/native/bench/bench-abi.mjs --backend native --records 10000 --dim 1536 --searches 100
 > ```
 >
 > **Fairness caveat (by design, not a bug):** `vantadb-node` (napi) usa persistent fjall storage on disk → paga fsync; `vantadb-ts` (WASM) en Node usa engine in-memory (Node no tiene OPFS). Comparar la rama WASM en el browser (con OPFS/IDB) es justo; en Node, el native siempre será más lento en insert por fsync.
 >
-> **Limitación del sandbox (2026-08-30):** este ambiente corre bajo **bun 1.3.14** (Node 22+ no instalado). Bun no soporta ESM `import ... from "*.wasm"` desde paquetes npm sin plugin, por lo que la rama WASM falla en init (`wasm.vantadb_new undefined`). La rama nativa sí corrió completa. El comando canónico para la rama WASM es **Node ≥22**, donde `vantadb-ts` corre sus tests OK via vitest con `server.deps.external: [/vantadb-wasm/]` (ESM wasm nativo de Node 22+).
+> **Limitación del sandbox (2026-08-30):** este ambiente corre bajo **bun 1.3.14** (Node 22+ no instalado). Bun no soporta ESM `import ... from "*.wasm"` desde paquetes npm sin plugin, por lo que la rama WASM falla en init (`wasm.vantadb_new undefined`). La rama nativa sí corrió completa. El comando canónico para la rama WASM es **Node ≥22**, donde `vantadb-ts` corre sus tests OK via vitest con `server.deps.external: [/vantadb/wasm/]` (ESM wasm nativo de Node 22+).
 
 ### Resultados medidos — vantadb-node (napi native)
 
@@ -466,9 +463,9 @@ Dataset canónico: **10 000 inserts × 1536d + 100 search queries**, seed 42, to
 
 | Backend | Artefacto | Tamaño |
 | :--- | :--- | ---: |
-| **`vantadb-node` napi** | `vantadb-node/vantadb_native.win32-x64-msvc.node` | **4.51 MB** |
-| **`vantadb-ts` WASM** | `vantadb-wasm/pkg/vantadb_wasm_bg.wasm` | **1.35 MB** |
-| `vantadb-ts` JS glue | `vantadb-ts/dist/*.js` (sin source maps) | 0.13 MB |
+| **`vantadb-node` napi** | `vantadb/native/vantadb_native.win32-x64-msvc.node` | **4.51 MB** |
+| **`vantadb-ts` WASM** | `vantadb/wasm/pkg/vantadb_wasm_bg.wasm` | **1.35 MB** |
+| `vantadb-ts` JS glue | `vantadb/ts/dist/*.js` (sin source maps) | 0.13 MB |
 
 Lectura: el `.node` nativo es ~3.3× más grande que el `.wasm` (4.5 MB vs 1.35 MB), pero el WASM paga el costo de cold-start (`init()` async + compilación streaming del módulo ~50-150 ms en Node 22+, hasta ~500 ms en browser). El native está precompilado y carga instantáneo.
 
@@ -514,6 +511,8 @@ Lectura: el `.node` nativo es ~3.3× más grande que el `.wasm` (4.5 MB vs 1.35 
 
 **Baseline canónico (Regla 9):** `benches/canonical_p99.rs` — 100k vectores GloVe-100d (reales, normalizados) + 1000 queries held-out con ground truth exacta, insert + search p50/p95/p99 + recall@10. Desde 2026-10-29 reemplaza al corpus sintético seed-42 1536d (queries = dataset, recall optimista). Measured 2026-10-29 (Windows dev, `-j 1`): **insert 176.3 s · search p50 0.8036 / p95 1.1253 / p99 1.4446 ms · recall@10 0.9046**. That is a developer-machine measurement, **not** the comparator's baseline: the machine-readable baseline is the one the CI job persists for itself (see "Corpus and baseline identity" below). §1 Stress Protocol remains the separate certified series (different scope — do not mix).
 
+**Huella de RAM (U-143):** con `glove-100` (100k × 100d `f32`), `train.f32` pesa **40 MB** en disco; al materializar `to_vecs()` + `CPIndex` + grafo HNSW (`m=16, m_max0=32`) en memoria, se estima un pico de **~150–300 MB** (recomendar **≥ 2 GB libres** en host/runner). El corpus legado `100k × 1536d` ocupaba **614.4 MB** por copia cruda (`~1.2+ GB` entre `vectors` y `CPIndex` antes del grafo).
+
 **Contrato consumo guard:**
 
 ```powershell
@@ -526,7 +525,11 @@ Select-String -Path "dev-tools/verify.ps1" -Pattern "consumo guard" | Measure-Ob
 **Política anti-regresión:**
 - Cada PR que toque `src/index/`, `benches/`, `Cargo.toml` debe ejecutar `cargo bench -p vantadb --bench canonical_p99 --no-run` en CI (compile-gate, no timed run en fast gate).
 - Regresión p99 >10% vs baseline (the job's persisted baseline + the canonical numbers above) requiere ADR o revert (Regla 9 — medir antes/después). `benchmarks/criterion_baseline.json` is the baseline of the `certification.yml`/`analyze` families, **not** of `canonical_p99`.
-- **Enforcement status (Q5, owner-open):** the `>10%` policy is EVALUATED in `nightly.yml` job `bench-informational` but never blocks the PR; on regression the workflow opens a `benchmark, regression` issue (the contract's "informational-opens-issue" form). Promoting it to a blocking gate is owner decision Q5 — **do not change without OK**.
+- **Enforcement status (Q5, resolved 2026-12-16 by `FIND-394`): the PR gate is the compile-gate; no timed run is added.** The `>10%` policy stays EVALUATED in `nightly.yml` job `bench-informational` (schedule/dispatch only) and never blocks the PR; on regression the workflow opens a `benchmark, regression` issue (the contract's "informational-opens-issue" form). Reasons, measured:
+  - **Cost eats the PR budget for no PR signal.** The criterion filter (`-- search_1000_queries_glove100d`) selects benchmark functions only: `benches/canonical_p99.rs:140` builds the 100k index unconditionally and the untimed recall block (`:142-192`) still runs. Floor = dataset provisioning (the GloVe corpus is gitignored; the PR job does not provision it) + the insert cost above (~3 min on a dev box, more on a CI runner) + the search group (warmup 3 s / measure 5 s, `benches/common/mod.rs:43-49`) → it consumes most or all of the <5 min PR budget; the full bench needs ~29 min of sampling (`nightly.yml:543-547`), and `nightly.yml:528-533` already documents the "slow gate → nightly lane" move (`CI_POLICY.md` §2b). `dev-tools/verify.ps1:728-736` made the same call locally (compile the benches, never run them).
+  - **There is no comparator at PR time.** The branch-scoped baseline is restored only in `bench-informational` (`nightly.yml:581-586`), and `criterion_baseline.json` is another family (line above). The instrument itself spreads 7-9% between runs on one host (max/min 9.9%, below) against a 10% band, and cross-host numbers are not comparable (§20) → a PR run would mostly report its own noise as a regression.
+  - **What the compile-gate does catch:** the bench no longer compiling (API/type drift) — deterministic, and the only verdict a PR can carry without a PR-time baseline.
+  - **Ceiling, declared:** a fine p99 regression is seen by the nightly issue or after merge, not on the PR. Promoting the nightly policy to a blocking gate, or changing the band, remains the owner's decision (`BENCH-BAND`) and is not implied here.
 - `dev-tools/verify.ps1` incluye `consumo guard` compile-check como step adicional (ponytail: solo `--no-run`, sin bench timed en gate rápido).
 
 ### Corpus and baseline identity (FIND-720)
@@ -594,6 +597,98 @@ informational; this is the price of a band that means something.
 So `stable_count > 0` is not the number to watch; **empty `new_benchmarks`** is.
 Read any `has_regression: true` against that spread before filing a finding.
 
+### Comparability guard (FIND-665)
+
+A stored baseline is only compared when it is a real measurement of the same
+host. `scripts/bench_regression.py` treats a baseline as **empty** (every label
+reported as `new_benchmarks`, never as a regression) and prints a `::notice::`
+when:
+
+- it is a **PLACEHOLDER** seed that was never measured (`"placeholder"` in the
+  description, or `metadata.commit == "TBH-02-initial-seed"`), or
+- it was captured on **another host** (`metadata.host` differs from the current
+  OS/arch; a baseline without `host` is legacy and is still compared).
+
+`extract` and `update-baseline` record `metadata.host`; `--fail-on-placeholder`
+turns the first case into an explicit exit 2, and the JSON comparison carries
+`baseline_ignored` with the reason. Why: comparing real numbers against invented
+ones fabricates verdicts (the seed had `hnsw_pure/insert_10k` at 1.85 s against
+21.8 s measured), and a fabricated `has_regression` blocks the promotion of the
+baseline in `certification.yml` job `analyze` (`:1161`) - the gate locks itself.
+Why host-scoped: the spread of this instrument is 7-9% on the same branch
+(16.7-42.2% for the vector/hybrid families, §20), so another machine's numbers
+are noise, not a reference.
+
+The versioned baseline is a capture of the programs that are faithful on the
+capturing host (`hnsw_pure`, `hybrid_queries`, `stress_test`; 2026-12-16,
+Windows 11 / i5-1235U). `high_density` is not captured: outside CI it seeds 1M
+nodes, and with `CI=true` its spam group requests `sample_size(3)`, below
+criterion's minimum of 10. Labels with no baseline row are reported as new (they
+cannot fire a regression) until the scheduled `analyze` promotion replaces the
+file with the runner's own capture.
+
+The capture is honest about its own noise: `std_dev` (a lower bound of the
+run-to-run spread) over the mean is 23.7% for `hnsw_pure/search_10k`, 20.3% for
+`memory vector-only`, 17.0% for `hybrid rrf`, 16.3% for `text-only bm25` and
+11.7% for `Point Lookup Valido` - five of the seven labels sit above the 10%
+band (`insert_10k` is 3.5%, the bloom reject 8.1%). On this host those five can
+report their own noise as `warning`/`critical`, and a `has_regression` from
+them blocks the promotion (`certification.yml:1161`). The band is not changed
+here: it is an owner decision (`BENCH-BAND`, Q5), and a per-family band or a
+per-label `informational` treatment needs that OK.
+
+### Allocator A/B — `canonical_p99` (FIND-215, 2026-12-14)
+
+`jemalloc` / `custom-allocator` stay **opt-in**: neither is in `[features] default`.
+No number meeting the bar for a default exists on this host — mimalloc did not
+clear the 10% p99 bar (`REGRESSION_THRESHOLD`, above). Only mimalloc was measured:
+`tikv-jemallocator` is target-gated to linux/macos, so jemalloc cannot run on this
+Windows host (it keeps its opt-in status unmeasured here).
+
+**The harness had to change first.** `#[global_allocator]` is process-global and
+only a binary crate can define it. The statics live in `src/bin/vanta-cli.rs` and
+`vantadb-server/src/main.rs`; `cargo bench` links the *library*, so
+`cargo bench --features custom-allocator` alone still measured the system
+allocator. `benches/canonical_p99.rs` now mirrors the same cfg-gated statics
+(jemalloc on unix, mimalloc on Windows) and prints
+`canonical_p99 allocator: <name>`, so every number states which allocator produced it.
+
+**Reproduce (Regla 11):**
+
+```powershell
+cargo bench -p vantadb --bench canonical_p99 -- search_1000_queries_glove100d
+cargo bench -p vantadb --bench canonical_p99 --features custom-allocator -- search_1000_queries_glove100d
+# full insert + search A/B (~30 min per variant):
+cargo bench -p vantadb --bench canonical_p99 [--features custom-allocator]
+```
+
+**Measured** (Windows 11 dev, i5-1235U, 31.8 GiB RAM, bench profile, 2026-12-14;
+three runs per variant, interleaved to cancel load drift; p99 from the 1000-query
+pass, recall@10 against the file ground truth; values normalised to 4 decimals):
+
+| run | allocator | p50 (ms) | p95 (ms) | p99 (ms) | recall@10 |
+|-----|-----------|----------|----------|----------|-----------|
+| 1 | system | 1.9067 | 3.0944 | 3.7389 | 0.9046 |
+| 1 | mimalloc | 1.6832 | 2.7217 | 3.6194 | 0.9046 |
+| 2 | system | 1.8867 | 3.0017 | 3.9218 | 0.9046 |
+| 2 | mimalloc | 1.6541 | 2.6560 | 3.4796 | 0.9046 |
+| 3 | system | 1.8800 | 2.9191 | 3.7148 | 0.9046 |
+| 3 | mimalloc | 1.7044 | 2.6524 | 3.3401 | 0.9046 |
+| **median** | system | 1.8867 | 3.0017 | **3.7389** | 0.9046 |
+| **median** | mimalloc | 1.6832 | 2.6560 | **3.4796** | 0.9046 |
+
+**Decision:** p99 median improves **6.9%** (3.7389 → 3.4796 ms); only 2 of 3
+pairwise runs clear 10%. Recall is identical (deterministic HNSW build). The bar
+for adopting a default (≥10% p99 in ≥3 runs, recall not worse) is **not met** →
+keep opt-in. p50 (−10.8%) and p95 (−11.5%) do improve: a fair argument to opt in
+per deployment, not to force the dependency on every library consumer.
+
+**Honesty notes.** (1) Absolute numbers are not comparable to the §11 baseline
+above: the same system-allocator search measured 1.4446 ms p99 on 2026-10-29 vs
+3.7389 ms p99 median today (≈2.6x), i.e. this host/load is slower now; the A/B is
+valid because both variants ran interleaved in the same session. (2) The insert
+A/B was not run (it emits no p99; ~30 min per variant) — the command above runs it.
+
 <!-- consumo guard: anchor for GOV-B3 verification — do not remove -->
 
 ---
@@ -659,7 +754,7 @@ decisión: DEFAULT_RSS_THRESHOLD=0.80 calibrado 2026-09-03 — MANTENER 0.80 (ca
 > cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion
 > ```
 >
-> **Nightly coverage:** `heavy-bench-nightly-51.yml` (`light-benchmarks`)
+> **Nightly coverage:** `certification.yml` (`light-benchmarks`)
 > runs this bench with `--features async-ingestion` — the flag is load-bearing
 > (`required-features` in `Cargo.toml`, otherwise cargo silently SKIPS the bench).
 
@@ -800,13 +895,13 @@ serial `insert_lock` + WAL fsync ceiling.
 #### Tabla 1 — Sync A/B: Always vs Never* (desglose lock vs fsync), BATCH=400 DIM=16 p1/w1
 
 `Never*` = `SyncMode::Never + flush_threshold=Some(1_000_000)` bench-only (WAL bytes
-sin fsync = solo lock+HNSW+memcpy). El `*` es load-bearing: **`SyncMode::Never`
-NO tiene rama propia en `WalWriter::maybe_sync` (`src/wal.rs:376-389` — solo
-`Always` vs `else threshold=1`); `rg "Never" src/` = definición (`config.rs:102`)
-+ parsing (`config.rs:1308`), 0 branches de comportamiento. Con
-`flush_threshold=None`, `Never` fsyncea igual que Periodic-default. Sin el
-threshold bench-only el A/B no aísla nada (evidencia, no fix — `src/` prohibido
-en este spike; candidato a fila FIND futura).
+sin fsync = solo lock+HNSW+memcpy). El `*` era load-bearing en la corrida
+original: `Never` no tenía rama propia en `WalWriter::maybe_sync` y el default
+de `Periodic` era threshold=1 (fsync por escritura). **Actualizado (FIND-1045,
+2026-12-13):** `maybe_sync` tiene hoy rama `Never` (nunca auto-sincroniza) y el
+default de `Periodic` es threshold=128 por shard — con `flush_threshold=None`,
+`Never` ya NO fsyncea como Periodic. La tabla siguiente queda como registro
+histórico de la corrida, no como descripción del comportamiento actual.
 
 | modo | run B (ops/s) | run C (ops/s) | mediana | vs Always |
 |---|---|---|---|---|
@@ -990,6 +1085,92 @@ mínimo; secuencial 5.19×; atribución 1.00× sin costo medible vs prototipo).
 | Default OFF | byte-idéntica; 220/220 tests | `nextest` scoped | sin regresión | Good |
 | canonical_p99 consumo guard | compila (`--no-run`) | `cargo bench --no-run` | compile-gate §11 | Good |
 
+### FIND-1039 — `insert_lock` hold attribution (2026-12-16)
+
+> **Source of truth:** `benches/ingestion_concurrent.rs`, group `find1039_hold`
+> (bench-only; 0 production code changed). FIND-1039 asks whether the hold of
+> the global `insert_lock` in `insert_with_frame` (`src/storage/engine/insert.rs:247-271`)
+> can be shortened without moving the WAL out of the guard (ERR-010). The
+> group toggles ONE segment per cell with public knobs and attributes the
+> per-node cost by subtraction (not a timer inside the guard).
+>
+> **Reproduce (Regla 11):**
+>
+> ```powershell
+> cargo bench -p vantadb --bench ingestion_concurrent --features async-ingestion -- "find1039_hold"
+> ```
+>
+> Same §13 method: criterion `sample_size(10)`, BATCH=400, DIM=16, fresh fjall
+> DB per iteration, median time per 400 nodes.
+
+| Cell | What it toggles | ms/op | ops/s |
+|---|---|---:|---:|
+| `insert_direct` | `engine.insert` per node (default sync) | 2.251 | 444 |
+| `insert_direct_never` | idem, `Never*` (no WAL fsync) | 2.114 | 473 |
+| `b1_full` | batch 1, HNSW ON, WAL ON | 2.105 | 475 |
+| `b1_no_hnsw` | batch 1, `InsertMode::Rebuild` | 0.045 | **22 000** |
+| `b1_no_wal` | batch 1, `skip_wal=true` | 2.016 | 496 |
+| `b1_no_hnsw_no_wal` | both OFF (floor) | 0.009 | **114 000** |
+| `b32_full` | batch 32 | 2.088 | 479 |
+
+**Reading:** the hold is HNSW-insertion-bound. `b1_full − b1_no_hnsw` = **2.06 ms/op ≈ 97.8 %**
+of the hold (corroborated by the `canonical_p99` baseline, 1.76 ms/insert per vector); WAL
+append + frame ≈ 0.09 ms (≈4 %); fsync ≈ 0 (pipeline `always` vs `never`: 360 vs 356 ops/s);
+the floor (vstore + KV + cache + lock overhead) is 9 µs/op. Batching no longer amortizes:
+`b1_full ≈ b32_full` (Δ≈1 %), the `find61_batch` N=8/16/32 sweep is flat (≈500/500/515 ops/s)
+and `wire06_paired_ab` measures **1.05×** ON/OFF (12 paired samples, 0.98–1.20×) versus the
+**5.19–9.1×** recorded on 2026-09-04/28 (§13.1 / WIRE-06 above) on older index code. Confounder
+of that historical comparison: since FIND-1045 the `SyncMode::Periodic` default is
+threshold=128 per shard (was 1), which already amortizes fsync today and shrinks the marginal
+margin left for batching.
+
+**Consequence:** no `insert_lock` granularity change can move this ceiling — the dominant
+term (HNSW topology insertion) is serialized by ADR-0037 invariant 2 under any split, and
+the WAL must stay inside the guard (ERR-010). The lever for per-op hold is the cost of
+`CPIndex::insert_hnsw` itself (engine/tuner domain), not the lock. ADR-0037 decision (d)
+stands, re-validated with today's numbers.
+
+**Environment (Regla 11):** Windows 11 (win32) · 12th Gen Intel Core i5-1235U (12 logical,
+tokio worker_threads=4) · RAM 31.8 GiB · bench profile (release + debuginfo) · DIM=16 · BATCH=400.
+Date: 2026-12-16. Between-run noise on pipeline cells is high (same path measured 171–473 ops/s
+in different windows) — the attribution above uses the `b1_*` cells of one run, and the paired
+A/B for the batching ratio. Logs: `$env:TEMP\opencode\find1039_*.log` (not versioned).
+
+### FIND-1110 — HNSW insert wave 0: prefetch wiring, pools, clones (2026-12-19)
+
+> **Source of truth:** `benches/ingestion_concurrent.rs`, group `find1039_hold`, cell
+> `b1_full` (same instrument as FIND-1039 above). FIND-1110 was wave 0 of
+> [the 3-phase HNSW insert optimization plan](../../dev/plans/archive/2026-12-19-hnsw-insert-optimization.md):
+> wire the existing mmap prefetch into the construction path, pool the `visited`
+> set and the candidate heap, and stop cloning the inline neighbor cache.
+> **Outcome: no gain beyond the declared ±10 % band → the phase was reverted
+> (Regla 9).**
+>
+> **Reproduce (Regla 11):** same command as FIND-1039; the A/B below alternates two
+> prebuilt binaries of this bench (HEAD vs the changed tree), 5 pairs, median per run.
+> Log: `target/find1110_ab/ab_log.txt` (not versioned).
+
+| Pair | before ops/s | after ops/s | Δ |
+|---:|---:|---:|---:|
+| 1 | 302 | 304 | +0.7 % |
+| 2 | 303 | 305 | +0.7 % |
+| 3 | 301 | 302 | +0.3 % |
+| 4 | 300 | 302 | +0.7 % |
+| 5 | 300 | 304 | +1.3 % |
+| **Median** | **301 (3.322 ms/op)** | **304 (3.289 ms/op)** | **+1.0 %** |
+
+**Reading:** the mechanical wins are together worth ~1 % of the hold (5/5 pairs positive,
+but far inside the ±10 % band and matching FIND-1105's <2 % ceiling for in-zone mechanics).
+`hnsw_recall_snapshot` stayed bit-identical (Recall@10 = 0.9950 both runs, across-scales
+1.0000 x3), so the changed tree preserved the graph exactly. The prefetch half was **not**
+wired: the construction path holds no vector store, `IndexPort::add_node_with_level`
+(`src/index_port.rs`, public trait) is the only way to thread one, and `PrefetchMode`
+defaults to `Disabled` (`src/config.rs:1134`) so the bench would not observe it either.
+The real lever stays the per-edge `DashMap` access (wave 1, FIND-1111).
+
+**Environment:** same box/session as FIND-1039 above; measured 2026-12-19, between-run
+spread on this session ±0.8 % (medians 300-305 ops/s).
+
 ## 14. IVF search hot path — optimización y baseline post-`b4ff157d`
 
 
@@ -1060,6 +1241,61 @@ dígito. Fix trivial candidato: ordenar `entries` por `id` antes del k-means. **
 acá** — es determinismo, no clones; fuera del alcance de la optimización (queda como hallazgo para
 fila futura si se quiere gatear recall en CI).
 
+### Pico de rebuild perezoso y métricas del camino lazy (FIND-1129, 2026-12-24)
+
+Medido con la sección 3 de `ivf_bench` (`VANTA_BENCH_LAZY_ONLY=1`, exe release, mismo entorno que
+abajo, 3 corridas A/B/C): N=10 000 vectores 128d normalizados en un `CPIndex` real con
+`index_type = Ivf|Scann`; el primer search construye el snapshot; 200 queries en caliente dan el
+steady y el recall@10 contra fuerza bruta cosine; cada trial agrega **1 nodo** (snapshot stale) y
+cronometra el search que dispara el rebuild bajo gate (`alternate.rs:35-64,92-124`).
+
+El pico es la **mediana/máximo de 3 trials** por corrida: una estimación del pico, **no un p99
+medido** (single-thread, sin lectores esperando el gate). Bajo contención el pico medido es una
+**cota inferior**: si una escritura cae durante un rebuild, el siguiente waiter que toma el gate
+vuelve a reconstruir, así que con escrituras continuas y una cola de searchers la cola puede
+encadenar rebuilds. p50/p99/rebuild van como rango entre corridas porque con n=200 muestras el p99
+es el 2º valor más alto (regla de arriba).
+
+| backend | build inicial (ms) | steady p50 (µs) | steady p99 (µs) | recall@10 | 1er query tras escritura: mediana / máx (ms) |
+|---|---|---|---|---|---|
+| IVF | 1358–1453 | 133.0–209.8 | 411.0–2159.2 | 0.343 | 1355–1413 / 1381–1424 |
+| SCANN | 18.0–20.2 | 4189.5–4253.9 | 7263.3–12423.8 | 0.956–0.973 | 17.4–19.6 / 19.8–22.2 |
+
+**Lectura:**
+- **IVF:** el 1er query tras una escritura (k-means completo, `nlist = ⌊√n⌋ + 1 = 101`) es
+  ~1.36–1.42 s ≈ **10⁴× el p50 steady** (133–210 µs) y ≈ 630–3300× el p99 (411–2159 µs). Ese es el
+  pico real del primer query tras una escritura.
+- **Recall@10 del camino lazy:** IVF 0.343 (nprobe=10 de 101 listas, coherente con la celda
+  nlist=100/nprobe=10 de la tabla de arriba: 0.347; determinista en las 3 runs porque
+  `collect_entries` ordena por id); SCANN 0.956–0.973 (escanea todo y re-rankea el 10%; el rango
+  varía con el orden de iteración del `DashMap` en el rebuild, `alternate.rs:104` no ordena).
+  El default perezoso del IVF es de recall bajo por diseño (`nprobe` fijo 10).
+- **SCANN:** el 1er query es ~17–20 ms ≈ 4.1–4.7× el p50 steady. Por evento el rebuild
+  (≈ 1er query − query ≈ 13–16 ms) es ~3–4× el query p50; el query domina solo en una mezcla
+  read-heavy (la típica de búsqueda). El costo por query de SCANN es alto porque
+  `approximate_distance`/`full_distance` descomprimen cada candidato en un `Vec<f32>`
+  (`scann.rs:164-171,216-223`) → alloc por candidato (ruteado como hallazgo derivado, `FIND-1180`).
+- El fast path lock-free de FIND-1046 se confirma: en caliente no se toma el gate; solo el primer
+  query tras una mutación (y los que esperen el gate) pagan el rebuild.
+- **Métricas del backend (FIND-1129):** `nlist` real = `⌊√node_count⌋ + 1` (`alternate.rs:47`),
+  `nprobe` fijo 10 (`:48`), sin PQ (`ivf.rs:9`, `scann.rs:30`). El tag de métrica del IVF
+  serializado (0=Cosine, 1=Euclidean, 2=SparseDot) ahora roundtrip: antes `2` volvía como Cosine.
+- **Baseline 2026-09-03 stale:** la tabla de arriba (p50 290.7 µs, build 2.18 s a nlist=100) no se
+  re-midió desde entonces; el rerun de FIND-1129 da p50 133–210 µs y build 1358–1453 ms para la
+  misma operación (y p99 hasta 2159 µs). Se cita como registro histórico, no como número actual.
+  El hallazgo de no-determinismo de abajo también quedó obsoleto: FIND-671 ordena `entries` por
+  id antes del k-means (`ivf.rs:95`), y el recall@10 del IVF en el camino lazy salió idéntico en
+  las 3 runs (el de SCANN varía, ver arriba).
+
+**Decisión medida (FIND-1129): se mantiene el rebuild perezoso; no se implementa incremental.**
+IVF/DiskANN/ScaNN están congelados (`EXPERIMENTAL_FEATURES.md` § "Explicitly frozen") y la
+whitelist cerrada solo admite fixes críticos de correctitud; un rebuild incremental (asignar
+deltas a centroides existentes o re-clusterizar amortizado) es feature nueva con cambio de
+semántica de recall, no un fix. Queda como camino declarado si el backend se promueve: asignación
+incremental de entradas nuevas + re-cluster periódico, con recall@10 medido contra este baseline.
+Limitaciones declaradas: bounds SQ8 crecen online sin re-cuantizar los códigos guardados
+(`scann.rs:79-100`); `ScannIndex` no serializa (FUT-14); semilla IVF fija 42 (FUT-24).
+
 ### Entorno (Regla 11)
 
 Windows 11 (win32) · AMD Ryzen 12 núcleos, AVX2, 31.8 GiB RAM · rustc 1.95.0 ·
@@ -1082,7 +1318,7 @@ Worker threads de LLVM con stack por defecto insuficiente en esta máquina/toolc
 
 ## 15. JS/WASM Bench: vantadb-ts (TS-09) — insert + search p50/p95/p99
 
-> **Source of truth:** `vantadb-ts/bench/bench.mjs` (harness) + `vantadb-ts/bench/smoke.mjs`
+> **Source of truth:** `vantadb/ts/bench/bench.mjs` (harness) + `vantadb/ts/bench/smoke.mjs`
 > (smoke 50 x 8d x 5q que aserta la linea `JSON:` machine-readable).
 > Scope: **Node.js primero** — engine WASM in-memory (Node no tiene OPFS).
 > Backends persistentes de browser (OPFS/IDB) pendientes, no medidos aca.
@@ -1158,7 +1394,7 @@ Corridas crudas (p50/p95/p99): insert (717.21/1449.01/1453.48) · (667.61/924.95
 
 ## 16. A/B vantadb-node (native napi) vs vantadb-ts (WASM) — PERF-BENCH-01
 
-> **Source of truth:** `vantadb-node/bench/bench-abi.mjs` (ambas ramas en un proceso,
+> **Source of truth:** `vantadb/native/bench/bench-abi.mjs` (ambas ramas en un proceso,
 > mismo dataset por corrida) + logs crudos en `$env:TEMP\opencode\bench_ab_run{A,B,C}.log`
 > (no versionados; los numeros de abajo son su transcripcion).
 > Cierra la decision condicionada de §10 ("native primario en Node, condicionada a numeros").
@@ -1173,11 +1409,11 @@ Corridas crudas (p50/p95/p99): insert (717.21/1449.01/1453.48) · (667.61/924.95
 > **Reproduce (Regla 11):**
 >
 > ```bash
-> node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
+> node vantadb/native/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
 > # ×3 corridas, mediana + rango (pre-mortem: varianza GC/timers — nunca mejor corrida)
 > ```
 >
-> Prereqs: `vantadb-node` con `*.node` prebuilt + `vantadb-ts/dist/` construido
+> Prereqs: `vantadb-node` con `*.node` prebuilt + `vantadb/ts/dist/` construido
 > (`cd vantadb-ts && npm run build`). Rama WASM requiere Node ≥22 (ESM `.wasm` nativo).
 >
 > **Fairness caveat (by design, no bug):** `native` = `VantaDb.connect(dir)` persistente
@@ -1216,9 +1452,9 @@ Comando: `(Get-Item <path>).Length` (PowerShell).
 
 | Backend | Artefacto | Bytes | MiB |
 | :--- | :--- | ---: | ---: |
-| **`vantadb-node` napi** | `vantadb-node/vantadb_native.win32-x64-msvc.node` | 5 379 072 | 5.13 |
-| **`vantadb-ts` WASM** | `vantadb-wasm/pkg/vantadb_wasm_bg.wasm` | 2 512 705 | 2.40 |
-| `vantadb-ts` JS glue | `vantadb-wasm/pkg/vantadb_wasm_bg.js` + `vantadb-ts/dist/vantadb.js` | 69 859 + 40 042 | 0.10 |
+| **`vantadb-node` napi** | `vantadb/native/vantadb_native.win32-x64-msvc.node` | 5 379 072 | 5.13 |
+| **`vantadb-ts` WASM** | `vantadb/wasm/pkg/vantadb_wasm_bg.wasm` | 2 512 705 | 2.40 |
+| `vantadb-ts` JS glue | `vantadb/wasm/pkg/vantadb_wasm_bg.js` + `vantadb/ts/dist/vantadb.js` | 69 859 + 40 042 | 0.10 |
 
 Difieren de §10 (4.51 MB / 1.35 MB): toolchain y perfil de build distintos —
 se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo 3).
@@ -1235,7 +1471,7 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
 | VantaDB version | 0.5.0 (`vantadb-node` + `vantadb-ts` + `vantadb-wasm`, prebuilt) |
 | Dataset seed | 42 (deterministico, hardcoded en `bench-abi.mjs`) |
 | Storage | native: fjall persistente en tempdir (se borra por corrida); wasm: in-memory |
-| Comando | `node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200` (×3) |
+| Comando | `node vantadb/native/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200` (×3) |
 
 ### Lectura y cierre de §10
 
@@ -1256,7 +1492,7 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
 ### Re-medición 2026-11-29 — `search_hybrid` deja de pagar por candidato (FIND-668)
 
 > **Source of truth:** `evals/node_abi_search_probe.mjs` (addon N-API prebuilt,
-> `top_k=10`, 20 queries, LCG determinístico) + `vantadb-node/bench/bench-abi.mjs`
+> `top_k=10`, 20 queries, LCG determinístico) + `vantadb/native/bench/bench-abi.mjs`
 > (arnés oficial, reparado en el mismo cambio).
 >
 > **Reproduce (Regla 11):**
@@ -1265,11 +1501,11 @@ se reporta lo medido en esta maquina, no absolutos universales (pre-mortem Fallo
 > # probe (addon prebuilt; NO recompila Rust): 500/2 000/10 000 registros
 > node evals/node_abi_search_probe.mjs --sweep 500,2000,10000 --searches 20
 > # arnés oficial (ambas ramas en un proceso)
-> node vantadb-node/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
+> node vantadb/native/bench/bench-abi.mjs --records 2000 --dim 384 --searches 200
 > ```
 >
 > El arnés oficial **no arrancaba** desde 2026-08: importaba
-> `../../vantadb-ts/dist/vantadb.js` a nivel de módulo y pedía un export
+> `../../vantadb/ts/dist/vantadb.js` a nivel de módulo y pedía un export
 > `VantaDB` que la SDK publica como `Client` — con el módulo sin construir, la
 > mitad nativa tampoco corría. Ahora la rama WASM se carga bajo demanda y, si el
 > `dist` no existe o no exporta `Client`, imprime `SKIP wasm backend` y sigue.
@@ -1543,7 +1779,7 @@ Reports: `metricas/memoria/memory_harness_report*.json` (gitignored — regenera
 | recall_all@5 / recall_any@5 by type | multi-session 0.579 / 0.942 · temporal-reasoning 0.693 / 0.913 · single-session-preference 0.700 / 0.700 · knowledge-update 0.903 / 0.944 · single-session-user 0.922 / 0.922 · single-session-assistant 0.982 / 0.982 | n=30–127 per type |
 | Query latency | **p50 1.459 ms · p95 1.984 ms · p99 2.446 ms** | 500 queries, single-thread, in-memory backend; raw latencies in the JSON |
 | Ingest | **110.0 QPS** — 23,867 sessions in 216.9 s (p50 8.52 ms/doc) | per-question namespaces |
-| Write fidelity (write-quality) | **1.0000** | 23,867/23,867 exact-key `memory.get`, payload byte-identical |
+| Write fidelity (write-quality) | **1.0000** †‡ | medido con el harness previo (espejo `_raw_sessions`, sin tocar `memory.get`): no prueba fidelidad de la DB |
 | Per-user isolation | **0 violations** / 2,500 hit checks | hits confined to the searched namespace + session set |
 | Token-economy (proxy: whitespace words) | **p50 10,483 / p99 13,856 retrieved tokens per query** (accuracy+tokens pairs in the JSON) | no tokenizer |
 | Abstention proxy (`_abs`, n=30) | 3/30 below τ=5.67 (value 0.10); false-alarm on answerable = 14/470 (2.98%) | retrieval-level proxy; QA-level abstention needs the LLM-judge report |
@@ -1553,7 +1789,16 @@ Reports: `metricas/memoria/memory_harness_report*.json` (gitignored — regenera
 
 | label | questions | recall_all@5 | recall_any@5 | write-quality | q p50/p99 (ms) | ingest QPS | ECE before → after |
 |---|---|---|---|---|---|---|---|
-| subset-5q | 5 (4 non-abs + 1 abs) | 1.0000 | 1.0000 | 1.0000 | 0.774 / 0.984 †† | 245.3 | 0.0000 → 0.0000 † |
+| subset-5q | 5 (4 non-abs + 1 abs) | 1.0000 | 1.0000 | 1.0000 †‡ | 0.774 / 0.984 †† | 245.3 | 0.0000 → 0.0000 † |
+
+†‡ **Retraída (FIND-666, 2026-12-17):** el harness previo cortocircuitaba en su espejo
+`_raw_sessions` (confidence 1.0) sin llamar a `memory.get`, así que las cifras de
+write-quality de §19 no prueban fidelidad de la DB. Con el harness corregido, la
+corrida estricta de 1 pregunta (2026-12-17) da **6/6** registros exact-key recuperados
+desde la DB y **47** sesiones chunked que no son verificables por exact-key (se
+reportan aparte, `chunked_not_checked`/`chunked_fallback_ok`). La re-corrida completa
+de 500q queda pendiente. El artefacto versionado `evals/results/recall_summary_2026-12-17.json`
+conserva la celda `write_quality` pre-FIND-666 (conocida inválida) hasta su regeneración.
 
 † degenerate: 20 pairs, all correct (4 questions × top-5) — the committed sub-sample
 is a reproducibility smoke, not a measurement sample.
@@ -2490,6 +2735,77 @@ estable en esta maquina**: queda como pregunta abierta, no como cifra.
 la E/S, no el cifrado. El problema real es el **camino de lectura** de la
 busqueda (§22.3.4).
 
+**FIND-189 (2026-12-14): coste del hash-chain en el path buffered.**
+A/B con el mismo bench y el mismo host: `wal_chain_cost/chain_on` abre un
+segmento v3 (chained, layout de produccion) y `wal_chain_cost/chain_off` un v2
+legacy sembrado por el bench — el mismo cuerpo de `append`/`batch_append`, solo
+que sin SHA-256 ni los 64 B de cola del frame. `SyncMode::Never` (bufferizado
+puro; el default del producto es `Periodic`), total real de 10 000 registros de
+~24 B por iteracion, 3 corridas independientes (cada Δ es la diferencia de los
+dos brazos de la MISMA corrida; la dispersion entre corridas es ±25 %; el
+artefacto `target/criterion` solo conserva la ultima, las anteriores se
+transcriben de la salida impresa, estimador `mean`):
+
+| Celda | corrida | chain on | chain off | Δ por registro |
+| :--- | :--- | ---: | ---: | ---: |
+| `never/batch_1` | 1 | 9 336 µs | 7 109 µs | 223 ns |
+| `never/batch_1` | 2 | 8 689 µs | 6 869 µs | 182 ns |
+| `never/batch_1` | 3 | 8 878 µs | 7 114 µs | 176 ns |
+| `never/batch_100` | 1 | 5 209 µs | 3 942 µs | 127 ns |
+| `never/batch_100` | 2 | 5 267 µs | 3 810 µs | 146 ns |
+| `never/batch_100` | 3 | 5 997 µs | 3 937 µs | 206 ns |
+| `periodic/batch_1` | 1 | 340 836 µs | 120 960 µs | no informativo |
+| `periodic/batch_100` | 1 | 205 668 µs | 221 474 µs | no informativo |
+
+Las celdas `periodic` quedan dominadas por el fsync (78 syncs por iteracion en
+`batch_1`, 50 en `batch_100`: `maybe_sync` dispara cada 128 registros) y
+no aislan el delta: el par `batch_1` difiere 2,8× entre brazos (algo que el hash
+no explica) y el par `batch_100` tiene intervalos solapados (171,9–226,3 vs
+218,5–224,3 µs). En el modo default (`Periodic`, umbral 128) el coste del chain
+queda por debajo del ruido del fsync — consistente con el "gate ≤5 % se cumple
+en el path de durabilidad" que afirma la fila.
+
+**Que significan los numeros.** El SHA-256 solo, medido en el micro-grupo,
+cuesta **102,5 ns** por frame de 24 B: **4,4–4,9× menos** que los +450–500 ns
+que afirma la fila. El chain **completo** en el append bufferizado (hash + 64 B
+de framing + 2 `write_all`) cuesta **127–223 ns**: **2,0–3,9× menos** que la
+fila. Son dos cantidades distintas y se citan por separado a proposito. El Δ no
+baja de forma estable al aumentar el lote (127–206 ns en `batch_100` vs
+176–223 ns en `batch_1`): `batch_append` amortiza los `write_all` en un unico
+buffer, pero el hash NO se amortiza (el chain es secuencial: `record_hash` es
+el `prev` del siguiente); la tendencia a la baja en 2 de 3 corridas no es un
+mecanismo estable. El chain es **19–24 %** del append bufferizado de 24 B
+en `Never` (869 vs 687 ns/registro, corrida 2 de `batch_1`), pero `Never` no
+es el modo que se envía.
+
+Micro-A/B del hasher (`wal_chain_hash_updates`, SHA-256 de
+`prev‖len‖payload‖crc`): 4 `update` = 102,5 ns (tiny) / 298,9 ns (realistic);
+cabeza fusionada = 102,8 / 293,7 ns; un solo `update` con copia = 158,6 /
+354,0 ns; v4 (440 B ct) = 292,7 vs 332,4 ns. **Decision: `chain_hash` no se
+toca** — fusionar la cabeza no da ganancia reproducible (en v4 empeora) y
+concatenar cuesta mas que los `update` que ahorra; BLAKE3 se rechaza porque
+cambia el digest (rompe `vanta-cli verify` y los recibos `ChainEvidence`) y
+requiere migracion completa + dependencia nueva. SHA-NI ya esta activo: el
+host es un Alder Lake (i5-1235U, con SHA-NI) y `sha2 0.10.9` despacha en
+runtime por `cpufeatures` (`src/sha256/x86.rs:100`, `shani_cpuid`); el feature
+`asm` no esta activado, pero la implementacion intrinseca si existe.
+
+Comando: `cargo bench -p vantadb --bench wal_throughput -- wal_chain` (corre la
+A/B y el micro-grupo; el filtro `chain_cost` del contrato corre solo la A/B).
+Host: i5-1235U, 31,8 GiB, Windows 11 Pro (26200), rustc 1.95.0. Corrida
+secuencial de esta sesion, sin otro bench lanzado por este carril (el host si
+mostro la variabilidad habitual: criterion marco outliers y las corridas
+difieren ±20 %).
+
+> **Aviso de contabilidad (corregido por FIND-189):** en las celdas
+> `batch>1` de la tabla de W7 de §22.3.3 (la de mas arriba, `:2455-2464`) el
+> harness entregaba a criterion `total / batch_size` en vez del total, asi que
+> sus columnas de **Throughput estan infladas ×batch_size** (×100, ×1000,
+> ×10000: `13,592 Gelem/s` para `never/10 000` es fisicamente imposible). La
+> columna **p50/registro no estaba afectada** (siempre fue por registro) y los
+> **Δ thrpt** siguen siendo comparables entre si (mismo factor en ambos
+> lados). Desde FIND-189 el bench reporta el total real.
+
 #### 22.3.4 Lectura (el cuello de botella y el cambio de diseno)
 1. **El problema es el camino de lectura, y es estructural, no de CPU.** El
    envelope del VantaFile es **por nodo**
@@ -3204,6 +3520,120 @@ se ejecuta con un comando, imprime sus propios contadores (`samples`, `batch`, `
 p99 se va a 50 µs (techo flojo: sólo caza un cambio de primitiva, no jitter). El techo no es la
 medición; la medición es la tabla de arriba.
 
+### 22.10 The mirror re-measured, 2026-12-19 — the read path is at parity and cold start is attributed (`FIND-670`)
+
+> **Source of truth:** `benches/encrypted_p99.rs` (`ENCRYPTED_P99_PROBE=1`), the driver
+> [`evals/results/find670_run.ps1`](../../../evals/results/find670_run.ps1), the consolidation
+> [`evals/results/find670_consolidate.mjs`](../../../evals/results/find670_consolidate.mjs) and the artifact
+> [`evals/results/encrypted_p99_2026-12-19_find670.json`](../../../evals/results/encrypted_p99_2026-12-19_find670.json).
+
+§22.5 published +31.12 / +49.94 / +92.29 % with a noisy box and an **inconclusive** band test; §22.8
+showed the mirror puts the encrypted side at parity but could only afford **two** pairs at 3-97 %
+load. This section re-runs the fixed **3+3** protocol of §22.4/§22.5 on the post-mirror tree, records
+the box's load per run, and attributes what is left.
+
+**Command** (Regla 11; one invocation = one run, interleaved P1 E1 P2 E2 P3 E3):
+
+```powershell
+$env:ENCRYPTED_P99_SCALE = "25000"; $env:ENCRYPTED_P99_RUNS = "1"; $env:ENCRYPTED_P99_PROBE = "1"
+evals/results/find670_run.ps1 -Tag P1                     # plaintext
+evals/results/find670_run.ps1 -Tag E1 -Encrypted          # --features encryption
+
+# P3/E3: the two binaries copied aside and run with --bench (alternating features made
+# cargo rebuild the crate on every invocation; §22.4 already ran the exes directly):
+$env:ENCRYPTED_P99_SCALE = "25000"; $env:ENCRYPTED_P99_RUNS = "1"; $env:ENCRYPTED_P99_PROBE = "1"
+$env:ENCRYPTED_P99_OUT = "evals/results/find670_P3.results.txt"; evals/results/find670_plain.exe --bench
+$env:ENCRYPTED_P99_OUT = "evals/results/find670_E3.results.txt"; evals/results/find670_enc.exe   --bench
+```
+
+**Environment** (Regla 11):
+
+| Field | Value |
+| :--- | :--- |
+| Date | **2026-12-19 02:57 → ~03:25** (−04:00) |
+| OS | Windows 11 Pro 10.0.26200 (`x86_64-pc-windows-msvc`) |
+| CPU / RAM | 12th Gen Intel Core i5-1235U (10c/12t) · 31.78 GB (11.3-12.6 GB free) |
+| Toolchain | rustc 1.95.0 (59807616e) / cargo 1.95.0 |
+| Profile | `bench` = release (`opt-level 3`, `lto = "thin"`, `codegen-units = 1`) + `debug = 1` |
+| Dataset | GloVe-100, 25 000 × 100d, 1 000 queries, `top_k = 10` |
+| Commit | `731bfdb04` (develop) |
+| Binaries | plaintext `sha256 AAABDA09…` · encrypted `sha256 2103B519…` (same source, only the feature differs) |
+| Config | `Config::default()` + `with_encryption(<hex 32 B>)` + `with_flush_threshold(1000)` |
+| Self-checks | `mode=plaintext wal_version=Some(3)` / `mode=encrypted wal_version=Some(5)`, `hits=10`, `ram_bound=ok`, `exit=0` in **all six** |
+| Load (per run, before → after; two instant samples per run, **not** during it) | P1 0→27 % · E1 28→36 % · P2 19→46 % · E2 29→31 % (2 build procs appear) · P3 24→26 % (2) · E3 23→54 % (4). **The box was never silent**: the samples span 0-54 % CPU and foreign builds appear during the last three runs. |
+
+#### 22.10.1 Results — 3+3 interleaved
+
+| Metric | Plaintext (min / **med** / max) | Encrypted (min / **med** / max) | Δ of the **medians** | Paired Δ (P1/E1, P2/E2, P3/E3) |
+| :--- | :---: | :---: | ---: | :---: |
+| **search p50** (ms) | 2.3403 / **2.3414** / 3.8796 | 2.2135 / **2.2602** / 2.7314 | **−3.47 %** | −3.47 / +16.71 / −42.95 % |
+| **search p95** (ms) | 4.2952 / **4.3413** / 6.2356 | 3.6840 / **3.7583** / 5.0940 | **−13.43 %** | −14.23 / +17.34 / −39.73 % |
+| **search p99** (ms) | 5.6107 / **5.7296** / 11.3323 | 4.5269 / **4.6778** / 7.9329 | **−18.36 %** | −16.63 / +38.45 / −60.05 % |
+| `insert` 25 000 nodes (s) | 77.436 / **88.939** / 89.810 | 76.581 / **79.348** / 96.379 | −10.78 % | −13.89 / +24.46 / −11.65 % |
+| `flush` (s) | 0.174 / **0.255** / 0.354 | 0.222 / **0.300** / 0.307 | +17.65 % | +20.39 / +27.59 / −15.25 % |
+| `cold start` (s) | 1.060 / **1.066** / 1.746 | 1.257 / **1.257** / 1.560 | **+17.92 %** | +17.92 / +47.17 / −28.01 % |
+| criterion mean of the pass (s) | 2.3978 / **2.4028** / 2.8989 | 2.6729 / **2.7821** / 3.3756 | +15.79 % | +16.03 / +40.49 / −7.80 % |
+
+**The band test decides nothing** (gates A and B both false for p50, p95 and p99: the spread within
+a variant is larger than the effect), because the box carried a neighbour. **What is published is
+the paired delta with the load annotated per run, exactly as §22.4.5 requires.** The only positive
+pair in the search percentiles is **pair 2**, the one measured while the foreign builds appeared.
+
+#### 22.10.2 The deterministic evidence (no clock): the encrypted read path adds **zero**
+
+Every encrypted run reports, on the measured pass:
+
+```
+PROBE INDIRECTION ... reads=0 ... indirection_net_pct=0.00 residual_net_pct=100.00
+PROBE TOTAL ... aead_pct=0.00 copy_pct=0.00 mat_pct=0.00 residual_pct=100.00
+PROBE MIRROR plaintext_bytes=12800016 nodes=25000 build_ms=21.9487 refused_bytes=0 refused_budget=0
+```
+
+`reads=0` is the mirror serving every read: the AEAD, the copy, the materialisation and the
+lock/hash/lease indirection are all **0.00 %** of the pass, and the whole pass is the residual the
+plaintext path pays too (walk + distance arithmetic). The overlay costs **12 800 016 B (12.2 MiB)**
+and **21.95-24.91 ms** of one-off build for 25 000 nodes (512 B/node) in each run.
+
+#### 22.10.3 Verdict and attribution
+
+- **The ≤ +15 % budget of ADR-0057 §6 is consistent with being met at the median in the read path
+  (not certified)**: p50 **−3.47 %**, p95 **−13.43 %**, p99 **−18.36 %**. The encrypted side is at
+  parity with the clear one, and the deterministic split above says the encrypted path contributes
+  nothing per read. This agrees with §22.8's gate (−2.5 / +0.4 / −6.0 %) on a second, independent
+  3+3. The one instrument that reads the other way is the criterion mean of the pass (+15.79 %
+  median): it is a mean over 10 passes and therefore outlier-sensitive, it is not the gate metric
+  (the ADR's is the p99), and its paired deltas change sign with the box (+16.03 / +40.49 / −7.80 %);
+  it is published, not hidden, but it does not govern.
+- **p50, attributed:** the median is −3.47 % (parity). The probe assigns 100 % of the pass to
+  `residual`, which the plaintext path pays as well; there is no encrypted-path bucket left to
+  attribute. The +16.71 % of pair 2 belongs to the pair measured while the foreign builds appeared
+  (load column above); no mechanism is claimed for it.
+- **Cold start, attributed: +17.92 % median (1.066 → 1.257 s, ≈ +191 ms).** Of that, the registry
+  epochs are **measured in this same session**: a reopen pays 4 `begin_epoch` persists (the count
+  is documented at `benches/encrypted_p99.rs:186-189`) at `epoch_persist_med_ms` = 9.29 / 9.36 /
+  9.96 ms (FSYNC_PROBE; p95 10.0-11.4) ⇒ **≈ 37-40 ms (≈ 20 %)**. An empty encrypted reopen costs
+  70.9-78.7 ms (OPEN_PROBE) and **already includes those epochs**, so it is a baseline, not an
+  addend: the remainder (≈ 150 ms) is only an **upper bound** for the AEAD and the extra I/O of
+  reopening the populated artifacts (WAL replay + backend reads + HNSW image), not a split of it.
+  §22.5 published +31.34 % for cold start as the **median of the paired deltas** (its min/med/max
+  go 0.935 → 1.295 s, i.e. +38.5 % on the medians): same order, and the cold gap is real,
+  one-off, and mostly *not* the registry.
+- **`flush`, attributed:** the bimodality of §22.5 did **not** reproduce — all six runs are
+  0.174-0.354 s (the encrypted side was 0.26-0.31 s then and 0.22-0.31 s now). The −82.4 % of §22.5
+  was a machine artifact, not AEAD (which can only add work). The +17.65 % median here is inside the
+  ×2 spread across the six runs: not separable from noise.
+- **`insert`, attributed:** no measurable cost (−10.78 % median). The write-path AEAD is amortized
+  against the WAL fsync and the backend/vstore writes (~3.2 ms/node).
+- **The mirror ceiling is a declared bound, measured:** 512 B/node at 100d ⇒ the 256 MiB per-segment
+  budget covers **≈ 524 000 nodes** at this dimensionality (≈ 43 000 at 1536d); beyond it the mirror
+  is refused (`refused_bytes`/`refused_budget`) and the decrypt cache keeps serving.
+- **What this section does not conclude:** no band test holds on this box, so no figure here is
+  certifiable in the §22.4 sense (silent machine). The mechanism claim rests on the probe (no
+  clock); the wall clock agrees in sign at the median.
+- **Context of the absolute numbers:** this session's fsync is ~2.4× slower than FIND-1106's
+  (`epoch_persist_med_ms` 9.3-10.0 vs 3.93; empty create 781-827 ms vs 409.6). Absolute times are
+  comparable only within this session; the ratios are what is used.
+
 ---
 
 ## Planificado 2026-09-24 - sin números aún (Regla 11)
@@ -3439,6 +3869,12 @@ The process exits nonzero if no target completes or a runtime error occurs.
   their default write-acknowledgement behavior. These boundaries are **not certified
   as durability-equivalent**. The worker clears only the ambient
   `VANTADB_BACKEND` override so VantaDB uses its default Fjall backend.
+- Two opt-in knobs exist only to attribute the native differences above:
+  `--sqlite-synchronous {FULL,NORMAL,OFF}` (default `NORMAL`) and
+  `--vanta-candidate-k N` (pins VantaDB's per-branch candidate budget through
+  `search_profile`, which routes reads through `search_batch_requests`). The
+  defaults reproduce every number in §24.3; the attribution runs that use them
+  are in §24.5.
 
 ### 24.3 Local measurements
 
@@ -3521,6 +3957,91 @@ One local pass, fixed target order, small corpus, native-plan differences and
 uncontrolled OS caches limit generalization; repeat on the deployment hardware
 and report variability before making production or marketing comparisons.
 
+### 24.5 Attribution runs (FIND-672, 2026-12-20)
+
+Two asymmetries listed in §24.2 were isolated with the opt-in knobs: the SQLite
+durability setting (M1) and VantaDB's candidate budget (M4). Same frozen trace as
+§24.3 (`workload_sha256 f39b93e3…`), `--turns 2000 --seed 23`, one serial worker per
+run in its own subprocess and temporary on-disk database.
+
+**Host:** Intel Core i5-1235U (10c/12t), 31.78 GiB OS-visible RAM, Windows 11,
+Python 3.11.9, `vantadb-py` 0.10.0, `sqlite-vec` 0.1.9 with SQLite 3.45.1. The host
+was shared with concurrent development work, so absolute percentiles drift by up
+to ~3× between runs of the same arm; **only paired comparisons are used for
+attribution**. Each value is the median of 3–5 runs with `[min,max]` (the `FULL`
+yardstick below is a single run). LanceDB did
+not run in this environment: `lancedb` 0.33.0 rejects the harness's
+`create_index(config=…)` call (pre-existing API mismatch, unrelated to the knobs;
+the target reports `skipped`).
+
+```bash
+python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets sqlite-vec --seed 23 --sqlite-synchronous NORMAL --output <tmp>.json   # also OFF, FULL
+python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vantadb --seed 23 --output <tmp>.json                                    # default read path
+python benchmarks/agent_memory_vs_sqlite_lancedb.py --turns 2000 --targets vantadb --seed 23 --vanta-candidate-k 32 --output <tmp>.json            # also 5
+```
+
+**M1 — SQLite durability vs VantaDB write acknowledgement** (write latency, ms):
+
+| Arm | Runs | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| SQLite WAL / `synchronous=NORMAL` | 4 | 0.5055 [0.2472, 0.5345] | 1.5498 [0.6674, 1.8984] | 8.9634 [4.8474, 11.0853] |
+| SQLite WAL / `synchronous=OFF` | 3 | 0.5193 [0.3114, 0.5728] | 1.2157 [0.7733, 3.4652] | 3.0187 [1.5166, 16.0696] |
+| SQLite WAL / `synchronous=FULL` (fsync-per-commit yardstick) | 1 | 1.4120 | 2.2951 | 4.4916 |
+| VantaDB, default acknowledgement | 5 | 1.9330 [1.7901, 3.8935] | 3.3203 [3.1986, 7.6550] | 4.2797 [4.1666, 14.4648] |
+
+- `OFF − NORMAL` changes write p50 by **+0.0138 ms** (median: 0.5193 − 0.5055, so
+  `OFF` was *not* faster; 4 and 3 unpaired runs, inside the run-to-run spread): the
+  SQLite durability setting is inside the noise and is
+  worth **≈0 % of the VantaDB–SQLite write gap** (1.3–3.6 ms depending on the run).
+  This is expected: in WAL mode with `NORMAL`, SQLite performs no sync during most
+  transactions (the WAL is synced before a checkpoint), so `OFF` only removes
+  checkpoint syncs (SQLite docs, PRAGMA synchronous).
+- Every VantaDB run (min p50 1.7901) is above even the single `FULL`
+  fsync-per-commit run (1.4120): aligning durability policies would not put
+  VantaDB at the SQLite level.
+- Code side (v0.10.0): the default is `SyncMode::Periodic` (`src/config.rs:654`),
+  which fsyncs every 128 records per WAL shard (`src/wal.rs:1137-1153`), and the
+  Fjall backend's `put` does not persist (its `flush()` is
+  `PersistMode::SyncAll`, `src/backends/fjall_backend.rs:421,496-500`). With 400
+  measured writes, only a handful pay an fsync.
+- **Verdict:** write durability does not explain the write gap. The residual is
+  per-`put` engine work (storage journal write, vector-index insert, text index,
+  metadata) and needs CPU/off-CPU profiling (M2).
+
+**M4 — VantaDB candidate budget** (hybrid-read latency, ms):
+
+| Arm | Runs | p50 | p95 |
+|---|---:|---:|---:|
+| `search` (engine default budget, 32/branch) | 5 | 2.6518 [2.5210, 5.8826] | 4.8450 [4.3886, 11.3001] |
+| `search_batch_requests`, `candidate_k=32` | 3 | 2.5690 [2.5346, 2.6665] | 4.3414 [4.3161, 4.9671] |
+| `search_batch_requests`, `candidate_k=5` | 3 | 1.3086 [1.0464, 1.5983] | 2.8868 [2.3401, 3.8739] |
+
+- `candidate_k=32` is exactly the engine default (`clamp(5×4, 32, 256)`), so the two
+  batch arms differ only in the budget. The paired 32→5 delta is 1.2604 / 0.9363 /
+  1.6201 ms per round (49 / 37 / 61 % of read p50): **the candidate budget is about
+  half of VantaDB's hybrid-read cost at the default budget**.
+- At `candidate_k=5` (equal to sqlite-vec's five per branch) VantaDB reads in
+  1.31 ms, below SQLite's same-session median (5.83 ms = median of the four
+  SQLite WAL/`NORMAL` runs in the M1 table above; the same-invocation canonical
+  run measured 2.591 ms) and below the 1.83 ms published for SQLite in §24.3.
+- The single-search path measured slower and noisier than the batch path at the
+  same budget (2.65 vs 2.57 median, ranges overlapping). That is an API-surface
+  difference, not a retrieval-plan difference, and is not attributed here.
+
+**Cross-engine reproduction (same invocation, 2026-12-20):** VantaDB write 2.038
+vs SQLite 0.266 ms; hybrid read 2.861 vs 2.591 ms. Published §24.3: 2.979 vs
+0.2055; 7.053 vs 1.833. The **write** direction reproduces; the **read** direction
+does not (VantaDB is 1.1× slower here, 3.8× slower in §24.3). The difference cannot
+be separated from the binding version (0.9.0 → 0.10.0) and host load in this
+environment; it is declared as not reproduced, not explained.
+
+**What remains:** M2 (single-record `put` profile) and M3 (hybrid-read stage
+breakdown) with `samply` are tracked as a `FIND` row. **Quality half:** closed as
+an attribution phantom — §21 is vector-only (exact `vec0` vs flat exact scan) and
+reports a digit-for-digit tie (nDCG@10 0.6451); a tokenizer delta cannot appear in
+a benchmark that does not use the text arm. `beir_recall_bench.py --self-test`
+passes 20/20.
+
 ---
 
 ## 25. Database Sequential-NIAH Benchmark (Causal Chain Retrieval at Scale)
@@ -3593,21 +4114,75 @@ A common alternative architecture for agent memory is "context window stuffing":
 
 <a id="24-benches-solo-local-sin-ci-sin-baseline"></a>
 
-## 26. Local-only Rust benches (no CI baseline)
+## 26. Rust benches: execution class and where each one runs
 
-> Estos 7 benches existen en `benches/` y compilan (`cargo check --benches`),
-> pero ningún workflow de CI los ejecuta de forma programada (ver **§30** para los
-> 15 benches Criterion que sí corren en `nightly.yml` / `certification.yml`).
+> Every `benches/*.rs` binary is declared here with its class and the reason, so no bench is
+> silently orphaned. **§30** catalogues the ones that run in scheduled CI; the sections that
+> publish numbers for the others are **§9** (`scores_semantics`), **§22** (`encrypted_p99`,
+> `wal_throughput`), **§31** (`memory_governance`), **§32** (`code_index`) and the recall–QPS
+> curve below (`hnsw_recall_ef`).
 
-| Bench (`benches/<name>.rs`) | Qué mide | Estado / Razón de ejecución solo-local |
+**Classes (execution tier, not a cost wish):**
+
+| Class | Meaning | Count |
+|---|---|---:|
+| **CI gate (smoke)** | runs in PR/push CI in Criterion test mode (single-shot, no timing assertions): `scores_semantics` (`ci-rust.yml:1023`) | **1** |
+| **Nightly / Weekly (Heavy)** | timed runs only in scheduled/heavy CI (`certification.yml` weekly, `nightly.yml` daily) | **15** |
+| **Manual-only (no workflow)** | no workflow runs it; executed by hand with a declared command (hardware, features, variance, or design-gate scope) | **10** |
+| **Diferido (no workflow)** | outside any practical CI budget (~12 h single-threaded on 1.18M corpus): `hnsw_recall_ef` | **1** |
+| **not maintained** | nobody runs it: no owner, no data, or superseded | **0** |
+
+> **No *timed* bench runs in the fast gate.** `ci-rust.yml:1023` executes `scores_semantics` in
+> Criterion test mode (`cargo test --bench scores_semantics`, no timing assertions). The PR path
+> only *compiles* `canonical_p99` (`--no-run`, and only when perf sources change, `nightly.yml`);
+> every timed bench job is `schedule`/`workflow_dispatch`-gated. Note: `REVIEW-UNIFICADO-2026-12-18.md`
+> U-137 cited lines `:3853-3879` and "12 of 27" before this section moved and before `scores_semantics`
+> was wired into `ci-rust.yml`; the actual count without any workflow is **11** (10 `manual-only` +
+> 1 `diferido`).
+
+**Measurement (the count is re-derivable, not frozen):**
+
+```powershell
+$all = Get-ChildItem benches -Filter *.rs | % BaseName
+$ci  = rg -o --no-filename -- '--bench [a-z0-9_]+' .github/workflows | % { ($_ -split ' ')[1] } | Sort-Object -Unique
+"$($all.Count)/$($ci.Count)"   # 27/16 → 27 benches, 16 invoked by a workflow, 11 without workflow (2026-12-26)
+```
+
+| Bench (`benches/<name>.rs`) | Class | Reason (what it measures · where it runs / why not) |
 |---|---|---|
-| `batch_txn_overhead` | Overhead del marco WAL transaccional implícito `Begin -> Prepare -> Commit` en `batch_insert` multi-chunk sobre disco Fjall (`SyncMode::Never`, [ADR-0061](../../dev/architecture/adr/ADR-0061-implicit-batch-transactions.md)) | **Medido 2026-11-21 (Win11 dev):** `n=3000` (3 chunks) pre-T54 `112.9 ms` vs post-T54 `113.1 ms` / `110.5 ms` (`p = 0.92`, **0% regresión**, gate `<10%` PASS); `n=1000` `27.8 ms` vs `37.0–42.8 ms` (`p = 0.11`, varianza de `tempdir`/Fjall en Windows) |
-| `purge_expired` | `Embedded::purge_expired()` sobre índice escalar `__vanta_expires_at_ms` (4K × 128d) | Sin baseline CI; TTL de 1 ms sensible a wall-clock |
-| `sparse_hot_path` | Descomposición hot-path sparse (índice invertido, sort completo vs parcial, serde, códec) | 4 concerns con denominadores distintos; gate de diseño local |
-| `vfile_search` | `search_nearest` en 3 brazos: `in-memory`, `with_vfile` (`mmap` real en disco) y `with_vfile_compacted` (reordenación BFS) | Sin baseline CI; validación local de localidad de páginas |
-| `backend_compare` | `StorageEngine` `put`/`get`/bulk entre Fjall y RocksDB (`--features rocksdb`) | Solo KV (`VectorRepresentations::None`), sin carga vectorial |
-| `crash_recovery` | Latencia de `open_with_config` + replay de WAL tras cierre limpio (`100`..`100k` nodos sin vectores) | Reapertura limpia con page-cache caliente; no mide `kill -9` ni undo-pass con vectores |
-| `scores_semantics` | Micro-helpers `f32` `O(1)` (`rrf_contribution`, conversiones coseno — detalle en **§9**) | ~2–15 ns/op, dominado por jitter de reloj en runners compartidos |
+| `acorn_filtered_search` | Heavy (weekly) | ACORN predicate-filtered HNSW latency + exact brute-force Recall@10 at 1–100 % selectivity. `certification.yml`, Light benchmarks (weekly). Uses `common::gen_unit_f32` (U-140). |
+| `backend_compare` | Manual-only | `StorageEngine` `put`/`get`/bulk, Fjall vs RocksDB, with real vectors attached to every node. `required-features = ["rocksdb"]` (`librocksdb-sys` + a C++ toolchain CI does not carry): manual comparison (`cargo bench --features rocksdb --bench backend_compare`). |
+| `batch_existing_check` | Heavy (weekly) | Per-node existence-probe cost in `batch_insert` (`fresh`, `overwrite`, `skip_existing_check`). `certification.yml` (weekly). |
+| `batch_txn_overhead` | Manual-only | Implicit WAL-transaction overhead (`Begin → Prepare → Commit`) in multi-chunk `batch_insert` on Fjall (`SyncMode::Never`, [ADR-0061](../../dev/architecture/adr/ADR-0061-implicit-batch-transactions.md)). Measured 2026-11-21: `n=3000` pre-T54 `112.9 ms` vs post `113.1`/`110.5 ms` (`p=0.92`, 0 % regression, gate `<10 %` PASS); `n=1000` `27.8 ms` vs `37.0–42.8 ms` (`p=0.11`, `tempdir`/Fjall variance on Windows). No CI baseline. |
+| `bench_concurrent` | Heavy (weekly) | Read-only and 1-writer / T-readers (`T ∈ {1,4,8,16}`) throughput + per-thread p50/p99 over 10K × 128d. `certification.yml` (weekly). Uses `common::gen_f32` (U-140). |
+| `canonical_p99` | Heavy (daily + weekly) | Canonical Regla 9 baseline: 100k GloVe-100d insert + 1,000 held-out queries (p50/p95/p99 + recall@10). `train.f32` = 40 MB; estimated ~150–300 MB peak RAM (≥ 2 GB free recommended; legacy 100k × 1536d was 614.4 MB raw/copy). `certification.yml` (weekly) + `nightly.yml` (daily); on PRs only the `--no-run` compile gate. |
+| `code_index` | Manual-only | Indexer over a deterministic 100-file synthetic tree (50 Rust / 25 TS / 25 Python): 36.28 s first pass, 149.7 ms re-index. Published in **§32** (measured 2026-12-10); candidate for `nightly.yml` if `vantadb-code` hot path changes (`FIND-1169` handoff). |
+| `crash_recovery` | Manual-only | `open_with_config` latency + WAL replay after a clean close (`100`..`100k` vector-less nodes). Warm page cache; it does not measure `kill -9` or the undo pass ⇒ not a durability gate. |
+| `encrypted_p99` | Manual-only | Real `StorageEngine` + AEAD read path (**§22**). Needs **two builds** (plaintext and `--features encryption`) and ~15–20 min per invocation at 25k; the 3+3 protocol is hours, and two simultaneous compiles exhaust the pagefile. |
+| `high_density` | Heavy (weekly) | 250K (CI) / 1M (local) × 768d k-NN search + 50K monotonic bulk mutations. `certification.yml`, own job (weekly, 360 min timeout). |
+| `hnsw_delete` | Manual-only | Cost of deleting K=1,000 nodes from a built HNSW (N=10k/50k, `FIND-1040`). Measures the inherent `CPIndex::remove_node` path (rebuild, tests), not the engine path ⇒ no CI gate value. |
+| `hnsw_pure` | Heavy (weekly) | Raw `CPIndex` 10K build + 100-query search on GloVe-100. `certification.yml` (weekly); critcmp A/B only by `workflow_dispatch`. |
+| `hnsw_recall_ef` | Diferido | Recall–QPS curve on glove-100-ann 1.18M × 100d with 10k held-out queries (curve below). ~12 h with `-j 1`: outside any CI budget. |
+| `hybrid_queries` | Heavy (weekly) | Filtered BM25, vector and hybrid RRF latency + untimed `text-only` and `hybrid_rrf` (synthetic vector leg) recall on a 1,000-doc BEIR SciFact subset (`corpus.jsonl` caps at 5,183 docs total, 339 qrels; ≥10k requires another corpus). `certification.yml` (weekly). |
+| `incremental_bench` | Heavy (weekly) | Batch-insert latency across `InsertMode::{Rebuild, Auto, Incremental}` (`10..2,000` × 768d). `certification.yml` (weekly). Uses `common::gen_f32` (U-140). |
+| `ingestion_concurrent` | Heavy (weekly) | Producers × consumers matrix, group-commit A/Bs and lock-hold attribution. `certification.yml` (weekly, `--features async-ingestion`; without the flag cargo silently SKIPS it). |
+| `ivf_bench` | Heavy (weekly) | IVF `nlist × nprobe` recall/QPS baseline. `certification.yml` (weekly). Uses `common::gen_unit_f32` (U-140). |
+| `memory_budget` | Heavy (weekly) | `rss_threshold` calibration at `lite` scale. `certification.yml` (weekly, `MEMORY_BUDGET_SCALE=lite`). |
+| `memory_governance` | Manual-only | Per-operation cost of memory governance (`put` plain/governed/certified, batch, quarantine; **§31**, measured 2026-12-08). Candidate for test-mode smoke or `nightly.yml` (`FIND-1169` handoff). |
+| `param_sweep` | Heavy (daily) | HNSW `M × ef_construction × ef_search` Recall@10–QPS grid over `sift-128`. `nightly.yml` (daily; datasets provisioned). Skips cleanly with actionable instructions when `sift-128` is missing locally (U-144). |
+| `purge_expired` | Manual-only | `Embedded::purge_expired()` over the `__vanta_expires_at_ms` scalar index (4K × 128d). The 1 ms TTL is wall-clock sensitive ⇒ a timed CI gate would be flaky. Candidate for test-mode smoke (`FIND-1169` handoff). |
+| `scores_semantics` | CI gate (smoke) | `f32` micro-helpers, O(1) (`rrf_contribution`, cosine conversions; **§9**). Runs in `ci-rust.yml:1023` via `cargo test --bench scores_semantics` (test mode, no timing assertions; avoids ~2–15 ns/op jitter). |
+| `sparse_hot_path` | Manual-only | Sparse hot-path decomposition (inverted index, full vs partial sort, serde, codec). Four concerns with different denominators: a local design gate, not a CI threshold. |
+| `stress_test` | Heavy (weekly) | 100K (`1M` with `STRESS_LEVEL=ULTRA`) read-only point-lookup (1,024 Zipf-like keys, post-`FIND-666`) & Bloom-filter negative-lookup micro-bench; **no concurrent writes** (mixed R/W lives in `bench_concurrent`). `certification.yml` (weekly). |
+| `tokenizer_bench` | Heavy (weekly) | Tantivy stemming/folding/Unicode & `batch_analyzer` reuse throughput. `certification.yml` (weekly, `--features advanced-tokenizer`). |
+| `vfile_search` | Manual-only | `search_nearest` in 3 arms (in-memory, `mmap` VantaFile, BFS-compacted) plus `traverse_graph_bfs_10k` BFS micro-bench (U-142). Local page-locality validation, host page-cache dependent. Uses `common::gen_unit_f32` (U-140). |
+| `wal_throughput` | Heavy (weekly) | `WalWriter` ops/s + p50/p95/p99 across 3 `SyncMode`s × 4 batch sizes; partial series in **§22.3.3**. `certification.yml` (weekly). |
+
+**Handoffs & deuda abierta (FIND-1167, sin tocar `.github/workflows/**`, `.gitignore`, `Cargo.toml` ni `src/`):**
+- **Workflows (`FIND-1169`):** no se editó `.github/workflows/**`. Candidatos a considerar si se amplía cobertura CI: `memory_governance` y `purge_expired` en test-mode smoke (patrón `scores_semantics` en `ci-rust.yml:1023`), y `code_index` en `nightly.yml` si cambia el hot path de `vantadb-code`.
+- **Política de datasets BEIR / north-star (`FIND-1172`, U-148):** `.gitignore:70` ignora `/data/*` (en disco local: `beir-scifact` 7.94 MB, `glove-100` 38.6 MB, `glove-100-ann` 456.05 MB, `glove-300` 11.69 MB, `sift-128` 5 MB, `sift-1m` 49.39 MB, `cache` 966.41 MB); `:159` ignora `benchmarks/beir_recall_report*.json` y `:160` ignora `benchmarks/datasets/` (`:161` es `evals/memory_bench_report.json`). Recomendación: mantener los corpus crudos fuera de git vía `scripts/download_ground_truth.py` y, si se requiere CI sin red, versionar solo un fixture determinista `<1 MB` con manifiesto SHA-256.
+- **Graph traversal (U-142):** `vfile_search` ya cronometra `traverse_graph` (BFS HNSW en `src/storage/archive.rs:418`). Un micro-bench dedicado `benches/graph_traversal.rs` para `GraphTraverser::{bfs_traverse, dfs_traverse}` (`src/graph.rs:73,246`) queda pendiente de registrar `[[bench]]` en `Cargo.toml`.
+- **Tests/benches propuestos (U-149):** `sdk_score_parity` (paridad de scores entre SDKs Rust/Python/TS/WASM) y `hybrid_fusion_quality` (calidad de fusión RRF con embeddings reales, distinto al chequeo de plumbing sintético de `hybrid_queries`) no existen aún en `benches/` ni `tests/`; quedan registrados como deuda de seguimiento.
 
 ### Curva recall-QPS full-corpus (`hnsw_recall_ef`, glove-100-ann 1.18M)
 
@@ -3716,7 +4291,7 @@ Measured `2026-10-30` (`node benchmarks/wasm_bench.mjs`, `seed=42`, Node `v26.8.
 
 | Engine | Ingest (ms) | Search p50 (ms) | Search p95 (ms) | Search p99 (ms) | QPS | Recall@10 | Bundle (`.wasm` gzip) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **VantaDB WASM** (incremental HNSW, no rebuild) | 1,154.0 | 1.720 | 2.386 | 2.081 | 581 | **1.000** | 728 KB (~739 KB total, [README](../../../vantadb-wasm/README.md)) |
+| **VantaDB WASM** (incremental HNSW, no rebuild) | 1,154.0 | 1.720 | 2.386 | 2.081 | 581 | **1.000** | 728 KB (~739 KB total, [README](../../../vantadb/wasm/README.md)) |
 | EdgeVec | 396.5 | 0.209 | 0.608 | 0.850 | 3,782 | 0.597 | ~100 KB |
 | minimemory (`flat` exact scan) | 5.7 | 0.247 | 0.534 | 3.622 | 2,963 | 1.000 | ~200 KB |
 
@@ -3749,14 +4324,14 @@ Every remaining benchmark and certification binary in the repository is cataloge
 
 | Target / File | Category & Workflow | What It Validates / Current Status |
 | :--- | :--- | :--- |
-| `hnsw_pure` (`benches/hnsw_pure.rs`) | Criterion (`certification.yml` weekly + PR A/B) | Raw `CPIndex` 10K build + 100-query search on GloVe-100 (`criterion_baseline.json` seed pending nightly refresh) |
+| `hnsw_pure` (`benches/hnsw_pure.rs`) | Criterion (`certification.yml` weekly + PR A/B) | Raw `CPIndex` 10K build + 100-query search on GloVe-100 (baseline: `criterion_baseline.json`) |
 | `param_sweep` (`benches/param_sweep.rs`) | Criterion (`nightly.yml`) | HNSW `M × ef_construction × ef_search` Recall@10–QPS grid over `sift-128` (requires `scripts/download_ground_truth.py`) |
-| `hybrid_queries` (`benches/hybrid_queries.rs`) | Criterion (`certification.yml` weekly) | Filtered BM25, vector, and hybrid RRF latency + lexical recall on 1,000-doc BEIR SciFact subset |
-| `stress_test` (`benches/stress_test.rs`) | Criterion (`certification.yml` weekly) | 100K-node point-lookup & Bloom-filter negative-lookup micro-bench |
+| `hybrid_queries` (`benches/hybrid_queries.rs`) | Criterion (`certification.yml` weekly) | Filtered BM25, vector, and hybrid RRF latency + untimed `text-only` and `hybrid_rrf` (synthetic vector leg) recall on 1,000-doc BEIR SciFact subset (5,183 docs max in corpus) |
+| `stress_test` (`benches/stress_test.rs`) | Criterion (`certification.yml` weekly) | 100K-node (`1M` with `STRESS_LEVEL=ULTRA`) read-only point-lookup (1,024 Zipf-like keys, post-`FIND-666`) & Bloom-filter negative-lookup micro-bench (no concurrent writes) |
 | `bench_concurrent` (`benches/bench_concurrent.rs`) | Custom Criterion (`certification.yml` weekly) | Read-only and `1-writer / T-readers` (`T ∈ {1,4,8,16}`) throughput & per-thread p50/p99 over 10K × 128d `StorageEngine` |
 | `incremental_bench` (`benches/incremental_bench.rs`) | Criterion (`certification.yml` weekly) | Batch insert latency across `InsertMode::{Rebuild, Auto, Incremental}` (`10..2,000` × 768d) |
 | `tokenizer_bench` (`benches/tokenizer_bench.rs`) | Criterion (`certification.yml` weekly, `advanced-tokenizer`) | Tantivy stemming/folding/Unicode & `batch_analyzer` reuse throughput |
-| `wal_throughput` (`benches/wal_throughput.rs`) | Criterion (`certification.yml` weekly; partial series in **§22.3.3**) | `WalWriter` ops/s & p50/p95/p99 across 3 `SyncMode`s × 4 batch sizes + realistic 100d vector cell |
+| `wal_throughput` (`benches/wal_throughput.rs`) | Criterion (`certification.yml` weekly; partial series in **§22.3.3**) | `WalWriter` ops/s & p50/p95/p99 across 3 `SyncMode`s × 4 batch sizes + realistic 100d vector cell + FIND-189 chain on/off A/B and hasher-update micro-A/B (`-- wal_chain`) |
 | `batch_existing_check` (`benches/batch_existing_check.rs`) | Criterion (`certification.yml` weekly) | Per-node existence-probe cost in `batch_insert` (`fresh`, `overwrite`, `skip_existing_check`, `100..10K` × 768d in-memory) |
 | `acorn_filtered_search` (`benches/acorn_filtered_search.rs`) | Criterion (`certification.yml` weekly) | ACORN predicate-filtered HNSW latency & exact brute-force Recall@10 across `1%, 5%, 10%, 50%, 100%` selectivities |
 | `high_density` (`benches/high_density.rs`) | Criterion (`certification.yml` weekly) | 250K (CI) / 1M (local) × 768d k-NN search + 50K monotonic bulk-mutation stress |
@@ -3765,6 +4340,71 @@ Every remaining benchmark and certification binary in the repository is cataloge
 | `glove_dimension_scale` (`tests/certification/glove_dimension_scale.rs`) | Heavy test source (pending `Cargo.toml` `[[test]]` wiring) | Dimensional scaling Recall@10 gates on real GloVe 100d (`>= 0.93`) and 300d (`>= 0.85`) |
 | `hardware_profiles` (`tests/certification/hardware_profiles.rs`) | Heavy test (`certification.yml` weekly) | `HardwareCapabilities` SIMD detection, scalar cosine fallback parity, and sustained RSS-drift guard |
 | `hybrid_retrieval_quality` & `hybrid_ranking_metrics` (`tests/certification/`) | Heavy tests (`certification.yml` weekly) | Deterministic functional assertions for BM25/vector/phrase/namespace isolation + `nDCG@10`/`MRR`/`Recall@10` sanity checks |
-| `benchmark_internal` & `benchmark_datasets` (`tests/`) | Heavy tests (`certification.yml` weekly) | 10K internal rebuild/search smoke and GloVe-100 dataset-loader gate (`TBH-01`) |
+| `benchmark_internal` & `benchmark_datasets` (`tests/`) | Heavy tests (`certification.yml` weekly) | 10K internal rebuild/search smoke (JSON report to `metricas/benchmark_internal_report.json`) and GloVe-100 dataset loader + HNSW self-recall@10 gate (`TBH-01`) |
 | `snapshot_certification` (`tests/core/snapshot_certification.rs`) | Mandatory CI (`snapshot-certification.yml`, [CI_POLICY.md](../../dev/operations/CI_POLICY.md)) | ~50 durability/correctness tests across plain, AES-256-GCM encrypted, and RocksDB snapshots with failpoints (`< 5s` hardlink guard) |
 | `evals/agent/run_eval.py` (`evals/agent/golden_cases.json`) | PR & Nightly CI (`nightly.yml` `agent-eval`) | Deterministic zero-LLM format, citation (`file:line`), and URL-resolution gate for internal review/research agent outputs |
+
+## 31. Memory governance (proof-of-write)
+
+`benches/memory_governance.rs` (`FIND-972`, plan proof-of-write T8), medido 2026-12-08 con
+`cargo bench -p vantadb --bench memory_governance`. 1 000 registros por caso, 10 muestras (piso
+de criterion 0.8.2), mediana + p95/p99 de la latencia por operación; entorno Windows, build
+release del bench.
+
+| Caso | Qué mide | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `engine_insert_raw` | engine crudo, sin gobernanza (1 000 inserts) | 3,62 ms | 4,77 ms | 6,51 ms |
+| `put_plain` | `put` con `strict=false`, audit best-effort | 0,997 ms | 1,53 ms | 1,85 ms |
+| `put_governed` | `put` con `strict=true`, audit required | 1,03 ms | 1,50 ms | 1,99 ms |
+| `put_certified` | `put` + sha256 + recibo | 1,18 ms | 1,99 ms | 2,99 ms |
+| `put_batch_1000` | lote gobernado de 1 000 (por registro) | 1,04 ms | — | — |
+| `put_instruction_quarantined` | camino `policy_match` | 1,06 ms | 1,76 ms | 2,40 ms |
+
+**Lectura:** la gobernanza no añade coste medible (`put_plain` ≈ `put_governed`); el recibo
+certificado paga el sha256. `engine_insert_raw` es otro camino (no paga gobernanza: es el
+perímetro) y no es comparable 1:1 con `put`.
+
+**Notas de fidelidad:** `SAMPLE_SIZE` es 10 (piso de criterion 0.8.2; la spec decía 5
+repeticiones); `put_plain` aproxima «audit off» con `BestEffort` + `strict=false` porque
+`MemoryGovernanceAudit` no tiene variante `Off`; el conteo de trabajo usa
+`IndexReader::total_nodes()` como proxy de frames WAL (`total_records_written` es `pub(crate)`).
+
+## 32. Code indexer (`vantadb-code`)
+
+`benches/code_index.rs` (`FIND-1080`), medido 2026-12-10 con
+`cargo bench -p vantadb --bench code_index`. Árbol sintético determinista: 100 archivos
+(50 Rust, 25 TS, 25 Python), 8 definiciones por archivo, generado por el propio bench
+(no `src/sdk`: el repo cambia y rompería la reproducibilidad). Entorno Windows x86_64,
+build release del bench, 10 muestras de criterion y 5 repeticiones manuales.
+
+| Caso | Qué mide | Mediana | p95 | p99 |
+|---|---|---|---|---|
+| `first_pass_100_files` | indexar 100 archivos en un namespace vacío | 36,28 s (criterion: 35,0-37,5 s) | 40,70 s | 40,70 s |
+| `reindex_unchanged_100_files` | segunda pasada sin cambios (skip por hash) | 149,7 ms (criterion: 139-163 ms) | 106,7 ms | 106,7 ms |
+
+**Lectura:** el re-indexado incremental es ~240× más barato que el primer pase, y el
+primer pase está dominado por las escrituras (una por archivo/símbolo, gobernadas por
+el motor). Estos números son la línea base: cualquier optimización futura se compara
+contra ellos, y el perfilado de la escritura es el primer candidato (`FIND-1039`).
+
+## 33. Node napi-rs `Float32Array` bulk copy vs `number[]` (`EGO-13`)
+
+`vantadb/native/bench/bench-typed-vectors.mjs` (medido 2026-12-27 con
+`node --expose-gc vantadb/native/bench/bench-typed-vectors.mjs --dim <D> --rounds 3`):
+mismo binario, mismos payloads, buffers `Float32Array` preconstruidos fuera del loop
+cronometrado y 3 rondas alternadas (`plain→typed` / `typed→plain`) para eliminar sesgo
+de orden. `2000` records (batch `100`), `300` searches, Windows x86_64.
+
+| Dimensión | Operación | `number[]` p50 | `Float32Array` p50 | Delta p50 | Pico heap `number[]` → `Float32Array` (KB) |
+|---:|---|---:|---:|---:|---:|
+| **384d** | `put_batch` | `166.69 ms` | `158.45 ms` | **-4.9%** | `13619.43 → 6720.77` (**-50.7%**) |
+| **384d** | `search` | `1.18 ms` | `1.12 ms` | **-5.1%** | `13186.02 → 6663.18` (**-49.5%**) |
+| **1536d** | `put_batch` | `344.76 ms` | `323.11 ms` | **-6.3%** | `29991.67 → 28614.45` (-4.6%) |
+| **1536d** | `search` | `3.81 ms` | `3.66 ms` | **-3.9%** | `26491.56 → 26716.33` (+0.8%) |
+
+**Techo arquitectónico (`bulk copy`, no zero-copy):** el binding ejecuta un único
+`slice.to_vec()` (`memcpy`) en `vantadb/native/src/lib.rs` porque el motor consume
+`Vec<f32>` owned y las operaciones async cruzan `spawn_blocking` (`'static + Send`;
+`napi = "3"` no transfiere ownership del `ArrayBuffer`). `external` delta medido: `0 KB`
+en ambos modos. `#[napi(object)]` se mantiene diferido (breaking sobre 89 tests sin
+eliminar la copia). Python ya usa el buffer protocol (`PyBuffer`).

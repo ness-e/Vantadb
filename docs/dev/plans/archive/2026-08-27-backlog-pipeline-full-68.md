@@ -139,6 +139,8 @@ description: O para ejecutar la primera tarea
 
 ## BLOQUEADO (0 — ninguno)
 
+Ninguno.
+
 ---
 
 ## Checkpoints

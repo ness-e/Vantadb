@@ -66,9 +66,10 @@ untouched. Records without embeddings are invisible to vector `search`
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
 - **Persistent vector, BM25 & hybrid search:** HNSW vector search with
-  embeddings, BM25 lexical search when no embedding function is configured,
+  embeddings, BM25 lexical search in `VantaDBTool` when `embedding=None`,
   and hybrid RRF fusion (`text_query=`), where CrewAI's native memory covers
-  only short-term session recall.
+  only short-term session recall. (Note: `VantaDBMemoryBackend.search()`
+  requires `query_embedding` and returns `[]` when omitted.)
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

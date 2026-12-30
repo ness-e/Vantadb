@@ -378,3 +378,27 @@ tags: [vantadb, avance, security, audit, fuzz, miri, ffi]
 - **Resultado:** ✅
 - **Commit:** `7bbb5246b`
 
+
+### FIND-404: fuzz/Cargo.lock versionado (fuera de .gitignore)
+- **Fecha:** 2026-12-12
+- **Objetivo:** fuzzing reproducible: lock regenerado (181 paquetes) y commiteado; regla de .gitignore retirada.
+- **Resultado:** ✅
+- **Commit:** (este commit)
+
+### FIND-1038: serde_json 1.0.157 en los 6 locks (RUSTSEC-2026-0650/0649)
+- **Fecha:** 2026-12-13
+- **Objetivo:** bump acotado de serde_json en raiz, providers x3, native y fuzz ya estaba; deny advisories verde.
+- **Resultado:** ✅
+- **Commit:** 38855ff52 + 1b81a2239 + fc518b3d4
+
+### FIND-1044: auth fail-closed y service-id sin registro no autentica
+- **Fecha:** 2026-12-14
+- **Objetivo:** sin credenciales el server responde 401 salvo `--allow-insecure` explicito; `x-vanta-service-id` solo autentica si el servicio esta registrado.
+- **Resultado:** ✅
+- **Commit:** 9fcc07a93
+
+### FIND-1126: MmapFull f32 - revision de alineacion, ciclo de vida y cobertura Miri
+- **Fecha:** 2026-12-24
+- **Objetivo:** Re-evaluar el UB de `MmapFull`/`as_f32_slice`: invariante documentada (alineacion garantizada por `align_to`, validez de valores vacua), imposibilidad de cobertura Miri evidenciada (fuente de Miri + probe reproducible), ciclo de vida `Arc<Mmap>` vs contenido estable, y `dimensions()` alineado con el cap de `as_f32_slice` via `mmap_f32_len`.
+- **Resultado:** ✅
+- **Commit:** (este commit)

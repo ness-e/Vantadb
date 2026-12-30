@@ -58,11 +58,11 @@ Every figure below is copied from [`docs/user/operations/BENCHMARKS.md`](operati
 
 ### 2.1 Core engine certification (pure Rust, 10K–100K scale)
 
-From [BENCHMARKS.md §1](operations/BENCHMARKS.md#-1-core-engine-certification-results-rust), produced by [`tests/certification/stress_protocol.rs`](../../tests/certification/stress_protocol.rs) under the heavy-certification CI workflow (AVX2 environment):
+From [BENCHMARKS.md §1](operations/BENCHMARKS.md#-1-core-engine-certification-results-rust), produced by [`tests/certification/stress_protocol.rs`](../../tests/certification/stress_protocol.rs) under the `certification.yml` CI workflow (AVX2 environment):
 
 | Metric | Scale / Dataset | Value | Status |
 | :--- | :--- | :--- | :--- |
-| Recall@10 (block 1) | 10K vectors, 128d, cosine | 0.9560 | ✅ Certified |
+| Recall@10 (block 1) | 50K vectors, 128d, cosine | 0.9560 | ✅ Certified |
 | Scaling recall | 10K / 50K / 100K vectors, 128d | 0.9980 / 1.0000 / 0.9980 | ✅ Certified |
 | HNSW memory per vector (estimate) | 128d | ~1172 bytes | ✅ Certified |
 | Graph consistency | Orphans / avg L0 connections | 0 / 64.0 | ✅ Certified |
@@ -147,8 +147,8 @@ Single table, each limit tied to code or docs:
 | Limit | Value | Source |
 | :--- | :--- | :--- |
 | Node / record IDs | `u128` end-to-end (engine, WAL, bindings). Range `0 ..= 2^128 − 1`. IDs beyond u64 work directly; negatives or > u128::MAX raise `OverflowError`. Keep IDs as strings in JSON payloads (> 2^53 loses double precision) | [PYTHON_SDK.md §ID limits](../api/PYTHON_SDK.md#id-limits) |
-| `top_k` maximum | Clamped to **1,000** in the Python binding (`const MAX_K: usize = 1_000`) | `vantadb-python/src/lib.rs:43` · WASM equivalent `vantadb-wasm/src/lib.rs:43` (ERR-022 fix) |
-| Vector dimensionality | No fixed cap in the Rust core or Python SDK; dimension must be consistent within an index (mismatch raises `ValueError`). WASM/TS bindings reject any vector longer than **10,000,000** elements (`MAX_F32_VEC_LEN`) | `vantadb-wasm/src/lib.rs:38` · [PYTHON_SDK.md](../api/PYTHON_SDK.md) error contract |
+| `top_k` maximum | Clamped to **MAX_K = 10_000**, defined once in the Rust core | `src/config.rs:96` · Python binding imports it at `vantadb-python/src/lib.rs:26` and clamps at `:63` · WASM `vantadb/wasm/src/lib.rs:55,75` (ERR-022) |
+| Vector dimensionality | No fixed cap in the Rust core or Python SDK; dimension must be consistent within an index (mismatch raises `ValueError`). WASM/TS bindings reject any vector longer than **10,000,000** elements (`MAX_F32_VEC_LEN`) | `vantadb/wasm/src/lib.rs:38` · [PYTHON_SDK.md](../api/PYTHON_SDK.md) error contract |
 | `memory_limit_bytes` | Optional runtime budget hint steering backend/mmap choices. **Also parsed from the `VANTADB_MEMORY_LIMIT` env var** by `Config::default()` (suffixed values like `2GB` accepted; invalid values warned and ignored). Explicitly **not** a proven hard RSS ceiling | `src/config.rs:1044` (env parsing) · `src/config.rs:1411` (`with_memory_limit`) · [ARCHITECTURE.md §6](../dev/architecture/ARCHITECTURE.md#6-memory-and-telemetry) |
 | HNSW construction params (production defaults) | `m=32`, `m_max0=64`, `ef_construction=100`, `ef_search=100`, cosine | `src/index/graph.rs:255-269` (`impl Default for HnswConfig`) · narrative in [FND-20 HNSW tradeoff](../dev/architecture/FND-20-hnsw-tradeoff.md) |
 | HNSW params in the canonical bench | `m=16`, `ef_construction=100`, `ef_search=50`, cosine | [`benches/canonical_p99.rs:35-47`](../../benches/canonical_p99.rs) |

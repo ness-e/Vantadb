@@ -228,6 +228,12 @@ impl From<SnapshotRecord> for MemoryRecord {
             quarantine_reason: s.quarantine_reason,
             quarantined_by: s.quarantined_by,
             quarantine_review_due_ms: s.quarantine_review_due_ms,
+            // `SnapshotRecord` V2 postcard layout is frozen (postcard decodes
+            // structs as fixed-length tuples; adding a field would break reads
+            // of existing on-disk V2 snapshots). `property_sources` survives on
+            // the live record across `supersede`, not in historical snapshots
+            // until a future versioned snapshot format.
+            property_sources: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -260,6 +266,7 @@ impl From<SnapshotRecordV1> for MemoryRecord {
             quarantine_reason: None,
             quarantined_by: None,
             quarantine_review_due_ms: None,
+            property_sources: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -267,6 +274,15 @@ impl From<SnapshotRecordV1> for MemoryRecord {
 fn encode_snapshot(record: &MemoryRecord) -> Result<Vec<u8>> {
     postcard::to_allocvec(&SnapshotRecord::from(record)).map_err(Error::serialization)
 }
+
+/// Upper bound for a serialized version-history snapshot read from the KV
+/// store.
+///
+/// Mirrors the 128 MiB persisted-payload cap without importing from
+/// `storage::ops` (Clean Architecture V.1: `sdk/` must not depend on storage
+/// internals for pure decode bounds). Rejects oversized buffers before
+/// `postcard::from_bytes` can allocate from an untrusted length prefix.
+pub(crate) const MAX_VERSION_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
 
 /// Decode a stored snapshot with the deterministic **V2-first → V1-fallback**
 /// order (ADR-046 §D7): postcard decodes structs as fixed-length tuples, so
@@ -279,6 +295,16 @@ fn encode_snapshot(record: &MemoryRecord) -> Result<Vec<u8>> {
 /// `snapshot_v1_bytes_fail_the_v2_shape_and_use_the_v1_fallback` (if postcard
 /// ever changes this, put a version prefix in the value instead).
 fn decode_snapshot(bytes: &[u8]) -> Result<MemoryRecord> {
+    if bytes.len() > MAX_VERSION_SNAPSHOT_BYTES {
+        return Err(Error::serialization(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "version snapshot payload of {} bytes exceeds {} byte cap",
+                bytes.len(),
+                MAX_VERSION_SNAPSHOT_BYTES
+            ),
+        )));
+    }
     match postcard::from_bytes::<SnapshotRecord>(bytes) {
         Ok(snapshot) => Ok(MemoryRecord::from(snapshot)),
         Err(v2_err) => postcard::from_bytes::<SnapshotRecordV1>(bytes)
@@ -635,6 +661,7 @@ mod tests {
             quarantine_reason: Some("unreviewed_import".into()),
             quarantined_by: Some("system:test".into()),
             quarantine_review_due_ms: Some(1_700_000_000_003),
+            property_sources: BTreeMap::new(),
         };
         let bytes = encode_snapshot(&rec).expect("serialize");
         let back = decode_snapshot(&bytes).expect("deserialize");
@@ -759,5 +786,30 @@ mod tests {
         assert_eq!(db.versions("x", "a").expect("versions").len(), 1);
         assert_eq!(db.versions("x", "ab").expect("versions").len(), 1);
         assert_eq!(db.versions("xy", "a").expect("versions").len(), 1);
+    }
+
+    #[test]
+    fn decode_snapshot_rejects_oversized_payload_before_postcard() {
+        let oversized = vec![0u8; MAX_VERSION_SNAPSHOT_BYTES + 1];
+        let err = decode_snapshot(&oversized).unwrap_err();
+        assert!(
+            matches!(err, Error::Serialization(_)),
+            "expected Serialization error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("exceeds"),
+            "error should mention the byte cap, got: {err}"
+        );
+    }
+
+    #[test]
+    fn decode_snapshot_rejects_crafted_varint_length_prefix() {
+        // SnapshotRecord starts with `namespace: String`; huge varint length must fail cleanly.
+        let crafted = vec![0xFF; 10];
+        let err = decode_snapshot(&crafted).unwrap_err();
+        assert!(
+            matches!(err, Error::Serialization(_)),
+            "expected Serialization error, got {err:?}"
+        );
     }
 }

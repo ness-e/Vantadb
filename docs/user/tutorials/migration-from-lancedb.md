@@ -351,9 +351,9 @@ LanceDB stores Arrow data natively, so you can store image bytes or audio tensor
 
 ### Does VantaDB have reranking?
 
-LanceDB does not have built-in reranking. VantaDB supports cross-encoder reranking through `search()` with the `rerank` parameter on the Rust SDK / integration packages.
+LanceDB does not have built-in reranking. VantaDB's embedded Rust SDK supports MMR diversity reranking (`mmr: MmrConfig { lambda, fetch_k }` on `MemorySearchRequest`): it reorders results trading relevance against redundancy. There is no cross-encoder reranker built in and no `rerank` parameter on `search()`; for high-precision retrieval, fetch a wide `top_k` and rerank the hits in your application with the model you choose. The Python SDK's `search()` does not expose MMR, so post-process its hits yourself.
 
-Requires the `vantadb-litellm` integration package for the cross-encoder model.
+`vantadb-litellm` is an embedding provider (LiteLLM gateway + VantaDB storage), not a reranker.
 
 ### What about SQL queries?
 
@@ -386,7 +386,7 @@ VantaDB is embedded-first, but includes an **optional axum HTTP server** (`vanta
 
 ### What's the difference between `put_batch()` and iterating `put()`?
 
-`put_batch()` uses **Rayon parallel iteration** and amortizes WAL flush and index update costs across the batch. For 10K+ records, `put_batch()` is **5x faster** than individual `put()` calls. Use `put_batch()` for migration and bulk loading; use `put()` for incremental inserts during agent operation.
+`put_batch()` uses **Rayon parallel iteration** and amortizes WAL flush and index update costs across the batch (no fixed speedup ratio over individual `put()` calls is certified in `docs/user/operations/BENCHMARKS.md`). Use `put_batch()` for migration and bulk loading; use `put()` for incremental inserts during agent operation.
 
 ## Rollback plan
 

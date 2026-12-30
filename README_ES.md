@@ -157,7 +157,7 @@ Añade el global `--db` para registrar la ruta de la base de datos en la configu
 | Usar la CLI embebida | [Referencia de CLI](#cli-embebida) |
 | Ejecutar como servidor local | [Modo servidor](#modo-servidor-y-demonio-self-healing) |
 | Seguir un tutorial | [Tutoriales](docs/user/tutorials/) |
-| Ejecutar ejemplos ejecutables | [Demo + Colab](examples/README.md) · [TypeScript](vantadb-ts/examples/) |
+| Ejecutar ejemplos ejecutables | [Demo + Colab](examples/README.md) · [TypeScript](vantadb/ts/examples/) |
 | Leer las FAQ | [FAQ](docs/user/FAQ.md) |
 | Leer la documentación de arquitectura | [Documentación](#documentación) |
 | Contribuir de forma segura | [CONTRIBUTING.md](.github/CONTRIBUTING.md) |

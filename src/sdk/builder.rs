@@ -275,6 +275,55 @@ impl Embedded {
         }
     }
 
+    /// Pre-commit admission journal (proof-of-write §6.3): append the event, or
+    /// fail the write when audit is required and the sink is unavailable.
+    ///
+    /// `audit = best_effort` (and the `strict = false` valve) degrade an append
+    /// failure to a warning instead: a declared degraded mode, never silent.
+    pub(crate) fn audit_commit(&self, event: crate::audit::AuditEvent) -> Result<()> {
+        let governance = &self.config.memory_governance;
+        let fail_closed =
+            governance.strict && governance.audit == crate::config::MemoryGovernanceAudit::Required;
+        let reject = |detail: String| Error::AdmissionRejected {
+            code: crate::admission::RejectionCode::GovernanceUnavailable,
+            field: None,
+            detail,
+        };
+        match &self.audit {
+            Some(logger) => match logger.record(&event) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    tracing::warn!(op = %event.op, error = %e, "audit record failed");
+                    if fail_closed {
+                        Err(reject(format!("audit sink failed: {e}")))
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            None if fail_closed => Err(reject("no audit sink configured".to_string())),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the audit sink can accept appends right now — the
+    /// `audit_available` input of the admission policy. A sink that failed to
+    /// open stays unavailable without failing the database open (§6.5).
+    pub(crate) fn audit_available(&self) -> bool {
+        self.audit
+            .as_ref()
+            .is_some_and(|logger| logger.is_available())
+    }
+
+    /// The file backing the audit sink (`None` for the `:memory:` process
+    /// sink), for tests and diagnostics.
+    #[cfg(test)]
+    pub(crate) fn audit_path(&self) -> Option<std::path::PathBuf> {
+        self.audit
+            .as_ref()
+            .and_then(|logger| logger.path().map(Path::to_path_buf))
+    }
+
     /// The configured audit logger, if any. Lets sibling modules (e.g. the
     /// CLI server middleware) record auth events without owning the DB handle.
     #[cfg(feature = "server")]
@@ -288,7 +337,9 @@ impl Embedded {
     pub fn test_empty(config: Config) -> Self {
         Self {
             engine: Arc::new(RwLock::new(None)),
-            audit: init_audit(&config),
+            // A test handle owns no database directory: an in-memory sink
+            // keeps the admission gate available without touching the disk.
+            audit: Some(Arc::new(crate::audit::AuditLogger::in_memory())),
             config,
             // No engine → no shared data to serialize; fresh locks and a
             // fresh dedup filter are correct and INTENTIONALLY per-handle
@@ -515,23 +566,45 @@ impl Embedded {
     }
 }
 
-/// Open the audit logger when `config.audit_log_path` is set. A failed open is
-/// logged and treated as disabled — it must never block the database open.
+/// Open the audit sink for the governed memory surface (proof-of-write §6.2):
+///
+/// 1. `config.audit_log_path` when configured (any backend);
+/// 2. otherwise `<storage_path>/audit.jsonl` for file-backed databases;
+/// 3. for `:memory:` backends, a process-lifetime in-memory sink that is
+///    declared **non-durable** and creates no files.
+///
+/// A failed open never blocks `Embedded::open` (§6.5): the failure is stored in
+/// the logger, so reads keep working while required writes fail closed with
+/// `GovernanceUnavailable`.
+///
+/// File-backed sinks are shared per canonical path (FIND-1034): every wrapper
+/// over the same engine (or any handle on the same audit file) uses ONE
+/// logger, so the Merkle chain has a single head instead of one head per
+/// wrapper interleaving into the same file.
 fn init_audit(config: &Config) -> Option<Arc<crate::audit::AuditLogger>> {
-    let path = config.audit_log_path.as_ref()?;
-    match crate::audit::AuditLogger::with_rotation(
-        path,
+    let path = match &config.audit_log_path {
+        Some(path) => path.clone(),
+        None if config.backend_kind == crate::backend::BackendKind::InMemory => {
+            return Some(Arc::new(crate::audit::AuditLogger::in_memory()));
+        }
+        None => std::path::PathBuf::from(&config.storage_path).join("audit.jsonl"),
+    };
+    match crate::audit::AuditLogger::shared_with_rotation(
+        &path,
         config.audit_max_bytes,
         config.audit_max_files,
     ) {
-        Ok(logger) => Some(Arc::new(logger)),
+        Ok(logger) => Some(logger),
         Err(e) => {
             tracing::warn!(
                 path = %path.display(),
                 error = %e,
-                "audit log disabled: could not open audit_log_path"
+                "audit sink unavailable: memory writes fail closed while audit is required"
             );
-            None
+            Some(Arc::new(crate::audit::AuditLogger::unavailable(
+                &path,
+                e.to_string(),
+            )))
         }
     }
 }
@@ -632,6 +705,7 @@ mod tests {
             weight: 1.0,
             reverse: false,
             created_at_ms: 1,
+            ..Default::default()
         });
         let data = postcard::to_allocvec(&archived)
             .map_err(|e| format!("serialization: {e}"))
@@ -710,5 +784,169 @@ mod tests {
             "sibling wrapper must contend on shared merge_lock (FIND-661)"
         );
         drop(g2);
+    }
+
+    // ── shared audit logger (FIND-1034) ──
+
+    fn audit_event(key: &str) -> crate::audit::AuditEvent {
+        crate::audit::AuditEvent::new("put", "ns", key, "ok", None)
+    }
+
+    /// Events already in the file before a test writes (the opener may have
+    /// journaled during `open`; assertions must be relative, not absolute).
+    fn audit_events_on_disk(path: &Path) -> usize {
+        crate::audit::verify_merkle_trail(path)
+            .map(|report| report.events_verified)
+            .unwrap_or(0)
+    }
+
+    /// FIND-1034: every `Embedded` wrapper over the same engine shares ONE
+    /// audit logger. A per-wrapper logger keeps its own Merkle head, so two
+    /// writers interleave entries whose `prev_entry_hash` chains diverge.
+    #[test]
+    fn test_audit_from_engine_shares_logger_across_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Embedded::open(dir.path()).unwrap();
+        let engine = db.engine_handle().unwrap();
+
+        let w1 = Embedded::from_engine(engine.clone());
+        let w2 = Embedded::from_engine(engine);
+
+        let opener = db.audit.as_ref().expect("file-backed audit logger");
+        let first = w1.audit.as_ref().expect("file-backed audit logger");
+        let second = w2.audit.as_ref().expect("file-backed audit logger");
+        assert!(
+            Arc::ptr_eq(opener, first),
+            "from_engine must share the audit logger with the handle that opened the file"
+        );
+        assert!(
+            Arc::ptr_eq(first, second),
+            "two wrappers over one engine must share ONE audit logger (FIND-1034)"
+        );
+    }
+
+    /// FIND-1034 acceptance: writes interleaved through two wrappers must keep
+    /// a single verifiable Merkle chain. Pre-fix each wrapper chained from its
+    /// own head, so the second writer broke `prev_entry_hash`.
+    #[test]
+    fn test_audit_chain_verifies_with_interleaved_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Embedded::open(dir.path()).unwrap();
+        let path = db.audit_path().expect("file-backed audit sink");
+        let before = audit_events_on_disk(&path);
+        let engine = db.engine_handle().unwrap();
+
+        let w1 = Embedded::from_engine(engine.clone());
+        let w2 = Embedded::from_engine(engine);
+
+        for i in 0..10 {
+            w1.audit_commit(audit_event(&format!("w1_{i}")))
+                .expect("audit commit through w1");
+            w2.audit_commit(audit_event(&format!("w2_{i}")))
+                .expect("audit commit through w2");
+        }
+
+        let report =
+            crate::audit::verify_merkle_trail(&path).expect("interleaved Merkle chain must verify");
+        assert_eq!(
+            report.events_verified,
+            before + 20,
+            "every interleaved event must be chained exactly once"
+        );
+    }
+
+    /// FIND-1034: the single logger serializes real concurrent writers (the
+    /// per-logger sink + head mutexes), so the chain stays valid under races.
+    #[test]
+    fn test_audit_chain_verifies_under_concurrent_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Embedded::open(dir.path()).unwrap();
+        let path = db.audit_path().expect("file-backed audit sink");
+        let before = audit_events_on_disk(&path);
+        let engine = db.engine_handle().unwrap();
+
+        let writers: Vec<_> = (0..2)
+            .map(|t| {
+                let wrapper = Embedded::from_engine(engine.clone());
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        wrapper
+                            .audit_commit(audit_event(&format!("t{t}_{i}")))
+                            .expect("concurrent audit commit");
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("writer thread must not panic");
+        }
+
+        let report =
+            crate::audit::verify_merkle_trail(&path).expect("concurrent Merkle chain must verify");
+        assert_eq!(report.events_verified, before + 50);
+    }
+
+    /// FIND-1034: the registry holds only `Weak` handles, so the chain must
+    /// survive a full close/reopen cycle: the new logger recovers the head
+    /// from the file (`read_last_entry_hash`) instead of restarting at genesis.
+    #[test]
+    fn test_audit_chain_continues_after_all_handles_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let db = Embedded::open(dir.path()).unwrap();
+            db.audit_commit(audit_event("a")).expect("first commit");
+        }
+
+        let db = Embedded::open(dir.path()).unwrap();
+        let path = db.audit_path().expect("file-backed audit sink");
+        // `open` may journal events of its own: assert relative to the file.
+        let before = audit_events_on_disk(&path);
+        db.audit_commit(audit_event("b"))
+            .expect("commit after reopen");
+
+        let report =
+            crate::audit::verify_merkle_trail(&path).expect("chain must continue across reopen");
+        assert_eq!(report.events_verified, before + 1);
+    }
+
+    /// FIND-1034: T7 semantics are preserved across wrappers — a sink that
+    /// cannot be opened is unavailable for every handle and required writes
+    /// fail closed (`GovernanceUnavailable`), never silently succeed.
+    #[test]
+    fn test_audit_broken_sink_stays_fail_closed_across_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit_path = dir.path().join("audit.jsonl");
+        // A directory where the audit file goes: `OpenOptions` fails
+        // deterministically on every platform, without permission bits.
+        std::fs::create_dir(&audit_path).unwrap();
+        let config = Config {
+            storage_path: dir.path().join("db").to_string_lossy().into_owned(),
+            audit_log_path: Some(audit_path),
+            ..Config::default()
+        };
+        let db = Embedded::open_with_config(config).expect("a broken sink never fails open");
+        let engine = db.engine_handle().unwrap();
+        let w1 = Embedded::from_engine(engine.clone());
+        let w2 = Embedded::from_engine(engine);
+
+        for (name, handle) in [("db", &db), ("w1", &w1), ("w2", &w2)] {
+            assert!(
+                !handle.audit_available(),
+                "{name}: the broken sink must be unavailable"
+            );
+            let err = handle
+                .audit_commit(audit_event("k"))
+                .expect_err("required audit with a broken sink must fail closed");
+            assert!(
+                matches!(
+                    err,
+                    Error::AdmissionRejected {
+                        code: crate::admission::RejectionCode::GovernanceUnavailable,
+                        ..
+                    }
+                ),
+                "{name}: expected GovernanceUnavailable, got {err:?}"
+            );
+        }
     }
 }

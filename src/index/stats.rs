@@ -30,20 +30,15 @@ impl CPIndex {
             .iter()
             .filter(|r| {
                 self.neighbor_index
-                    .get_neighbors_ref(*r.key(), 0)
-                    .map(|n| n.is_empty())
+                    .len_neighbors(*r.key(), 0)
+                    .map(|len| len == 0)
                     .unwrap_or(true)
             })
             .count();
         let total_l0_connections: usize = self
             .nodes
             .iter()
-            .map(|r| {
-                self.neighbor_index
-                    .get_neighbors_ref(*r.key(), 0)
-                    .map(|n| n.len())
-                    .unwrap_or(0)
-            })
+            .map(|r| self.neighbor_index.len_neighbors(*r.key(), 0).unwrap_or(0))
             .sum();
         let avg_connections_l0 = if node_count > 0 {
             total_l0_connections as f32 / node_count as f32
@@ -96,23 +91,20 @@ impl CPIndex {
             }
 
             for layer_idx in 0..num_layers {
-                let layer = self.neighbor_index.get_neighbors_ref(id, layer_idx);
-                let Some(layer) = layer else { continue };
-                for &neighbor_id in layer.iter() {
-                    if neighbor_id == id {
-                        violations.push(format!(
-                            "Node {} has a self-loop at layer {}",
-                            id, layer_idx
-                        ));
-                        continue;
-                    }
-                    if !self.nodes.contains_key(&neighbor_id) {
-                        violations.push(format!(
-                            "Node {} references non-existent neighbor {} at layer {}",
-                            id, neighbor_id, layer_idx
-                        ));
-                    }
-                }
+                self.neighbor_index
+                    .for_each_neighbor(id, layer_idx, |neighbor_id| {
+                        if neighbor_id == id {
+                            violations.push(format!(
+                                "Node {} has a self-loop at layer {}",
+                                id, layer_idx
+                            ));
+                        } else if !self.nodes.contains_key(&neighbor_id) {
+                            violations.push(format!(
+                                "Node {} references non-existent neighbor {} at layer {}",
+                                id, neighbor_id, layer_idx
+                            ));
+                        }
+                    });
             }
         }
 

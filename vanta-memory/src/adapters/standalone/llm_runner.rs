@@ -6,10 +6,11 @@
 //! L3 persona) — the tool-call loop (L2/L3 sandboxed read/write/edit) is
 //! added by MEM-13/14.
 //!
-//! Feature gating: the real HTTP transport compiles only with `llm-driver`.
-//! Without it (default, LLM-free) the runner exists but `run` returns
+//! Feature gating: the real HTTP transport compiles only with `llm-driver`
+//! on non-wasm targets (wasm32 has no blocking HTTP client). Without it
+//! (default, LLM-free) the runner exists but `run` returns
 //! `LlmError::NotConfigured` — callers degrade (store-all, heuristic dedup)
-//! and never block.
+//! and never block. wasm32 builds are LLM-free by design (FIND-255).
 
 use std::time::Duration;
 
@@ -36,10 +37,13 @@ pub struct LlmConfig {
 /// Host-less runner that calls an external OpenAI-compatible endpoint.
 #[derive(Debug, Clone)]
 pub struct StandaloneLlmRunner {
-    // Only consumed by the `llm-driver` HTTP transport; kept for the
-    // default (LLM-free) build so the runner still carries its endpoint
-    // config and can be constructed identically.
-    #[cfg_attr(not(feature = "llm-driver"), allow(dead_code))]
+    // Only consumed by the `llm-driver` HTTP transport (non-wasm); kept for
+    // the default (LLM-free) and wasm builds so the runner still carries its
+    // endpoint config and can be constructed identically.
+    #[cfg_attr(
+        any(not(feature = "llm-driver"), target_arch = "wasm32"),
+        allow(dead_code)
+    )]
     config: LlmConfig,
     model: String,
 }
@@ -63,7 +67,7 @@ impl StandaloneLlmRunner {
     }
 }
 
-#[cfg(feature = "llm-driver")]
+#[cfg(all(feature = "llm-driver", not(target_arch = "wasm32")))]
 mod http {
     use serde::{Deserialize, Serialize};
 
@@ -98,26 +102,27 @@ mod http {
     }
 }
 
-#[cfg(feature = "llm-driver")]
+#[cfg(all(feature = "llm-driver", not(target_arch = "wasm32")))]
 use http::*;
 
 impl LlmRunner for StandaloneLlmRunner {
     fn run(&self, params: &LlmRunParams) -> Result<String, LlmError> {
-        #[cfg(not(feature = "llm-driver"))]
+        #[cfg(all(feature = "llm-driver", not(target_arch = "wasm32")))]
         {
-            // LLM-free mode: the runner is a placeholder; the pipeline must
+            self.run_http(params)
+        }
+        #[cfg(any(not(feature = "llm-driver"), target_arch = "wasm32"))]
+        {
+            // LLM-free mode (default build, or wasm32 which has no blocking
+            // HTTP transport): the runner is a placeholder; the pipeline must
             // degrade, never block.
             let _ = params;
             Err(LlmError::NotConfigured)
         }
-        #[cfg(feature = "llm-driver")]
-        {
-            self.run_http(params)
-        }
     }
 }
 
-#[cfg(feature = "llm-driver")]
+#[cfg(all(feature = "llm-driver", not(target_arch = "wasm32")))]
 impl StandaloneLlmRunner {
     fn run_http(&self, params: &LlmRunParams) -> Result<String, LlmError> {
         let timeout = params

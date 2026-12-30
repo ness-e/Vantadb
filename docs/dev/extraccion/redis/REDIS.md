@@ -5,6 +5,8 @@ status: proposed
 description: "Estudio de Streams, PEL, AOF, expiración y límites de recursos; propuestas Rust sin dependencia Redis ni trasplante de código"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\redis` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `redis/redis` en esa ruta (rama `unstable`, SHA `5b69ba2ce91fea8e9fc70ebac8ce341b37e75533`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Redis: entrega, persistencia, retención y contratos para memoria de agentes
 

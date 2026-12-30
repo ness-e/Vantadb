@@ -13,7 +13,7 @@ owner: vanta-arch
 ## Status
 
 Accepted by `vanta-arch` (2026-11-25). Implemented in `dfb51d807`
-([`FIND-748`](../../tasks/FIND-748.md), status `completed`): D1-D7 landed as
+([`FIND-748`](../../tasks/complete/FIND-748.md), status `completed`): D1-D7 landed as
 written, and **D8 was amended on 2026-11-26** because its example contradicted
 the code — the implementer documented the wire and returned the conflict instead
 of bending the code to a wrong paragraph (see the amendment inside D8). This
@@ -358,7 +358,7 @@ plus two `len()` calls, i.e. strictly less work than the per-pass
 
 ## Verification
 
-The mechanical contract lives in [`FIND-748`](../../tasks/FIND-748.md). At the
+The mechanical contract lives in [`FIND-748`](../../tasks/complete/FIND-748.md). At the
 ADR level:
 
 - `queue: null` appears in the JSON of `status()` — the library surface with no
@@ -376,7 +376,7 @@ ADR level:
 
 ## References
 
-- [FIND-748](../../tasks/FIND-748.md) — the implementation contract.
+- [FIND-748](../../tasks/complete/FIND-748.md) — the implementation contract.
 - `FIND-748` backlog row, `docs/dev/Backlog.md:836` — the measured finding.
 - [vanta-memory.md § MEM-73](../../avance/activo/vanta-memory.md) — the composition
   that produced findings 3 and 4.

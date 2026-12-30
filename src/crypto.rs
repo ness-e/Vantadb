@@ -1,10 +1,3 @@
-// ponytail: AES-GCM/Aes256Gcm/PBKDF2 calls below return errors only for inputs
-// that we statically know cannot fail (32-byte key, fixed nonces, infallible
-// cipher). Spreading a per-call `#[allow]` would add 6+ attribute lines for
-// zero behavior change. Blanket allow with this rationale is the simpler
-// contract — see individual `expect` strings for the specific invariant.
-#![allow(clippy::expect_used, clippy::unwrap_used)]
-
 //! AES-256-GCM primitives and envelope format for VantaDB.
 //!
 //! Provides [`Cipher`](crate::crypto::Cipher) for encrypt/decrypt operations and [`EncryptionStream`](crate::crypto::EncryptionStream)
@@ -49,7 +42,10 @@
 //! # Key Derivation
 //!
 //! The encryption key is loaded from the `VANTADB_ENCRYPTION_KEY` environment
-//! variable as a hex-encoded 32-byte (64 hex char) value.
+//! variable (or the key file / key command sources) as textual material: a
+//! hex-encoded 32-byte (64 hex char) value, or a 24-word BIP-39 mnemonic
+//! decoded to its 256-bit entropy (the same 32 bytes — never the BIP-39 seed
+//! nor a passphrase). See `decode_key_material`.
 //!
 //! * A value that decodes to exactly 32 bytes is used directly as the AES-256
 //! key. This is the recommended form (a real random key, no derivation
@@ -80,6 +76,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce as AesNonce,
 };
+use bip39::Mnemonic;
 use rand::RngCore;
 use ring::pbkdf2;
 use sha2::{Digest, Sha256};
@@ -226,13 +223,15 @@ impl<T: Zeroize> Drop for Zeroizing<T> {
 pub enum KeySource {
     /// Read from the `VANTADB_ENCRYPTION_KEY` environment variable.
     Environment,
-    /// Read from a file holding the hex-encoded key.
+    /// Read from a file holding the textual key (hex, or a 24-word BIP-39
+    /// mnemonic decoded to its entropy).
     ///
     /// On Unix the file must be a regular file (never a symlink) whose mode
     /// grants no group/other access (`0600`-equivalent). On Windows the check
     /// is limited to "regular file, non-empty" — ACL inspection is out of scope.
     File(std::path::PathBuf),
-    /// Read from a command whose stdout is the hex-encoded key
+    /// Read from a command whose stdout is the textual key (hex, or a 24-word
+    /// BIP-39 mnemonic decoded to its entropy)
     /// (KMS / secret-manager shim: `aws kms decrypt ...`).
     ///
     /// The command runs **once at open**; its output is captured into a
@@ -243,25 +242,20 @@ pub enum KeySource {
 impl KeySource {
     /// Read the raw key material from this source.
     ///
-    /// The material is hex-decoded and returned in a zeroizing holder. It is
-    /// never logged and never included in an error message.
+    /// The material is decoded from its textual form (`decode_key_material`:
+    /// hex, or a BIP-39 mnemonic decoded to its entropy) and
+    /// returned in a zeroizing holder. It is never logged and never included
+    /// in an error message.
     pub fn read_key_material(&self) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         match self {
             KeySource::Environment => {
                 let encoded = Config::default()
                     .encryption_key
                     .ok_or(CryptoError::KeyNotSet)?;
-                let key = decode_hex(&encoded)?;
-                Ok(Zeroizing::new(key))
+                decode_key_material(&encoded)
             }
-            KeySource::File(path) => {
-                let key = read_key_file(path)?;
-                Ok(Zeroizing::new(key))
-            }
-            KeySource::Command(cmd) => {
-                let key = run_key_command(cmd)?;
-                Ok(Zeroizing::new(key))
-            }
+            KeySource::File(path) => read_key_file(path),
+            KeySource::Command(cmd) => run_key_command(cmd),
         }
     }
 
@@ -295,8 +289,8 @@ pub fn resolve_master_key(
 /// Resolve the master key **material** from the three sources, in the fixed
 /// precedence **environment → key file → key command** (ADR-0057 D2).
 ///
-/// Unlike [`resolve_master_key`], this returns the **raw material** (hex
-/// decoded) instead of a [`Cipher`]. The at-rest registry needs the material
+/// Unlike [`resolve_master_key`], this returns the **raw material** (`decode_key_material`:
+/// hex, or a BIP-39 mnemonic decoded to its entropy) instead of a [`Cipher`]. The at-rest registry needs the material
 /// itself: it stretches a passphrase **once** with the database salt
 /// (ADR-0057 C-4), and a `Cipher` built from a passphrase has no recoverable
 /// raw key (`raw_key_bytes` refuses it). The material is returned in a
@@ -346,33 +340,192 @@ pub fn resolve_master_key_material_strict(
     key_cmd: Option<&str>,
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if let Some(encoded) = env_key {
-        return Ok(Zeroizing::new(decode_hex(encoded)?));
+        return decode_key_material(encoded);
     }
     if let Some(path) = key_file {
-        return Ok(Zeroizing::new(read_key_file(path)?));
+        return read_key_file(path);
     }
     if let Some(cmd) = key_cmd {
-        return Ok(Zeroizing::new(run_key_command(cmd)?));
+        return run_key_command(cmd);
     }
     Err(CryptoError::KeyNotSet)
 }
 
-/// The engine's decisions, keyed by the storage root.
+/// The process-wide crypto tables of the engine.
 ///
-/// * the key is present with a material → the engine decided "encrypted";
-/// * the key is present without a material → the engine decided
-///   "plaintext" (the key is ignored for that database).
-static PROCESS_KEYS: std::sync::OnceLock<
-    parking_lot::Mutex<
-        std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<Zeroizing<Vec<u8>>>>>,
-    >,
-> = std::sync::OnceLock::new();
+/// One registration per storage root (the key decision), the detection
+/// record that explains it, and the live-handle bookkeeping. All three live
+/// under **one** lock (FIND-1107): a registration and the purge of a closing
+/// handle are then one atomic step, so a registration can never land between
+/// the last-handle decrement and its purge. The tables are touched at open
+/// and close only, never on a hot path.
+#[derive(Default)]
+struct ProcessCrypto {
+    /// Monotonic source of registration generations (never reused).
+    next_generation: u64,
+    /// The engine's decisions, keyed by storage root:
+    /// * present with a material → the engine decided "encrypted";
+    /// * present without a material → the engine decided "plaintext" (the
+    ///   key is ignored for that database, ADR-0057 D7).
+    keys: std::collections::HashMap<std::path::PathBuf, KeyEntry>,
+    /// Whether `detect_encryption_mode` saw encrypted artefacts, keyed by
+    /// the storage root (FIND-585).
+    detected: std::collections::HashMap<std::path::PathBuf, DetectedEntry>,
+    /// Live engine handles per storage root (FIND-635).
+    handles: std::collections::HashMap<std::path::PathBuf, HandleState>,
+}
 
-/// The table of the engine's decisions.
-fn process_keys() -> &'static parking_lot::Mutex<
-    std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<Zeroizing<Vec<u8>>>>>,
-> {
-    PROCESS_KEYS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+/// One key registration and the generation that owns it.
+struct KeyEntry {
+    generation: u64,
+    material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
+}
+
+/// One detection record and the generation that owns it.
+struct DetectedEntry {
+    generation: u64,
+    encrypted: bool,
+}
+
+/// The live handles of one storage root: the generation they are attached
+/// to and how many are open.
+struct HandleState {
+    generation: u64,
+    count: usize,
+}
+
+impl ProcessCrypto {
+    /// Hand out the next generation.
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation += 1;
+        self.next_generation
+    }
+
+    /// The generation a standalone registration belongs to: the live
+    /// handle's when one is open, a fresh one otherwise.
+    fn registration_generation(&mut self, root: &std::path::Path) -> u64 {
+        match self.handles.get(root) {
+            Some(handle) => handle.generation,
+            None => self.next_generation(),
+        }
+    }
+
+    /// Register `root`'s key decision, under `generation` when given.
+    fn register_key(
+        &mut self,
+        root: &std::path::Path,
+        material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
+        generation: Option<u64>,
+    ) {
+        let generation = match generation {
+            Some(generation) => generation,
+            None => self.registration_generation(root),
+        };
+        self.keys.insert(
+            root.to_path_buf(),
+            KeyEntry {
+                generation,
+                material,
+            },
+        );
+    }
+
+    /// Register `root`'s detection record, under `generation` when given.
+    fn register_detected(
+        &mut self,
+        root: &std::path::Path,
+        encrypted: bool,
+        generation: Option<u64>,
+    ) {
+        let generation = match generation {
+            Some(generation) => generation,
+            None => self.registration_generation(root),
+        };
+        self.detected.insert(
+            root.to_path_buf(),
+            DetectedEntry {
+                generation,
+                encrypted,
+            },
+        );
+    }
+
+    /// Take one handle of `root`, joining the live generation when one is
+    /// open.
+    fn acquire(&mut self, root: &std::path::Path) -> u64 {
+        if let Some(handle) = self.handles.get_mut(root) {
+            handle.count += 1;
+            return handle.generation;
+        }
+        let generation = self.next_generation();
+        self.handles.insert(
+            root.to_path_buf(),
+            HandleState {
+                generation,
+                count: 1,
+            },
+        );
+        generation
+    }
+
+    /// Release one handle of `root`; the last one purges the entries that
+    /// still belong to `generation`.
+    fn release(&mut self, root: &std::path::Path, generation: u64) {
+        // A handle of an older generation must neither steal a refcount from
+        // the live generation nor destroy its bookkeeping (FIND-1107 review).
+        // Generations are only superseded once their handle entry is gone, so
+        // there is nothing of the old one left to decrement.
+        if self
+            .handles
+            .get(root)
+            .is_some_and(|handle| handle.generation != generation)
+        {
+            return;
+        }
+        let last = match self.handles.get_mut(root) {
+            Some(handle) if handle.count > 1 => {
+                handle.count -= 1;
+                false
+            }
+            Some(_) => true,
+            // No bookkeeping left: nothing this handle owns can be purged.
+            None => false,
+        };
+        if last {
+            self.handles.remove(root);
+            self.purge_generation(root, generation);
+        }
+    }
+
+    /// Purge `root`'s entries **only** when they still belong to `generation`.
+    ///
+    /// This is the bounded purge of FIND-1107: a stale context (an older
+    /// generation) never evicts a registration made after it.
+    fn purge_generation(&mut self, root: &std::path::Path, generation: u64) {
+        if self
+            .keys
+            .get(root)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            self.keys.remove(root);
+        }
+        if self
+            .detected
+            .get(root)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            self.detected.remove(root);
+        }
+    }
+}
+
+/// The process-wide crypto tables.
+static PROCESS_CRYPTO: std::sync::OnceLock<parking_lot::Mutex<ProcessCrypto>> =
+    std::sync::OnceLock::new();
+
+/// The process-wide crypto tables, initialised on first use.
+fn process_crypto() -> &'static parking_lot::Mutex<ProcessCrypto> {
+    PROCESS_CRYPTO.get_or_init(|| parking_lot::Mutex::new(ProcessCrypto::default()))
 }
 
 /// Register the engine's decision for the storage root `root`.
@@ -380,12 +533,15 @@ fn process_keys() -> &'static parking_lot::Mutex<
 /// `None` means "this database is plaintext": the at-rest artefacts then
 /// resolve **no** key, whatever the environment holds (ADR-0057 D7 — a
 /// plaintext database is never migrated implicitly).
+///
+/// This is the standalone form, without an `EncryptionContext` handle: the
+/// registration joins the live handle's generation when one is open, and
+/// gets a fresh generation otherwise.
 pub fn register_process_key(
     root: &std::path::Path,
     material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
 ) {
-    let mut table = process_keys().lock();
-    table.insert(root.to_path_buf(), material);
+    process_crypto().lock().register_key(root, material, None);
 }
 
 /// The engine's encryption decision for the storage root `root`, if one was
@@ -404,101 +560,137 @@ pub fn register_process_key(
 pub(crate) fn encryption_decision_for(
     root: &std::path::Path,
 ) -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
-    process_keys().lock().get(root).cloned()
-}
-
-/// Whether `detect_encryption_mode` saw encrypted artefacts at `resolve`
-/// time, keyed by the storage root (FIND-585).
-///
-/// The decision table above records *what* the engine decided; this table
-/// records *why* — whether the "encrypt" verdict came from ciphertext
-/// already on disk (`mode == Encrypted`) or from a brand-new-database
-/// verdict. The backend needs the distinction in exactly one case: the
-/// registry is deleted between `resolve` and the backend open (TOCTOU).
-/// Then `decision == Some(Some)` alone cannot tell "brand new" from
-/// "registry lost mid-open" — minting a fresh registry would orphan the
-/// ciphertext that `resolve` just saw.
-static DETECTED_MODES: std::sync::OnceLock<
-    parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
-> = std::sync::OnceLock::new();
-
-/// The table of detected modes.
-fn detected_modes(
-) -> &'static parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>> {
-    DETECTED_MODES.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+    process_crypto()
+        .lock()
+        .keys
+        .get(root)
+        .map(|entry| entry.material.clone())
 }
 
 /// Record whether `detect_encryption_mode` reported `Encrypted` for `root`
-/// at `resolve` time. Called once per open, right where the decision is
-/// registered.
+/// at `resolve` time.
+///
+/// Test-only since FIND-1107: the engine registers through
+/// `EncryptionContext`, and the remaining standalone callers are the
+/// backend tests that simulate an engine verdict.
+#[cfg(test)]
 pub(crate) fn register_detected_mode(root: &std::path::Path, encrypted_detected: bool) {
-    detected_modes()
+    process_crypto()
         .lock()
-        .insert(root.to_path_buf(), encrypted_detected);
+        .register_detected(root, encrypted_detected, None);
 }
 
 /// Whether `resolve` detected encrypted artefacts for `root` — `None` when
 /// the engine never resolved this root (a standalone open).
-pub(crate) fn encrypted_detected_for(root: &std::path::Path) -> Option<bool> {
-    detected_modes().lock().get(root).copied()
-}
-
-/// Active open engine handle counts per storage root (FIND-635).
-static ACTIVE_CRYPTO_HANDLES: std::sync::OnceLock<
-    parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
-> = std::sync::OnceLock::new();
-
-/// The table of active engine handles per storage root.
-fn active_crypto_handles(
-) -> &'static parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, usize>> {
-    ACTIVE_CRYPTO_HANDLES.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
-}
-
-/// RAII registration keeping `root`'s entries in [`PROCESS_KEYS`] and
-/// [`DETECTED_MODES`] alive while at least one engine handle for `root` is
-/// open (FIND-635).
 ///
-/// Ref-counted per storage root so closing one `read_only` handle (or aborting
-/// a contending open) does not evict entries needed by another live handle for
-/// the same root. Dropping the last handle removes both entries and wipes the
-/// `Arc<Zeroizing<Vec<u8>>>` material.
-pub(crate) struct ProcessCryptoGuard {
-    root: std::path::PathBuf,
+/// The decision table records *what* the engine decided; this record says
+/// *why* — whether the "encrypt" verdict came from ciphertext already on
+/// disk (`mode == Encrypted`) or from a brand-new-database verdict. The
+/// backend needs the distinction in exactly one case: the registry is
+/// deleted between `resolve` and the backend open (TOCTOU). Then
+/// `decision == Some(Some)` alone cannot tell "brand new" from "registry
+/// lost mid-open" — minting a fresh registry would orphan the ciphertext
+/// that `resolve` just saw.
+pub(crate) fn encrypted_detected_for(root: &std::path::Path) -> Option<bool> {
+    process_crypto()
+        .lock()
+        .detected
+        .get(root)
+        .map(|entry| entry.encrypted)
 }
 
-impl ProcessCryptoGuard {
-    /// Increment the active handle count for `root`.
+/// The process-wide encryption registration of one open database (FIND-1107).
+///
+/// Typed owner of `root`'s entries in the process tables: it holds the
+/// resolved master key (`material`), the detection verdict that explains the
+/// decision (`detected`) and the `generation` that identifies its
+/// registration. Handles of the same root share a generation while at least
+/// one of them is open; [`Drop`] purges the entries **only when they still
+/// belong to its generation**, so a stale context can never evict a newer
+/// registration of the same root, and the ref-count keeps a failed
+/// contending open from evicting a live handle's entries.
+pub(crate) struct EncryptionContext {
+    root: std::path::PathBuf,
+    generation: u64,
+    material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>,
+    detected: Option<bool>,
+}
+
+impl EncryptionContext {
+    /// Take one handle of `root`, joining the generation of the live ones.
     pub(crate) fn acquire(root: &std::path::Path) -> Self {
-        let mut handles = active_crypto_handles().lock();
-        *handles.entry(root.to_path_buf()).or_insert(0) += 1;
+        let generation = process_crypto().lock().acquire(root);
         Self {
             root: root.to_path_buf(),
+            generation,
+            material: None,
+            detected: None,
         }
+    }
+
+    /// Adopt the master key this database resolved.
+    pub(crate) fn set_material(&mut self, material: Option<std::sync::Arc<Zeroizing<Vec<u8>>>>) {
+        self.material = material;
+    }
+
+    /// Publish the engine's decision for this database.
+    ///
+    /// `encrypt` decides the key entry: `true` records the material,
+    /// `false` records "plaintext" (the key is ignored, ADR-0057 D7).
+    /// `detected` says whether ciphertext was on disk at resolve time: it is
+    /// the reason behind the verdict, read by the TOCTOU guard.
+    pub(crate) fn register(&mut self, encrypt: bool, detected: bool) {
+        debug_assert!(
+            self.material.is_some() || !encrypt,
+            "an 'encrypted' decision needs the resolved material"
+        );
+        let mut state = process_crypto().lock();
+        let material = if encrypt { self.material.clone() } else { None };
+        state.register_key(&self.root, material, Some(self.generation));
+        state.register_detected(&self.root, detected, Some(self.generation));
+        self.detected = Some(detected);
+    }
+
+    /// Re-confirm the key decision after the backend open.
+    ///
+    /// The detection record is deliberately left untouched: it explains the
+    /// *resolve*-time detection, and the backend may have just created the
+    /// registry of a brand-new database (which must not turn into "ciphertext
+    /// was on disk" for the TOCTOU guard).
+    pub(crate) fn refresh(&mut self) {
+        let mut state = process_crypto().lock();
+        // Only re-confirm a registration this context still owns: a stale
+        // context must not overwrite a newer registration (the same bounded
+        // rule as the purge).
+        if state.keys.get(&self.root).map(|entry| entry.generation) != Some(self.generation) {
+            return;
+        }
+        state.register_key(&self.root, self.material.clone(), Some(self.generation));
+        debug_assert!(
+            state.detected.get(&self.root).is_none_or(|entry| {
+                entry.generation != self.generation || Some(entry.encrypted) == self.detected
+            }),
+            "this context's detection record and the table must agree"
+        );
+    }
+
+    /// The master key material, if one resolved.
+    pub(crate) fn material(&self) -> Option<&std::sync::Arc<Zeroizing<Vec<u8>>>> {
+        self.material.as_ref()
     }
 }
 
-impl Drop for ProcessCryptoGuard {
+impl Drop for EncryptionContext {
     fn drop(&mut self) {
-        let mut handles = active_crypto_handles().lock();
-        let should_purge = match handles.get_mut(&self.root) {
-            Some(count) if *count > 1 => {
-                *count -= 1;
-                false
-            }
-            Some(_) => {
-                handles.remove(&self.root);
-                true
-            }
-            None => false,
-        };
-        if should_purge {
-            // Fixed lock order: active_crypto_handles -> process_keys -> detected_modes.
-            // Neither inner table ever acquires active_crypto_handles.
-            process_keys().lock().remove(&self.root);
-            detected_modes().lock().remove(&self.root);
-        }
+        process_crypto().lock().release(&self.root, self.generation);
     }
 }
+
+/// The former name of `EncryptionContext`.
+///
+/// Kept because the engine's field (`StorageEngine::_crypto_guard`) is typed
+/// with it and lives outside this module's zone.
+pub(crate) type ProcessCryptoGuard = EncryptionContext;
 
 /// The decision of the process, when it is unambiguous.
 ///
@@ -506,21 +698,28 @@ impl Drop for ProcessCryptoGuard {
 /// sources are used. `Some(None)` — the engine decided "plaintext".
 /// `Some(Some(material))` — the engine's material.
 fn process_decision() -> Option<Option<std::sync::Arc<Zeroizing<Vec<u8>>>>> {
-    let table = process_keys().lock();
-    if table.len() != 1 {
+    let state = process_crypto().lock();
+    if state.keys.len() != 1 {
         // No decision, or an ambiguous one (several databases in the
         // process): the sources decide.
         return None;
     }
-    table.values().next().cloned()
+    state
+        .keys
+        .values()
+        .next()
+        .map(|entry| entry.material.clone())
 }
 
-/// Read the hex master key from a file, enforcing the Unix permission rules
+/// Read the textual master key from a file, enforcing the Unix permission rules
 /// (ADR-0057 D2): regular file, never a symlink, `0600`-equivalent mode.
+///
+/// The file holds hex, or a 24-word BIP-39 mnemonic (`decode_key_material`).
+/// The material is returned in a zeroizing holder.
 ///
 /// `pub(crate)` so `vanta-cli encryption rotate --new-key-file` applies the
 /// same policy to the **new** key as to the current one (FIND-587 R-2).
-pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Vec<u8>, CryptoError> {
+pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -558,8 +757,13 @@ pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Vec<u8>, CryptoErr
             )));
         }
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| CryptoError::KeySourceFailed(format!("key file {}: {e}", path.display())))?;
+    let bytes =
+        Zeroizing::new(std::fs::read(path).map_err(|e| {
+            CryptoError::KeySourceFailed(format!("key file {}: {e}", path.display()))
+        })?);
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        CryptoError::KeySourceFailed(format!("key file {} is not UTF-8: {e}", path.display()))
+    })?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(CryptoError::KeySourceFailed(format!(
@@ -567,17 +771,18 @@ pub(crate) fn read_key_file(path: &std::path::Path) -> Result<Vec<u8>, CryptoErr
             path.display()
         )));
     }
-    decode_hex(trimmed)
+    decode_key_material(trimmed)
         .map_err(|e| CryptoError::KeySourceFailed(format!("key file {}: {e}", path.display())))
 }
 
-/// Run a key command through the platform shell and hex-decode its stdout.
+/// Run a key command through the platform shell and decode its stdout.
 ///
 /// The command comes from the operator's own environment, so the shell is the
 /// expected execution context (`aws kms decrypt --key-id ...`). Its stdout is
 /// captured into a zeroizing buffer and **never logged**; a failing command
-/// reports only its exit status.
-fn run_key_command(cmd: &str) -> Result<Vec<u8>, CryptoError> {
+/// reports only its exit status. The output is hex or a 24-word BIP-39
+/// mnemonic (`decode_key_material`).
+fn run_key_command(cmd: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let output = run_shell(cmd)
         .map_err(|e| CryptoError::KeySourceFailed(format!("key command could not run: {e}")))?;
     if !output.status.success() {
@@ -586,15 +791,16 @@ fn run_key_command(cmd: &str) -> Result<Vec<u8>, CryptoError> {
             output.status
         )));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let stdout = Zeroizing::new(output.stdout);
+    let text = String::from_utf8_lossy(&stdout);
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(CryptoError::KeySourceFailed(
             "key command produced no output".into(),
         ));
     }
-    decode_hex(trimmed).map_err(|e| {
-        CryptoError::KeySourceFailed(format!("key command output is not a hex key: {e}"))
+    decode_key_material(trimmed).map_err(|e| {
+        CryptoError::KeySourceFailed(format!("key command output is not a valid key: {e}"))
     })
 }
 
@@ -616,12 +822,15 @@ fn run_shell(cmd: &str) -> std::io::Result<std::process::Output> {
 /// environment → key file → key command.
 #[derive(Debug, Clone, Default)]
 pub struct EncryptionConfig {
-    /// Source 1 — the `VANTADB_ENCRYPTION_KEY` environment variable (hex).
+    /// Source 1 — the `VANTADB_ENCRYPTION_KEY` environment variable (hex, or a
+    /// 24-word BIP-39 mnemonic).
     /// `None` means "read the environment variable".
     pub env_key: Option<String>,
-    /// Source 2 — a file holding the hex master key.
+    /// Source 2 — a file holding the textual master key (hex, or a 24-word
+    /// BIP-39 mnemonic).
     pub key_file: Option<std::path::PathBuf>,
-    /// Source 3 — a command whose stdout is the hex master key.
+    /// Source 3 — a command whose stdout is the textual master key (hex, or a
+    /// 24-word BIP-39 mnemonic).
     pub key_cmd: Option<String>,
 }
 
@@ -739,8 +948,10 @@ impl Cipher {
         if key.len() == 32 {
             let mut k = [0u8; 32];
             k.copy_from_slice(key);
+            let raw_key = Zeroizing::new(k);
+            k.zeroize();
             Self {
-                raw_key: Some(Zeroizing::new(k)),
+                raw_key: Some(raw_key),
                 password: None,
             }
         } else {
@@ -753,12 +964,14 @@ impl Cipher {
 
     /// Load the key from the `VANTADB_ENCRYPTION_KEY` environment variable.
     ///
-    /// Expects a hex-encoded 32-byte key (64 hex characters, optional `0x` prefix).
+    /// Accepts the same textual forms as every other key source
+    /// (`decode_key_material`): a hex-encoded key, or a 24-word BIP-39
+    /// mnemonic decoded to its entropy.
     pub fn from_env() -> Result<Self, CryptoError> {
         let encoded = Config::default()
             .encryption_key
             .ok_or(CryptoError::KeyNotSet)?;
-        let key = decode_hex(&encoded)?;
+        let key = decode_key_material(&encoded)?;
         Ok(Self::new(&key))
     }
 
@@ -791,7 +1004,9 @@ impl Cipher {
         let mut key = [0u8; 32];
         okm.fill(&mut key)
             .map_err(|_| CryptoError::InvalidKey("HKDF fill failed".into()))?;
-        Ok(Self::new(&key))
+        let derived = Self::new(&key);
+        key.zeroize();
+        Ok(derived)
     }
 
     /// Derive the **key-encryption key** (KEK) of a database (ADR-0057 D2).
@@ -824,17 +1039,21 @@ impl Cipher {
         let mut key = [0u8; 32];
         okm.fill(&mut key)
             .map_err(|_| CryptoError::InvalidKey("HKDF fill failed".into()))?;
-        Ok(Self::new(&key))
+        let derived = Self::new(&key);
+        key.zeroize();
+        Ok(derived)
     }
 
     /// The raw 32-byte master key (ADR-0057 C-4).
+    ///
+    /// The returned copy lives in a [`Zeroizing`] holder and is wiped on drop.
     ///
     /// # Errors
     ///
     /// [`CryptoError::InvalidKey`] for a passphrase cipher: a passphrase has no
     /// stable raw key, so the caller must stretch it first (the at-rest path
     /// stretches it **once** with the database salt).
-    pub fn raw_key_bytes(&self) -> Result<[u8; 32], CryptoError> {
+    pub fn raw_key_bytes(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         let raw = self.raw_key.as_ref().ok_or_else(|| {
             CryptoError::InvalidKey(
                 "raw key access requires a raw 32-byte key \
@@ -842,7 +1061,7 @@ impl Cipher {
                     .into(),
             )
         })?;
-        Ok(**raw)
+        Ok(Zeroizing::new(**raw))
     }
 
     /// Encrypt `plaintext` with a **caller-chosen nonce** and associated data.
@@ -946,6 +1165,9 @@ impl Cipher {
     /// it — unwinding will abort in most configurations. Callers who need a
     /// fallible interface should use [`EncryptionStream`], which wraps this
     /// call into [`io::Result`] at the stream boundary.
+    // INVARIANT (B2b, cat. (b)): the expects below cannot fail (RustCrypto
+    // infallibility guarantee; `Cipher` holds exactly one of raw_key/password).
+    #[allow(clippy::expect_used)]
     pub fn encrypt(&self, plaintext: &[u8]) -> Vec<u8> {
         // aead 0.6 removed `AeadCore::generate_nonce`: fill from the OS CSPRNG
         // directly (same source `Generate` would use) via rand 0.9.
@@ -1024,14 +1246,18 @@ impl Cipher {
                 }
                 // Legacy formats: a raw 32-byte key honored directly, or the
                 // old single-pass SHA-256 fallback for short keys.
-                let legacy_raw: [u8; 32] = Sha256::digest(password).into();
-                decrypt_legacy(data, &legacy_raw)
+                let mut legacy_raw: [u8; 32] = Sha256::digest(password).into();
+                let out = decrypt_legacy(data, &legacy_raw);
+                legacy_raw.zeroize();
+                out
             }
         }
     }
 }
 
 /// Build an AES-256-GCM cipher from a raw 32-byte key.
+// INVARIANT (B2b, cat. (b)): a 32-byte key always satisfies AES-256's length.
+#[allow(clippy::expect_used)]
 fn cipher_from_raw(key: &[u8; 32]) -> Aes256Gcm {
     // INVARIANT (B2b, cat. (b)): 32-byte key always satisfies AES-256 length.
     Aes256Gcm::new_from_slice(key)
@@ -1039,6 +1265,8 @@ fn cipher_from_raw(key: &[u8; 32]) -> Aes256Gcm {
 }
 
 /// Key-stretch a passphrase via PBKDF2-HMAC-SHA256 into a 32-byte AES key.
+// INVARIANT (B2b, cat. (b)): `KDF_ITERATIONS` is a non-zero const.
+#[allow(clippy::expect_used)]
 fn derive_from_password(password: &[u8], salt: &[u8]) -> Aes256Gcm {
     let mut key = [0u8; 32];
     // INVARIANT (B2b, cat. (b)): `KDF_ITERATIONS` is a non-zero const.
@@ -1050,7 +1278,9 @@ fn derive_from_password(password: &[u8], salt: &[u8]) -> Aes256Gcm {
         password,
         &mut key,
     );
-    cipher_from_raw(&key)
+    let cipher = cipher_from_raw(&key);
+    key.zeroize();
+    cipher
 }
 
 /// Decrypt a legacy (or raw-key) message `[nonce(12)][ct + tag]`.
@@ -1210,6 +1440,84 @@ pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>, CryptoError> {
         .collect()
 }
 
+/// Decode textual master-key material into the raw key bytes.
+///
+/// This is the **single** decoder for every key source (environment, key
+/// file, key command, stdin, [`Cipher::from_env`]): the accepted spellings
+/// must never diverge between paths.
+///
+/// * **Hex** (always): 32-byte keys are 64 hex chars; an optional `0x` prefix
+///   and surrounding whitespace are accepted (see [`decode_hex`]).
+/// * **BIP-39 mnemonic**: a 24-word English phrase is decoded to its
+///   **entropy** (256 bits = the same 32 bytes as the equivalent hex) — never
+///   to its BIP-39 seed and never as a passphrase. `Mnemonic::parse`
+///   normalizes NFKD. The optional BIP-39 passphrase is deliberately
+///   unsupported: it only enters through `Mnemonic::to_seed`, which applies
+///   PBKDF2 and would produce a different key, silently opening a different
+///   database. 12/15/18/21-word phrases are rejected: their entropy
+///   (16/20/24/28 bytes) is shorter than a key and [`Cipher::new`] would
+///   PBKDF2-stretch it as a passphrase.
+///
+/// # Errors
+///
+/// [`CryptoError::InvalidKey`] when the input is neither hex nor a supported
+/// mnemonic. The error never carries the input: it is key material (same rule
+/// as the command source, `key_from_command_reads_stdout_and_never_logs_it`).
+pub(crate) fn decode_key_material(s: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let trimmed = s.trim();
+    if let Ok(bytes) = decode_hex(trimmed) {
+        // `decode_hex("")` and `decode_hex("0x")` are `Ok(vec![])`: empty key
+        // material would reach `Cipher::new` as an empty PBKDF2 passphrase.
+        // Empty is never valid key material.
+        if bytes.is_empty() {
+            return Err(CryptoError::InvalidKey(
+                "empty key material: provide a hex key or a 24-word BIP-39 mnemonic".into(),
+            ));
+        }
+        return Ok(Zeroizing::new(bytes));
+    }
+    // BIP-39: the phrase is the SAME key in another spelling. Decode it to
+    // its ENTROPY, never to its seed and never as a passphrase
+    // (docs/dev/research/find-647-mnemonic.md).
+    let words = trimmed.split_whitespace().count();
+    match words {
+        // 16/20/24/28 bytes of entropy would be stretched by `Cipher::new`
+        // as a passphrase: a different key, silently.
+        12 | 15 | 18 | 21 => {
+            return Err(CryptoError::InvalidKey(format!(
+                "a BIP-39 mnemonic master key must be 24 words (256-bit): {words} words \
+                 decode to fewer than 32 bytes, which would be stretched as a passphrase"
+            )))
+        }
+        // A passphrase is a second argument of BIP-39, not part of the
+        // phrase: reject it explicitly, never truncate to the first 24 words.
+        n if n > 24 => {
+            return Err(CryptoError::InvalidKey(
+                "a BIP-39 mnemonic master key must be exactly 24 words: a mnemonic \
+                 followed by a passphrase is not supported (the phrase is key \
+                 material, not a seed)"
+                    .into(),
+            ))
+        }
+        _ => {}
+    }
+    let mnemonic = Mnemonic::parse(trimmed).map_err(|_| {
+        // The crate error is dropped and the input is never echoed: it is
+        // key material (same rule as the command source).
+        CryptoError::InvalidKey(
+            "not a hex key nor a valid BIP-39 mnemonic (24 words, English wordlist)".into(),
+        )
+    })?;
+    let entropy = Zeroizing::new(mnemonic.to_entropy());
+    if entropy.len() != 32 {
+        // Defensive: 24 valid words always decode to 32 bytes.
+        return Err(CryptoError::InvalidKey(
+            "a BIP-39 mnemonic master key must decode to 32 bytes".into(),
+        ));
+    }
+    Ok(entropy)
+}
+
 /// Summary returned by [`verify_registry_key`] without holding any registry
 /// handle open or modifying on-disk state.
 ///
@@ -1301,6 +1609,132 @@ mod tests {
     fn test_decode_hex_invalid_char() {
         let result = decode_hex("zzzz");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn decode_key_material_hex_matches_decode_hex() {
+        let hex_str = "a1b2c3d4e5f6789012345678abcdef0123456789abcdef0123456789abcdef01";
+        let material = decode_key_material(hex_str).unwrap();
+        assert_eq!(&material[..], &decode_hex(hex_str).unwrap()[..]);
+        assert_eq!(material.len(), 32);
+
+        // Same accepted forms as decode_hex: `0x` prefix and surrounding whitespace.
+        let prefixed = format!("  0x{hex_str}\n");
+        assert_eq!(&decode_key_material(&prefixed).unwrap()[..], &material[..]);
+    }
+
+    /// Official BIP-39 English vectors: `(entropy hex, mnemonic)`. Source:
+    /// https://github.com/trezor/python-mnemonic/blob/master/vectors.json
+    /// (cited by https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki).
+    /// The vectors' `seed` column is PBKDF2 with passphrase "TREZOR" and is
+    /// deliberately NOT used: the key is the ENTROPY, never the seed.
+    const BIP39_VECTORS: &[(&str, &str)] = &[
+        (
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+        ),
+        (
+            "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+            "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title",
+        ),
+        (
+            "8080808080808080808080808080808080808080808080808080808080808080",
+            "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless",
+        ),
+        (
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+        ),
+    ];
+
+    #[test]
+    fn decode_key_material_matches_official_bip39_vectors() {
+        for (entropy_hex, mnemonic) in BIP39_VECTORS {
+            let from_mnemonic = decode_key_material(mnemonic).unwrap();
+            let from_hex = decode_key_material(entropy_hex).unwrap();
+            assert_eq!(
+                &from_mnemonic[..],
+                &from_hex[..],
+                "a mnemonic is the same key as its entropy hex"
+            );
+            assert_eq!(from_mnemonic.len(), 32);
+            assert_eq!(&from_mnemonic[..], &decode_hex(entropy_hex).unwrap()[..]);
+        }
+    }
+
+    #[test]
+    fn bip39_vectors_roundtrip_entropy_to_mnemonic() {
+        // The vectors are the official entropy↔mnemonic pairs: regenerating
+        // the phrase from the entropy must give the exact vector text.
+        for (entropy_hex, mnemonic) in BIP39_VECTORS {
+            let entropy = decode_hex(entropy_hex).unwrap();
+            let regenerated = Mnemonic::from_entropy(&entropy).unwrap();
+            assert_eq!(&regenerated.to_string(), mnemonic);
+        }
+    }
+
+    #[test]
+    fn decode_key_material_rejects_non_24_word_phrases() {
+        // 12/15/18/21 words decode to 16/20/24/28 bytes, which `Cipher::new`
+        // would PBKDF2-stretch as a passphrase: rejected explicitly.
+        for words in [12, 15, 18, 21] {
+            let phrase = vec!["abandon"; words].join(" ");
+            let err = decode_key_material(&phrase).unwrap_err();
+            assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+            assert!(
+                err.to_string().contains("24 words"),
+                "{words} words must be rejected for not being 24: {err}"
+            );
+            assert!(!err.to_string().contains("abandon"), "leaked: {err}");
+        }
+    }
+
+    #[test]
+    fn decode_key_material_rejects_a_bip39_passphrase() {
+        // The passphrase is a second argument of BIP-39, not part of the
+        // phrase: it is rejected explicitly (never silently ignored) and the
+        // error never echoes the phrase nor the passphrase.
+        let with_passphrase = format!("{} TREZOR", BIP39_VECTORS[0].1);
+        let err = decode_key_material(&with_passphrase).unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(
+            err.to_string().contains("passphrase"),
+            "the error must name the unsupported passphrase: {err}"
+        );
+        assert!(!err.to_string().contains("abandon"), "leaked: {err}");
+        assert!(!err.to_string().contains("TREZOR"), "leaked: {err}");
+    }
+
+    #[test]
+    fn decode_key_material_rejects_an_invalid_checksum() {
+        let phrase = vec!["abandon"; 24].join(" ");
+        let err = decode_key_material(&phrase).unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(!err.to_string().contains("abandon"), "leaked: {err}");
+    }
+
+    #[test]
+    fn decode_key_material_rejects_empty_input() {
+        // An empty value must never reach `Cipher::new` as an empty passphrase
+        // (the env source and an empty stdin line can both carry it). `0x` is
+        // included: `decode_hex` strips the prefix and yields zero bytes.
+        for empty in ["", "   ", "\n", "0x", "0X"] {
+            let err = decode_key_material(empty).unwrap_err();
+            assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn decode_key_material_rejects_garbage_without_echoing_it() {
+        // The detailed hex diagnostic is dropped in favour of one stable
+        // message naming both accepted forms; the input is never echoed.
+        let err = decode_key_material("zzzz").unwrap_err();
+        assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+        assert!(
+            err.to_string().contains("hex") && err.to_string().contains("BIP-39"),
+            "the error names both accepted forms: {err}"
+        );
+        assert!(!err.to_string().contains("zzzz"), "leaked: {err}");
     }
 
     #[test]
@@ -1663,15 +2097,15 @@ mod tests {
 
         // 1. The environment wins.
         let cipher = resolve_master_key(Some(&hex_of(&env_key)), Some(&path), Some(&cmd)).unwrap();
-        assert_eq!(cipher.raw_key_bytes().unwrap(), env_key);
+        assert_eq!(*cipher.raw_key_bytes().unwrap(), env_key);
 
         // 2. Without the environment, the file wins.
         let cipher = resolve_master_key(None, Some(&path), Some(&cmd)).unwrap();
-        assert_eq!(cipher.raw_key_bytes().unwrap(), file_key);
+        assert_eq!(*cipher.raw_key_bytes().unwrap(), file_key);
 
         // 3. Without environment and file, the command wins.
         let cipher = resolve_master_key(None, None, Some(&cmd)).unwrap();
-        assert_eq!(cipher.raw_key_bytes().unwrap(), cmd_key);
+        assert_eq!(*cipher.raw_key_bytes().unwrap(), cmd_key);
 
         // 4. With no source at all there is no key.
         let err = resolve_master_key(None, None, None).unwrap_err();
@@ -1771,7 +2205,7 @@ mod tests {
     #[test]
     fn raw_key_bytes_rejects_a_passphrase_cipher() {
         let raw = [0x77u8; 32];
-        assert_eq!(Cipher::new(&raw).raw_key_bytes().unwrap(), raw);
+        assert_eq!(*Cipher::new(&raw).raw_key_bytes().unwrap(), raw);
 
         let err = Cipher::new(b"a passphrase").raw_key_bytes().unwrap_err();
         assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
@@ -1781,6 +2215,31 @@ mod tests {
             .derive_kek(&[0u8; 32], 1)
             .unwrap_err();
         assert!(matches!(err, CryptoError::InvalidKey(_)), "got: {err}");
+    }
+
+    #[test]
+    fn zeroize_wipes_transient_key_material() {
+        // FIND-195 (mitad 2): transient key copies must be wiped, and the
+        // raw-key accessor returns a holder that wipes itself on drop.
+        let mut key = [0xA5u8; 32];
+        key.zeroize();
+        assert_eq!(key, [0u8; 32]);
+
+        let mut buf = b"transient-key-material".to_vec();
+        buf.zeroize();
+        assert!(buf.iter().all(|&b| b == 0), "Vec<u8> zeroize must wipe");
+
+        let holder = Zeroizing::new([0x11u8; 32]);
+        assert_eq!(format!("{holder:?}"), "Zeroizing(<redacted>)");
+
+        let cipher = Cipher::new(&[0x42u8; 32]);
+        let raw: Zeroizing<[u8; 32]> = cipher.raw_key_bytes().expect("raw key");
+        assert_eq!(*raw, [0x42u8; 32]);
+
+        // Derived ciphers still work after the transient copy is zeroized.
+        let derived = cipher.derive_namespace("ns", 0).expect("derive namespace");
+        let sealed = derived.encrypt(b"payload");
+        assert_eq!(derived.decrypt(&sealed).expect("decrypt"), b"payload");
     }
 
     #[test]
@@ -1883,17 +2342,14 @@ mod tests {
     }
 
     #[test]
-    fn process_crypto_guard_refcounts_concurrent_handles_per_root() {
+    fn encryption_context_refcounts_concurrent_handles_per_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
 
-        let g1 = ProcessCryptoGuard::acquire(root);
-        let g2 = ProcessCryptoGuard::acquire(root);
-        register_process_key(
-            root,
-            Some(std::sync::Arc::new(Zeroizing::new(vec![0x11; 32]))),
-        );
-        register_detected_mode(root, true);
+        let mut g1 = EncryptionContext::acquire(root);
+        let g2 = EncryptionContext::acquire(root);
+        g1.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x11; 32]))));
+        g1.register(true, true);
 
         // Dropping the first handle keeps entries alive for the second handle.
         drop(g1);
@@ -1902,6 +2358,109 @@ mod tests {
 
         // Dropping the last handle purges both tables.
         drop(g2);
+        assert!(encryption_decision_for(root).is_none());
+        assert!(encrypted_detected_for(root).is_none());
+    }
+
+    /// The bounded purge is by generation: a context whose generation was
+    /// superseded never evicts the newer registration (FIND-1107).
+    ///
+    /// White-box on purpose: the superseding registration is installed through
+    /// the private state. From the public API every handle joins the live
+    /// generation, so today the generation guard is defence-in-depth on top of
+    /// the refcount and the single lock; this test pins the purge rule itself.
+    /// nextest runs one process per test, so the global tables cannot
+    /// contaminate another test.
+    #[test]
+    fn a_stale_context_never_evicts_a_newer_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut stale = EncryptionContext::acquire(root);
+        let peer = EncryptionContext::acquire(root);
+        stale.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x11; 32]))));
+        stale.register(true, true);
+
+        // A newer registration superseded the one above: the tables are
+        // process-wide, and a fresh registration owns its own generation.
+        let newer_generation = {
+            let mut state = process_crypto().lock();
+            let generation = state.next_generation();
+            state.register_key(
+                root,
+                Some(std::sync::Arc::new(Zeroizing::new(vec![0x22; 32]))),
+                Some(generation),
+            );
+            state.register_detected(root, false, Some(generation));
+            generation
+        };
+
+        // The stale handles drop last: the entries belong to
+        // `newer_generation` and must survive.
+        drop(stale);
+        drop(peer);
+        assert!(
+            encryption_decision_for(root).is_some(),
+            "a stale context must not evict a newer key registration"
+        );
+        assert_eq!(
+            encrypted_detected_for(root),
+            Some(false),
+            "a stale context must not evict a newer detection record"
+        );
+
+        // The generation that owns the entries purges them.
+        process_crypto()
+            .lock()
+            .purge_generation(root, newer_generation);
+        assert!(encryption_decision_for(root).is_none());
+        assert!(encrypted_detected_for(root).is_none());
+    }
+
+    #[test]
+    fn a_plaintext_context_keeps_its_material_but_registers_no_key() {
+        // ADR-0057 D7: a plaintext database with a key configured records
+        // "plaintext" in the table while the context still holds the material
+        // (the engine warns about the ignored key).
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut context = EncryptionContext::acquire(root);
+        context.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x33; 32]))));
+        context.register(false, false);
+
+        assert!(matches!(encryption_decision_for(root), Some(None)));
+        assert!(
+            context.material().is_some(),
+            "the resolved key stays readable on the context"
+        );
+        assert_eq!(encrypted_detected_for(root), Some(false));
+
+        drop(context);
+        assert!(encryption_decision_for(root).is_none());
+        assert!(encrypted_detected_for(root).is_none());
+    }
+
+    #[test]
+    fn refresh_reconfirms_the_key_without_rewriting_the_detection_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut context = EncryptionContext::acquire(root);
+        context.set_material(Some(std::sync::Arc::new(Zeroizing::new(vec![0x44; 32]))));
+        // A brand-new database: encrypt, with no ciphertext detected on disk.
+        context.register(true, false);
+        assert_eq!(encrypted_detected_for(root), Some(false));
+
+        context.refresh();
+        assert_eq!(
+            encrypted_detected_for(root),
+            Some(false),
+            "refresh must not turn a brand-new verdict into a detected one"
+        );
+        assert!(encryption_decision_for(root).is_some());
+
+        drop(context);
         assert!(encryption_decision_for(root).is_none());
         assert!(encrypted_detected_for(root).is_none());
     }

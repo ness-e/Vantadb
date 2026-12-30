@@ -103,7 +103,7 @@ tags: [vantadb, avance, dependencies, deny, dependabot, advisories, cargo]
 ### FIND-708: monitor del residuo `chrono` vía `arrow` (medición 2026-11-24)
 
 - **Qué se mide:** el último crate sin maintainer del grafo. `RUSTSEC-2026-0543` (`chrono`, INFO/Unmaintained, emitido 2026-11-17, **sin versión parcheada**) sigue en el grafo **solo** como transitiva de la feature **opcional** `arrow`.
-- **Estado medido** (ver task [FIND-708](../../tasks/FIND-708.md)):
+- **Estado medido** (ver task [FIND-708](../../tasks/complete/FIND-708.md)):
   - `cargo tree -i chrono` → `did not match any packages`: chrono **no** está en el build por defecto (`Cargo.toml:156` = `cli,fjall,memmap2,fs2,roaring`; `arrow` es opt-in).
   - `cargo tree -i chrono --features arrow` → `arrow 59.3.0 → arrow-arith 59.3.0 → chrono 0.4.45`; la feature `clock` de chrono la enciende `arrow-arith` (que declara chrono `^0.4.40` **no opcional**, igual que `arrow` declara `arrow-arith`). `default-features = false` en `Cargo.toml:87` no protege: cualquier consumidor que encienda `arrow` paga chrono.
   - `cargo deny check advisories` → **exit 0**; el ignore `RUSTSEC-2026-0543` sale como `advisory-not-detected` (warning) porque en el grafo por defecto chrono no existe.

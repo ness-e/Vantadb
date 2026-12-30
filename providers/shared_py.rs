@@ -18,10 +18,16 @@
 use pyo3::create_exception;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyDictMethods};
+use pyo3::types::{PyDict, PyDictMethods, PyList, PyListMethods};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use vantadb::error::Error as CoreError;
-use vantadb::sdk::{MemoryRecord, MemorySearchRequest, Value};
+use vantadb::sdk::{
+    MemoryListOptions, MemoryListPage, MemoryRecord, MemorySearchHit, MemorySearchRequest, Value,
+};
+
+static NEXT_KEY_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // ─── Typed Python exception hierarchy (MOD-20 parity, ERR-PY-01) ────────────
 //
@@ -141,32 +147,63 @@ pub(super) fn record_to_pydict(py: Python<'_>, r: MemoryRecord) -> PyResult<Py<P
 }
 
 /// Convert a `MemoryMetadata` (alias for `BTreeMap<String, Value>`)
-/// to a `PyDict` with native Python types. The match is exhaustive (ERR-PY-01
-/// removed the `Debug` fallback): a new `Value` variant is now a
-/// compile error here instead of leaking `Debug` text into user metadata.
+/// to a `PyDict` with native Python types. Every variant known today is
+/// covered (EGO-10: `Map`/`Array` recurse); a future core variant lands in the
+/// `other` arm as a loud `UnsupportedError` instead of leaking `Debug` text
+/// into user metadata.
 fn vanta_values_to_pydict(py: Python<'_>, meta: &BTreeMap<String, Value>) -> PyResult<Py<PyDict>> {
     let d = PyDict::new(py);
     for (mk, mv) in meta {
-        match mv {
-            Value::String(s) => d.set_item(mk, s)?,
-            Value::Int(i) => d.set_item(mk, i)?,
-            Value::Float(f) => d.set_item(mk, f)?,
-            Value::Bool(b) => d.set_item(mk, b)?,
-            Value::DateTime(dt) => d.set_item(mk, vantadb::sdk::tsfmt::to_rfc3339(*dt))?,
-            Value::ListString(v) => d.set_item(mk, v)?,
-            Value::ListInt(v) => d.set_item(mk, v)?,
-            Value::ListFloat(v) => d.set_item(mk, v)?,
-            Value::ListBool(v) => d.set_item(mk, v)?,
-            Value::ListDateTime(v) => d.set_item(
-                mk,
-                v.iter()
-                    .map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt))
-                    .collect::<Vec<_>>(),
-            )?,
-            Value::Null => d.set_item(mk, py.None())?,
-        };
+        d.set_item(mk, value_to_py(py, mv)?)?;
     }
     Ok(d.unbind())
+}
+
+/// Recursive `Value` → native Python object (EGO-10): `Map` becomes a `dict`
+/// and `Array` a `list`.
+fn value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    match value {
+        Value::String(v) => v.into_py_any(py),
+        Value::Int(v) => v.into_py_any(py),
+        Value::Float(v) => v.into_py_any(py),
+        Value::Bool(v) => v.into_py_any(py),
+        Value::DateTime(dt) => Ok(pyo3::types::PyString::new(
+            py,
+            &vantadb::sdk::tsfmt::to_rfc3339(*dt),
+        )
+        .into_any()
+        .unbind()),
+        Value::ListString(v) => v.into_py_any(py),
+        Value::ListInt(v) => v.into_py_any(py),
+        Value::ListFloat(v) => v.into_py_any(py),
+        Value::ListBool(v) => v.into_py_any(py),
+        Value::ListDateTime(v) => Ok(PyList::new(
+            py,
+            v.iter().map(|dt| vantadb::sdk::tsfmt::to_rfc3339(*dt)),
+        )?
+        .into_any()
+        .unbind()),
+        Value::Null => Ok(py.None()),
+        Value::Map(map) => {
+            let d = PyDict::new(py);
+            for (k, v) in map {
+                d.set_item(k, value_to_py(py, v)?)?;
+            }
+            Ok(d.into_any().unbind())
+        }
+        Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        // #[non_exhaustive]: a future core variant has no Python mapping yet.
+        other => Err(UnsupportedError::new_err(format!(
+            "unsupported Value variant: {other:?}"
+        ))),
+    }
 }
 
 /// Extract metadata from a Python `dict`. Supports `str`/`bool`/`int`/`float`
@@ -273,6 +310,119 @@ pub(super) fn batch_slices<T: Clone>(items: &[T], batch_size: usize) -> Vec<Vec<
     items.chunks(batch_size).map(<[T]>::to_vec).collect()
 }
 
+/// Validate an API key at the provider boundary (FIND-1171).
+///
+/// Rejects empty, whitespace-only, or control-character-containing keys
+/// without ever echoing the key value in the error message.
+// Shared helper: invoked by providers that accept an API key (openai, litellm);
+// ollama has no API key.
+#[allow(dead_code)]
+pub(super) fn validate_api_key(api_key: &str) -> Result<(), String> {
+    if api_key.trim().is_empty() {
+        return Err("invalid api_key: must not be empty or whitespace-only".to_string());
+    }
+    if api_key.chars().any(char::is_control) {
+        return Err("invalid api_key: must not contain control characters".to_string());
+    }
+    Ok(())
+}
+
+/// Return a redacted placeholder for `Debug` formatting (FIND-1171).
+// Shared helper: invoked by providers that retain api_key (litellm) and unit
+// tests; openai/ollama do not retain api_key in Rust.
+#[allow(dead_code)]
+pub(super) fn redact_api_key(api_key: &str) -> &'static str {
+    if api_key.is_empty() {
+        "[UNSET]"
+    } else {
+        "[REDACTED]"
+    }
+}
+
+/// Scrub exact occurrences of `secret` from an error message (FIND-1171).
+// Shared helper: invoked by providers that accept an API key (openai, litellm);
+// ollama has no API key.
+#[allow(dead_code)]
+pub(super) fn redact_secret(message: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return message.to_string();
+    }
+    message.replace(secret, "[REDACTED]")
+}
+
+/// Generate a collision-free record key for auto-keyed `store()` calls (FIND-1171).
+///
+/// Combines the current Unix epoch timestamp in nanoseconds with a process-wide
+/// monotonic `AtomicU64` sequence counter (`"{prefix}-{nanos}-{seq}"`), avoiding
+/// silent upsert collisions when multiple `store()` calls run in the same tick.
+pub(super) fn generate_record_key(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = NEXT_KEY_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos}-{seq}")
+}
+
+/// Emit a Python `UserWarning` when metadata keys had unsupported value types.
+pub(super) fn warn_dropped_metadata(py: Python<'_>, dropped_keys: &[String]) -> PyResult<()> {
+    if !dropped_keys.is_empty() {
+        py.import("warnings")?.call_method1(
+            "warn",
+            (format!(
+                "dropping metadata keys with unsupported value types (expected str/bool/int/float): {}",
+                dropped_keys.join(", ")
+            ),),
+        )?;
+    }
+    Ok(())
+}
+
+/// Build default `MemoryListOptions` shared across provider `list()` methods.
+pub(super) fn default_list_options(limit: usize, cursor: Option<usize>) -> MemoryListOptions {
+    MemoryListOptions {
+        #[allow(deprecated)]
+        filters: vantadb::sdk::MemoryMetadata::new(),
+        filter_ops: None,
+        limit,
+        cursor,
+        exclude_superseded: false,
+        as_of_ms: None,
+        valid_window: None,
+        include_quarantined: false,
+        min_confidence: None,
+    }
+}
+
+/// Convert a `MemoryListPage` into the canonical provider dict surface
+/// (`{"records": [...], "next_cursor": int | None}`).
+pub(super) fn list_page_to_pydict(py: Python<'_>, page: MemoryListPage) -> PyResult<Py<PyAny>> {
+    let records: Vec<Py<PyAny>> = page
+        .records
+        .into_iter()
+        .map(|r| record_to_pydict(py, r))
+        .collect::<PyResult<_>>()?;
+    let result = PyDict::new(py);
+    result.set_item("records", records)?;
+    result.set_item("next_cursor", page.next_cursor)?;
+    Ok(result.unbind().into())
+}
+
+/// Convert vector search hits into canonical provider record dicts plus `"score"`.
+pub(super) fn search_hits_to_py(
+    py: Python<'_>,
+    hits: Vec<MemorySearchHit>,
+) -> PyResult<Vec<Py<PyAny>>> {
+    let mut results = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let d = record_to_pydict(py, hit.record)?;
+        let bound: &Bound<'_, PyDict> = d.bind(py).cast()?;
+        bound.set_item("score", hit.score)?;
+        results.push(d);
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod prov11_batch_tests {
     /// PROV-11 RED: chunking helper must split preserving order.
@@ -335,5 +485,77 @@ mod err_py01_contract_tests {
             !src.contains("format!(\"{:?}\""),
             "Debug formatting must never leak into Python-boundary messages"
         );
+    }
+}
+
+#[cfg(test)]
+mod find1171_security_and_key_tests {
+    use std::collections::HashSet;
+
+    #[test]
+    fn validate_api_key_rejects_empty_whitespace_and_control_chars() {
+        let invalid = [
+            "",
+            "   ",
+            "\t\n",
+            "sk-secret-value\r",
+            "sk-secret-value\n",
+            "sk-secret-value\0",
+            "sk-secret\x1bvalue",
+            "sk-secret\x7fvalue",
+        ];
+        for sample in invalid {
+            let err = match super::validate_api_key(sample) {
+                Ok(()) => panic!("expected invalid api_key to be rejected"),
+                Err(msg) => msg,
+            };
+            assert!(
+                !err.contains("sk-secret"),
+                "validation error must never echo the API key value"
+            );
+        }
+        assert!(super::validate_api_key("sk-valid-key-123").is_ok());
+    }
+
+    #[test]
+    fn redact_helpers_never_expose_secret_value() {
+        assert_eq!(super::redact_api_key(""), "[UNSET]");
+        assert_eq!(super::redact_api_key("sk-super-secret"), "[REDACTED]");
+
+        let secret = "sk-super-secret-value";
+        let raw = format!("auth failed for {secret} (retry with {secret})");
+        let redacted = super::redact_secret(&raw, secret);
+        assert!(!redacted.contains(secret));
+        assert_eq!(
+            redacted,
+            "auth failed for [REDACTED] (retry with [REDACTED])"
+        );
+        assert_eq!(super::redact_secret("plain error", ""), "plain error");
+    }
+
+    #[test]
+    fn generate_record_key_is_unique_across_burst() {
+        let mut seen = HashSet::with_capacity(1000);
+        for _ in 0..1000 {
+            let key = super::generate_record_key("openai");
+            let parts: Vec<&str> = key.split('-').collect();
+            assert_eq!(
+                parts.len(),
+                3,
+                "key must follow {{prefix}}-{{nanos}}-{{seq}}"
+            );
+            assert_eq!(parts[0], "openai");
+            assert!(parts[1].parse::<u128>().is_ok());
+            assert!(parts[2].parse::<u64>().is_ok());
+            assert!(seen.insert(key), "generated record key collided");
+        }
+        assert_eq!(seen.len(), 1000);
+    }
+
+    #[test]
+    fn default_list_options_sets_limit_and_cursor() {
+        let opts = super::default_list_options(25, Some(5));
+        assert_eq!(opts.limit, 25);
+        assert_eq!(opts.cursor, Some(5));
     }
 }

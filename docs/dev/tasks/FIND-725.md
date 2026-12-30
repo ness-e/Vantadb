@@ -1,6 +1,7 @@
 ---
 title: "FIND-725: el gate de WASM decide sobre el rango del push, no sobre el último commit"
 kind: task
+status: active
 description: "Un push multi-commit que toca vantadb-wasm/ en un commit intermedio corría el job WASM como skipped; el if: pasa a consumir un job de detección que difea before..after"
 ---
 

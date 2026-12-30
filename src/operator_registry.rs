@@ -341,10 +341,15 @@ impl OperatorCompiler for AggregateCompiler {
         child: Box<dyn PhysicalOperator + 'a>,
     ) -> Result<Box<dyn PhysicalOperator + 'a>> {
         match op {
-            LogicalOperator::Aggregate { funcs, group_by } => Ok(Box::new(PhysicalAggregate::new(
+            LogicalOperator::Aggregate {
+                funcs,
+                group_by,
+                having,
+            } => Ok(Box::new(PhysicalAggregate::new(
                 child,
                 funcs.clone(),
                 group_by.clone(),
+                having.clone(),
             ))),
             other => Err(Error::Schema(format!(
                 "aggregate compiler cannot compile '{}'",
@@ -491,7 +496,8 @@ mod tests {
             (
                 LogicalOperator::Aggregate {
                     funcs: vec![crate::query::AggregateFunc::Count],
-                    group_by: None,
+                    group_by: vec![],
+                    having: vec![],
                 },
                 "aggregate",
             ),
@@ -656,7 +662,8 @@ mod tests {
     fn count_op() -> LogicalOperator {
         LogicalOperator::Aggregate {
             funcs: vec![crate::query::AggregateFunc::Count],
-            group_by: None,
+            group_by: vec![],
+            having: vec![],
         }
     }
 

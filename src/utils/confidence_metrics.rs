@@ -250,10 +250,10 @@ mod tests {
             "examples",
             "vanta-memory/src",
             "vantadb-mcp/src",
-            "vantadb-node/src",
+            "vantadb/native/src",
             "vantadb-python/src",
             "vantadb-server/src",
-            "vantadb-wasm/src",
+            "vantadb/wasm/src",
             "vanta-proxy/src",
         ];
 

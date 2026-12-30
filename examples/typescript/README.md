@@ -77,6 +77,6 @@ browser that exposes `navigator.storage.getDirectory`.
 - Verified on Windows with Node.js 26.8.1 and Bun 1.3.14; the OPFS flow was
   exercised in Chromium. Node emitted an experimental WASM-import warning.
   Other Node versions, Firefox and Safari were not validated in this run.
-- The provider examples in `../../vantadb-ts/examples/` support
+- The provider examples in `../../vantadb/ts/examples/` support
   `--check-imports` — an SDK import + CRUD smoke only, not an LLM
   integration certification.

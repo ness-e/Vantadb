@@ -39,7 +39,7 @@ use super::super::serialization::vector_types::{
     AbstentionReason, GroupByConfig, MemorySearchHit, MemorySearchPage, MemorySearchRequest,
     RangeFilter,
 };
-use super::super::serialization::{now_ms, validate_metadata, validate_namespace};
+use super::super::serialization::{now_ms, validate_filter_metadata, validate_namespace};
 use super::fusion::{EntityBoost, EntityBoostReport};
 use super::mmr;
 use crate::error::{Error, Result};
@@ -54,6 +54,22 @@ pub const CURSOR_INVALID_MARKER: &str = "SEARCH_CURSOR_INVALID";
 
 /// Current cursor token version.
 const CURSOR_VERSION: u8 = 1;
+
+/// Clamp a request-level count (`top_k` or the derived fetch window) to
+/// [`MAX_K`](crate::config::MAX_K), warning when the request is cut so the
+/// truncation is observable (ERR-022) — the SDK counterpart of `clamp_limit`
+/// on the HTTP surface (`server::handlers`, VDB-05).
+///
+/// `MAX_K` is the same 10 000 the pagination loop already enforces through
+/// [`MAX_PAGE_WINDOW`]: a larger `top_k` can only materialize a larger ranking
+/// (`Vec::with_capacity(top_k)` in `vector.rs`) without ever returning more.
+fn clamp_top_k(requested: usize) -> usize {
+    let max = crate::config::MAX_K;
+    if requested > max {
+        tracing::warn!("top_k/window={requested} exceeds MAX_K={max}; clamping to {max} (VDB-05)");
+    }
+    requested.min(max)
+}
 
 /// Upper bound for the page fetch window (deep pages + interleaved writes).
 ///
@@ -100,7 +116,7 @@ pub(crate) fn validate_search_options(request: &MemorySearchRequest) -> Result<(
     // reporting a silent empty page. Namespace validation intentionally
     // lives in `run_search_page`: `search_multi` shares this helper but
     // ignores `request.namespace` by design.
-    validate_metadata(&request.filters)?;
+    validate_filter_metadata(&request.filters)?;
     // FIND-535: query-vector finiteness is a boundary check too — the
     // `top_k == 0` early return in `run_search_page` runs *after* this gate,
     // so a NaN/Inf query must error here instead of reporting a silent empty
@@ -334,7 +350,12 @@ pub(crate) fn run_search_page(
     // `search_impl`, unreachable at top_k = 0).
     validate_namespace(&request.namespace)?;
     validate_search_options(&request)?;
-    let top_k = request.top_k;
+    // VDB-05: `top_k` is a public request field with no upper bound; the HTTP
+    // surface clamps it (`clamp_limit`) but the SDK fed it straight to
+    // `Vec::with_capacity(top_k)` (`vector.rs`) → a huge value aborts the
+    // process instead of returning a page. This is the funnel every search
+    // entry point shares, so the clamp lives here.
+    let top_k = clamp_top_k(request.top_k);
     if top_k == 0 {
         return Ok((
             MemorySearchPage {
@@ -366,6 +387,10 @@ pub(crate) fn run_search_page(
     if let Some(token) = &cursor {
         window = window.max(token.offset.saturating_add(top_k));
     }
+    // VDB-05: the window can also outgrow MAX_K (MMR fetch_k ≤
+    // MAX_MMR_CANDIDATES, or a cursor offset) before it becomes
+    // `effective.top_k` below; clamp it with the same ceiling.
+    window = clamp_top_k(window);
 
     // Fetch → post-process → page. The window grows (doubling, bounded by
     // MAX_PAGE_WINDOW) when a selector can shorten the page below `top_k`
@@ -449,6 +474,14 @@ pub(crate) fn run_search_page(
             // SCH-03: validity-window overlap filter, final assembly.
             fetched.retain(|hit| hit.record.validity_overlaps(window.from_ms, window.to_ms));
         }
+        if request.as_of_ms.is_some() || request.valid_window.is_some() {
+            // MGR-11: an explicit valid-time view ranks temporally. Among hits
+            // with EQUAL score, the state that became valid most recently
+            // leads (`valid_at_ms` desc) before the key tie-break. Ordinal
+            // signal only: no weights, no decay, scores unchanged. The default
+            // view (no temporal params) never reaches this branch.
+            super::fusion::sort_hits_temporal(&mut fetched);
+        }
         if let Some(min_confidence) = request.min_confidence {
             // SCH-04 (ADR-046 §D2): confidence threshold at final assembly —
             // no index change, ranking untouched (drops post-ranking only).
@@ -527,4 +560,106 @@ pub(crate) fn run_search_page(
         },
         boost_report,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::connect::connect;
+    use crate::sdk::types::{MemoryInput, MemorySearchRequest};
+
+    /// VDB-05: the clamp is exactly [`crate::config::MAX_K`] (not merely
+    /// "some smaller number"). The end-to-end test
+    /// (`test_search_top_k_is_clamped_to_max_k`) proves a huge `top_k` no
+    /// longer aborts; this pins the value the SDK settles on.
+    #[test]
+    fn clamp_top_k_caps_at_max_k() {
+        let max = crate::config::MAX_K;
+        assert_eq!(clamp_top_k(max), max);
+        assert_eq!(clamp_top_k(max + 1), max);
+        assert_eq!(clamp_top_k(usize::MAX), max);
+        assert_eq!(clamp_top_k(7), 7, "under the cap nothing changes");
+    }
+
+    fn setup() -> Embedded {
+        connect(":memory:").expect("in-memory db open")
+    }
+
+    /// Insert a record and force an exact validity start (the same
+    /// deterministic time-travel fixture the search tests use).
+    fn put_with_valid_at(
+        db: &Embedded,
+        namespace: &str,
+        key: &str,
+        payload: &str,
+        valid_at_ms: u64,
+    ) {
+        db.put(MemoryInput {
+            namespace: namespace.into(),
+            key: key.into(),
+            payload: payload.into(),
+            ..Default::default()
+        })
+        .expect("put");
+        let mut record = db.get(namespace, key).expect("get").expect("record");
+        record.valid_at_ms = valid_at_ms;
+        db.put_record_exact(record).expect("put exact window");
+    }
+
+    /// MGR-11 measured slice: with equal relevance, the temporal view orders
+    /// by `valid_at_ms` descending (the newer state first); the default view
+    /// keeps the pre-existing `(score, key, node_id)` order untouched.
+    #[test]
+    fn temporal_view_orders_equal_scores_by_valid_at_desc() {
+        let db = setup();
+        put_with_valid_at(&db, "tv", "a", "same term", 1_000);
+        put_with_valid_at(&db, "tv", "b", "same term", 2_000);
+
+        let keys = |as_of: Option<u64>| -> Vec<String> {
+            db.search(MemorySearchRequest {
+                namespace: "tv".into(),
+                text_query: Some("same".into()),
+                top_k: 2,
+                as_of_ms: as_of,
+                ..Default::default()
+            })
+            .expect("search")
+            .into_iter()
+            .map(|hit| hit.record.key)
+            .collect()
+        };
+
+        assert_eq!(
+            keys(None),
+            vec!["a", "b"],
+            "default view: relevance ties keep the alphabetical order"
+        );
+        assert_eq!(
+            keys(Some(2_500)),
+            vec!["b", "a"],
+            "temporal view: both valid at 2500, the newer state leads the tie"
+        );
+
+        // The window overlap view applies the same tie-break.
+        let windowed: Vec<String> = db
+            .search(MemorySearchRequest {
+                namespace: "tv".into(),
+                text_query: Some("same".into()),
+                top_k: 2,
+                valid_window: Some(crate::sdk::types::ValidWindow {
+                    from_ms: 1_500,
+                    to_ms: 2_500,
+                }),
+                ..Default::default()
+            })
+            .expect("search")
+            .into_iter()
+            .map(|hit| hit.record.key)
+            .collect();
+        assert_eq!(
+            windowed,
+            vec!["b", "a"],
+            "valid_window shares the tie-break"
+        );
+    }
 }

@@ -474,6 +474,61 @@ fn bulk_import_overwrite_preserves_existing_edges() {
     );
 }
 
+/// MEMG-03 residual (a): the lineage query of a persona with scope is a
+/// forward-only walk. Two persona scopes derive from the same episode, so the
+/// reverse half on that episode points at both personas: a direction-less
+/// query would answer with the other scope's persona (persona data leaking
+/// across scopes), while `Forward` cannot. The `Both` half keeps the test
+/// non-vacuous: it proves the leak exists and that the direction is the
+/// property being pinned, not an accident of the fixture.
+#[test]
+fn scoped_lineage_query_does_not_cross_persona_scopes() {
+    let (_dir, db) = open();
+    let ep = db
+        .put(MemoryInput::new("l1/s1", "m_a", "episode"))
+        .expect("put episode");
+    let persona_a = db
+        .put(MemoryInput::new(
+            "profile/team_a_agent_1",
+            "persona",
+            "body",
+        ))
+        .expect("put persona a");
+    let persona_b = db
+        .put(MemoryInput::new(
+            "profile/team_b_agent_1",
+            "persona",
+            "body",
+        ))
+        .expect("put persona b");
+    db.add_edge(persona_a.node_id, ep.node_id, "derived_from", None, Some(1))
+        .expect("edge a");
+    db.add_edge(persona_b.node_id, ep.node_id, "derived_from", None, Some(2))
+        .expect("edge b");
+
+    // The scoped query: forward `derived_from` from this scope's persona.
+    let forward = db
+        .graph_bfs(&[persona_a.node_id], 2, TraversalDirection::Forward)
+        .expect("bfs forward");
+    assert!(
+        forward.contains(&ep.node_id),
+        "scope A must reach its own parent: {forward:?}"
+    );
+    assert!(
+        !forward.contains(&persona_b.node_id),
+        "scope B's persona must never appear in scope A's lineage: {forward:?}"
+    );
+
+    // Non-vacuous: the reverse half on the shared episode is the leak.
+    let both = db
+        .graph_bfs(&[persona_a.node_id], 2, TraversalDirection::Both)
+        .expect("bfs both");
+    assert!(
+        both.contains(&persona_b.node_id),
+        "the reverse half is what a direction-less query leaks: {both:?}"
+    );
+}
+
 /// MEMG-03 (review P2-01 F1): the bulk path declares no lineage fields, so a
 /// bulk overwrite of a superseded key must drop the stale lineage edge (and
 /// its reverse half) — field = canonical, edge = derived navigability.
@@ -513,5 +568,166 @@ fn bulk_import_overwrite_drops_stale_lineage_edges() {
         !cnode.edges.iter().any(|e| e.label == "superseded_by"),
         "stale reverse half must be cleaned up: {:?}",
         cnode.edges
+    );
+}
+
+/// MEMG-22: `merge_record` unions `property_sources` strictly on
+/// `MergeDecision::Store` (winner prevails on conflicting keys and inherits
+/// non-conflicting provenance from `prev`). `KeepExisting` / `Unchanged` obey
+/// the strict no-write contract: stale or equal-content writers cannot inject
+/// provenance or bump `version`.
+#[test]
+fn merge_record_unions_property_sources_on_store_only() {
+    use std::collections::BTreeMap;
+    use vantadb::{MemoryRecord, MergeOutcome, Value};
+
+    let make = |payload: &str, updated_at_ms: u64, sources: &[(&str, &str)]| {
+        let mut rec = MemoryRecord {
+            namespace: "prov/merge".into(),
+            key: "shared".into(),
+            payload: payload.into(),
+            updated_at_ms,
+            version: 1,
+            ..Default::default()
+        };
+        for (field, source) in sources {
+            rec.track_property_source(*field, *source);
+        }
+        rec
+    };
+
+    // Store branch: stale A arrives first, newer B wins and inherits `topic`.
+    let (_d1, db1) = open();
+    let r1a = db1
+        .merge_record(make(
+            "old",
+            100,
+            &[("payload", "source-a"), ("topic", "source-a")],
+        ))
+        .expect("merge A");
+    assert_eq!(r1a.outcome, MergeOutcome::Inserted);
+    let r1b = db1
+        .merge_record(make(
+            "new",
+            200,
+            &[("payload", "source-b"), ("owner", "source-b")],
+        ))
+        .expect("merge B");
+    assert_eq!(r1b.outcome, MergeOutcome::Updated);
+    let s1 = db1
+        .get("prov/merge", "shared")
+        .expect("get")
+        .expect("present");
+    assert_eq!(s1.payload, "new");
+    assert_eq!(s1.updated_at_ms, 200);
+    assert_eq!(s1.version, 2);
+    assert_eq!(
+        s1.property_sources,
+        BTreeMap::from([
+            ("owner".to_string(), "source-b".to_string()),
+            ("payload".to_string(), "source-b".to_string()),
+            ("topic".to_string(), "source-a".to_string()),
+        ])
+    );
+
+    // KeepExisting branch: strict no-write (stale writer cannot inject keys).
+    let (_d2, db2) = open();
+    let r2b = db2
+        .merge_record(make(
+            "new",
+            200,
+            &[("payload", "source-b"), ("owner", "source-b")],
+        ))
+        .expect("merge B");
+    assert_eq!(r2b.outcome, MergeOutcome::Inserted);
+    let r2a = db2
+        .merge_record(make(
+            "old",
+            100,
+            &[("payload", "source-spoof"), ("injected", "source-spoof")],
+        ))
+        .expect("merge A");
+    assert_eq!(r2a.outcome, MergeOutcome::StaleRejected);
+    assert!(!r2a.conflict);
+    assert_eq!(r2a.winner_updated_at_ms, 200);
+    let s2 = db2
+        .get("prov/merge", "shared")
+        .expect("get")
+        .expect("present");
+    assert_eq!(s2.payload, "new");
+    assert_eq!(s2.updated_at_ms, 200);
+    assert_eq!(s2.version, 1, "stale rejected write must not bump version");
+    assert_eq!(
+        s2.property_sources,
+        BTreeMap::from([
+            ("owner".to_string(), "source-b".to_string()),
+            ("payload".to_string(), "source-b".to_string()),
+        ]),
+        "stale rejected write must not inject property_sources"
+    );
+
+    // Unchanged branch: strict no-write (equal content + older/equal clock).
+    let (_d3, db3) = open();
+    db3.merge_record(make("same", 200, &[("payload", "source-winner")]))
+        .expect("seed");
+    let r3 = db3
+        .merge_record(make(
+            "same",
+            100,
+            &[("payload", "source-spoof"), ("injected", "source-spoof")],
+        ))
+        .expect("merge identical older");
+    assert_eq!(r3.outcome, MergeOutcome::AlreadyCurrent);
+    let s3 = db3
+        .get("prov/merge", "shared")
+        .expect("get")
+        .expect("present");
+    assert_eq!(s3.version, 1, "unchanged merge must not bump version");
+    assert_eq!(
+        s3.property_sources,
+        BTreeMap::from([("payload".to_string(), "source-winner".to_string())]),
+        "unchanged merge must not inject property_sources"
+    );
+
+    // Reserved metadata key rejection on merge_record.
+    let mut bad_meta = make("bad", 300, &[]);
+    bad_meta.metadata.insert(
+        "__vanta_property_sources".to_string(),
+        Value::String("{}".into()),
+    );
+    assert!(db3.merge_record(bad_meta).is_err());
+
+    // Bounds validation on merge_record (oversized value, NUL byte, empty key).
+    let mut bad_val = make("bad", 300, &[]);
+    bad_val
+        .property_sources
+        .insert("k".to_string(), "v".repeat(1025));
+    assert!(db3.merge_record(bad_val).is_err());
+    let mut bad_nul = make("bad", 300, &[]);
+    bad_nul
+        .property_sources
+        .insert("k\0x".to_string(), "src".to_string());
+    assert!(db3.merge_record(bad_nul).is_err());
+    let mut bad_empty = make("bad", 300, &[]);
+    bad_empty
+        .property_sources
+        .insert(String::new(), "src".to_string());
+    assert!(db3.merge_record(bad_empty).is_err());
+
+    // `supersede` preserves `property_sources` on the live record.
+    let replacement = db3
+        .put(MemoryInput::new("prov/merge", "replacement", "new claim"))
+        .expect("put replacement");
+    db3.supersede("prov/merge", "shared", &replacement.key)
+        .expect("supersede");
+    let superseded = db3
+        .get("prov/merge", "shared")
+        .expect("get superseded")
+        .expect("present");
+    assert_eq!(superseded.superseded_by.as_deref(), Some("replacement"));
+    assert_eq!(
+        superseded.property_sources,
+        BTreeMap::from([("payload".to_string(), "source-winner".to_string())]),
+        "supersede must preserve property_sources on the live record"
     );
 }

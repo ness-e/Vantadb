@@ -11,11 +11,17 @@ description: "Nota local vs CI: el tarball local incluye UN solo .node (win32-x6
 > Verificado en seco el 2026-09-05 (BND-08): `npm pack` ✅ + `npm publish --dry-run` ✅.
 > Prohibido para agentes: `npm publish` sin `--dry-run`.
 
+> **Estado 2026-12-17 (FIND-981):** este checklist es del tren 0.5/0.6 (dry-run 2026-09-05).
+> Hoy `vantadb-node` ya está publicado en npm: `0.9.0` (`latest`) desde 2026-10-20;
+> `0.10.0` aún no (E404) y el placeholder `0.0.0-stage` sigue listado (FIND-454). Los 404
+> de abajo son de versiones específicas nunca publicadas, no del paquete. Evidencia
+> in-repo: `docs/dev/workflow/PUBLISH.md:544` · `docs/dev/tasks/complete/FIND-474.md:18`.
+
 ## Evidencia dry-run (2026-09-05, máquina Windows, Node v26.8.1 / npm 11.6.0)
 
 | Check | Resultado |
 |---|---|
-| `npm view vantadb-node@0.5.0 version` | **404 Not Found** — paquete nunca publicado, versión libre |
+| `npm view vantadb-node@0.5.0 version` | **404 Not Found** — 0.5.0 nunca se publicó (versión libre); el paquete sí está en npm desde `0.9.0` (2026-10-20) |
 | `npm pack` (en `vantadb-node/`) | exit 0 → `vantadb-node-0.5.0.tgz` (package 2.0 MB / unpacked 5.5 MB, 6 files) |
 | Contenido tarball | `README.md`, `index.cjs`, `index.d.ts`, `index.js`, `package.json`, `vantadb_native.win32-x64-msvc.node` (5.4 MB) — respeta `files` del package.json |
 | `npm publish --dry-run ./vantadb-node-0.5.0.tgz` | exit 0 → `+ vantadb-node@0.5.0` (tag `latest`, registry `https://registry.npmjs.org/`, solo aviso "requires you to be logged in (dry-run)") |

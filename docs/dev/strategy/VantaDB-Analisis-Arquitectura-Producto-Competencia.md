@@ -100,6 +100,8 @@ El pegamento que falta (todos verificados con grep de callers):
 | Dashboard HTTP | — | Mount point sin SPA en el repo |
 | Perfil MCP | — | Solo filtra `tools/list`; cualquier tool "no listada" sigue siendo llamable (drift con `docs/api/MCP.md:254`) |
 
+> **Nota 2026-12-17 (FIND-292):** superado por WIRE-16/ADR-0054: `vantadb-server` HTTP y `--mcp` writer hospedan el scheduler (ADR-0054 aceptado 2026-10-01; wiring WIRE-16, 2026-10-05). La cita `bootstrap.rs:332` es obsoleta: hoy es TLS en `src/server/bootstrap.rs:332`. Matices vigentes: `vanta-cli server` no lo hospeda (ciclo Cargo) y sin runner LLM el pass se salta de forma observable (P4). La cifra «~1,700 LOC» es ~1,7k LOC ≈ 5 % del crate — el «~40 % del crate» de §2.8/§5.2 no se reproduce.
+
 ### 2.4 Inventario de patrones de diseño (22 verificados con archivo:línea)
 
 | # | Patrón | Evidencia | Evaluación |

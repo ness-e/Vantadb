@@ -103,7 +103,7 @@ tags: [vantadb, avance, docs]
 - **Verificación:** `node scripts/docs/check-links.mjs` **exit 0** (0 broken markdown) · `node scripts/docs/check-docs.mjs` **exit 0** (`GATING: all clear`) · `rg -c 'ci-rust-10' docs/feature-matrix.md` **exit 1 → 0** · listas comparadas literalmente: matriz `cli, fjall, memmap2, fs2, roaring` ≡ `Cargo.toml:156` `["cli", "fjall", "memmap2", "fs2", "roaring"]` · cero cambios en `Cargo.toml`, `FEATURES.md`, `src/**` y `.github/**`.
 - **Deuda:** (1) `.opencode/AGENTS.md:466` **sigue listando nueve defaults** — tercera copia de la misma lista, la primera que lee todo agente; `.opencode/**` estaba prohibido en este carril, necesita fila propia. (2) `rg 'ci-rust-10' docs/` global: más de 100 ocurrencias en 37 ficheros de otros dueños (`Backlog.md` `FIND-399`, `docs/index.md` generado, `TEST_MAP.md`, `master-index.md`, `avance/**`); el contrato se cumple en el fichero que esta tarea posee. (3) `feature-matrix.md:107` (pre-existente, **no tocado**) afirma que el string a cambiar está en `ci-rust.yml:972,975`; `:972` es el `name` del job y `:975` es `timeout-minutes`, el string real está en `:988`. Mismo defecto de clase en un párrafo que no es el de esta tarea: merece fila propia.
 - **Pre-mortem evitado:** (a) anclas — 7 líneas por 7, verificadas después; (b) duplicación — la matriz dejó de citar a `FEATURES.md` en ese párrafo; (c) de memoria — los tres datos se midieron contra `Cargo.toml:156` y `vantadb-python/Cargo.toml:25`; (d) Backlog — no se tocó (lo retira el orquestador, `FIND-818` lo está editando).
-- **Task file:** [`docs/dev/tasks/FIND-819.md`](../../tasks/FIND-819.md)
+- **Task file:** [`docs/dev/tasks/FIND-819.md`](../../tasks/complete/FIND-819.md)
 
 ### Triaje de la cola Media: seis filas retiradas con evidencia (FIND-203, FIND-265, FIND-331, FIND-391, FIND-397, FIND-453)
 - **Fecha:** 2026-11-30
@@ -119,7 +119,7 @@ tags: [vantadb, avance, docs]
 - **Test que impide la recaida:** `test_generated_argv_parses_with_the_real_cli` extrae el argv de los 4 clientes y lo pasa por **`Cli::try_parse_from`**. No existia **ni un solo** `try_parse_from` sobre `server` en el repo, y por eso 6 tests congelaban el literal invalido: verificaban la forma de lo que producen, no que funcione.
 - **Verificacion:** `cargo test -p vantadb --lib -- cli_handlers::mcp_init` **17 passed**; `cargo test -p vantadb-mcp --lib config` **4 passed**; `clippy -p vantadb -p vantadb-mcp --all-targets -- -D warnings` limpio; `node scripts/docs/check-cli-commands.mjs` **61 comandos, 0 fallos**; `node scripts/docs/check-packaging-versions.mjs` **0.9.0 en los 4 manifiestos**; `gen-index --check` **0**; `check-links` **0**; `check-doc-examples` **dentro de presupuesto**; `sh -n install.sh` y `actionlint` **0**.
 - **Los dos gates, probados fallando:** `check-cli-commands` con `vanta-cli mcp --profile brain` (**el comando que se shippeo**) -> **EXIT 1**; con `vanta-cli server --mcp --db X` -> **EXIT 0**. Y una bandera de una **variante hermana** (`rebuild-index --http`) -> **EXIT 1**, que es la prueba de que el gate **no** es un grep global de `long = "` (ese grep habria aprobado `--profile`, porque si existe bajo `init`). `check-packaging-versions` sobre el arbol previo -> **EXIT 1** (`0.9.0` vs `0.10.0`).
-- **El script que causaba el drift manual, borrado con razon:** `scripts/update-homebrew-formula.sh` tenia **tres** defectos (ruta que no existe, `sed` sin direccionar que reescribia los 4 digests con el ultimo calculado, `grep -oP` GNU-only) y **sin `set -e` salia 0 tras fallar**: "nunca actualizo nada" era su comportamiento, no una sospecha. El procedimiento real vive en `packaging/homebrew/vantadb.rb:8-11`.
+- **El script que causaba el drift manual, borrado con razon:** `scripts/update-homebrew-formula.sh` tenia **tres** defectos (ruta que no existe, `sed` sin direccionar que reescribia los 4 digests con el ultimo calculado, `grep -oP` GNU-only) y **sin `set -e` salia 0 tras fallar**: "nunca actualizo nada" era su comportamiento, no una sospecha. El procedimiento real vive en `Formula/vantadb.rb:17-22`.
 - **Un carril se equivoco y se corrigio:** el arreglo de la documentacion sustituyo `mcp --profile brain` por `mcp init`, que **tampoco existe en 0.9.0** (`git cat-file -e v0.9.0:src/cli_handlers/mcp_init.rs` -> *path exists on disk, but not in v0.9.0*). Verificado en revision y devuelto: es el patron de toda la auditoria - **el arreglo verifica contra el arbol, no contra lo publicado**. De ahi nace `FIND-946`.
 - **Deuda derivada, con dueno:** `FIND-943` (`verify_clean_installs.py` no instala de ningun registro y no corre en CI, pese a un reporte que dice 5/5 PASS), `FIND-944` (`opencode` escribe en `.opencode/` relativo al CWD), `FIND-945` (pip sin sdist en 11 releases y sin wheel macOS Intel), `FIND-946` (el Gate 1 no valida contra el tag), `FIND-947` (dos formulas Homebrew tracked), `FIND-948` (winget nunca publicado y 4 documentos lo venden), `FIND-949` (aritmetica del catalogo MCP +-1), `FIND-950` (`Formula/README.md` remite a un script borrado).
 - **Commits:** `e5d222f0c` (docs: onboarding), `53bc00e94` (docs: autocorreccion del fallback silencioso), `4912a2d95` (packaging + 2 gates), `08a3f11b0` (docs: jerarquia 0.9.0/0.10.0), `eae26cc10` (codigo: argv de `mcp init` + test de parseo).
@@ -152,3 +152,216 @@ tags: [vantadb, avance, docs]
 ### Cierres de la ola C (2026-12-06)
 
 - `FIND-1013`
+
+### FIND-1042: EMBEDDED_SDK.md con la API real de scene
+- **Fecha:** 2026-12-15
+- **Objetivo:** el ejemplo usa SceneNodeWrite + set/get/delete/list y el campo name (sin simbolos inexistentes).
+- **Resultado:** ✅
+- **Commit:** fbd72cb22 + 800fe9c66
+
+### FIND-1049: GC_TTL documenta Vec<u128> y las guias separan repo de publicado
+- **Fecha:** 2026-12-15
+- **Objetivo:** alinear el tipo con src/gc.rs y no prometer artefactos no publicados.
+- **Resultado:** ✅
+- **Commit:** b32315376 + 2245c0bf7
+
+### FIND-1058: ventanas de deprecacion consistentes y markers reconciliados
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 7ccff16fe
+
+### FIND-400: README: harness y comando versionados, entorno del runner no
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** 37e5a11ff
+
+### FIND-409: enmienda fechada de ADR-0030 con los nombres reales de workflow
+- **Fecha:** 2026-12-17
+- **Resultado:** ✅
+- **Commit:** fea02422c
+
+### FIND-464: cierre de los hallazgos W8 (tooling y periferia)
+- **Fecha:** 2026-12-17
+- **Objetivo:** Cerrar los 6 hallazgos W8 del audit profundo v0.9.0 con veredicto medido (stale/verificado/refutado), sin fijar números de inventario que envejecen, y corregir las citas a `benchmarks/update_markdown.py` (borrado en `4b39c1d25`).
+- **Resultado:** ✅ W8-05 STALE · W8-06 VERIFICADO (excepción `fuzz/Cargo.lock` arreglada por FIND-404) · W8-07 VERIFICADO · W8-08 STALE PARCIAL (3 pares sh/ps1) · W8-09 VERIFICADO (0 `uses:` externos sin SHA) · W8-10 REFUTADA (`update_markdown.py` no existe). Citas muertas corregidas en `docs/dev/workflow/perf-bench-40.md:23,34` y `metricas/README.md:14`.
+
+### Grafos de ingeniería (UA + Graphify): adopción condicionada y gate de publicación (`FIND-1113`)
+- **Fecha:** 2026-12-22
+- **Objetivo:** El grafo de Understand Anything se adoptó manualmente (`knowledge-graph.json`) **sin gate**: la corrida cambió de snapshot a mitad de camino y el árbol tenía cambios sin commitear. `docs/.obsidian/` entra al corpus porque no está excluido (`.understandignore:94` comentado), y las cifras del análisis (nodos, líneas, archivos) circulaban sin filtro declarado. Decidir si UA y/o Graphify se adoptan como grafo de ingeniería, con qué gate, y qué se excluye. Re-medido todo el 2026-12-22 sobre `HEAD 19c390c52`.
+- **Decisión:** **Graphify se adopta** como índice estructural local (no-actual: commit declarado) y **UA no se adopta** hasta que pase el gate. Ninguno de los dos es gate de CI, artefacto commiteado ni fuente de verdad de una cifra:
+  | Grafo | Alcance medido | Se adopta | Uso |
+  |---|---|---|---|
+  | **Graphify** | código-only: 1.251 archivos fuente distintos en nodos (manifest: 1.360), 28.071 nodos/72.205 aristas | ✅ sí, como **índice estructural no-actual**: su snapshot es viejo (PG-1), así que se cita con commit y toda existencia se re-verifica (PG-6) | estructura de código: god nodes, ciclos, comunidades, blast radius; `graphify update .` lo mantiene sin costo de API |
+  | **UA (Understand Anything)** | código + docs + config + CI: 11.865 nodos/17.842 aristas/9 capas/tour 15 | ❌ **no adoptado todavía**: corrida sobre árbol sucio documentada (PG-1) + falla PG-2 → ninguna cifra suya se cita hasta regenerarlo con excludes y árbol limpio | narrativa arquitectónica, capas, onboarding, preguntas cross-artifact (cuando pase el gate) |
+  | **CodeGraph / codebase-memory** | símbolos exactos | sin cambio | primera herramienta para navegación precisa (ya lo dice `.opencode/references/understand-anything.md:22`) |
+
+- **Gate de publicación de un snapshot (PG-1..PG-6)** — mecánico, se verifica antes de usar el grafo en una decisión o de compartirlo:
+  1. **PG-1 snapshot pinneado:** `git status --porcelain` vacío antes y después de la corrida, y el commit registrado por el grafo (UA `project.gitCommitHash`, Graphify `built_at_commit`) es prefijo de `git rev-parse HEAD`. Si el árbol estaba sucio o cambió durante la corrida, el snapshot **se descarta** (se re-corre): no representa ningún árbol único. Si el commit no coincide con HEAD, el snapshot **no es "actual"**: se usa solo como índice estructural citando su commit, y toda afirmación de existencia o de número se re-verifica con la herramienta directa (PG-6). Hoy: UA registra `2e510b04`, Graphify `711b759f`, HEAD `19c390c52` → ninguno es actual; UA además corrió sobre árbol sucio (descartado), Graphify queda como índice no-actual.
+  2. **PG-2 corpus declarado y limpio:** 0 nodos bajo los paths excluidos de ese grafo (`graphify-out/`, `.understand-anything/`, `docs/.obsidian/`, `docs/archive/`, `node_modules/`, `target/`), y todo path con nodos está declarado en el corpus declarado (los directorios mixtos como `evals/results/` se declaran con su conteo: UA 95 archivos, Graphify 4 scripts / 20 nodos). Medición por nodo (`filePath`/`source_file` prefijo). Hoy: UA **falla** (1.228 nodos de `graphify-out/` + 24 de `docs/.obsidian/`), Graphify **pasa** (0 + 0).
+  3. **PG-3 filtro declarado por cifra:** todo número se cita con su filtro y su fecha ("30 de 795 `*.rs` > 2.000 líneas totales", no "33 archivos"; "1.983 de 11.865", no "50%").
+  4. **PG-4 query reproducible:** se cita el comando (`graphify god-nodes --top 20`, `graphify cycles`, script de conteo), nunca la prosa del reporte.
+  5. **PG-5 el artefacto sigue siendo scratch local:** `.understand-anything/` está en `.gitignore:222` y `graphify-out/` en `:310` (`git ls-files .understand-anything` = 0). Adoptar un grafo no es commitearlo; si alguna vez se commitea (11,3 MB UA / 30 MB Graphify) es otra decisión.
+  6. **PG-6 sin gate no hay adopción:** un grafo que falla PG-1..PG-4 puede usarse como pista, pero el hallazgo se re-mide con la herramienta directa (CodeGraph/`rg`/lectura) antes de cualquier decisión.
+
+  **Quién corre el gate:** el carril que adopta o comparte un snapshot, antes de citarlo, y registra pass/fail por PG en su task file. No hay step de CI porque los artefactos no se commitean (PG-5). Chequeo ejecutable de PG-1 + PG-2 (PowerShell, raíz del repo):
+
+  ```powershell
+  @'
+  const fs = require('fs'), cp = require('child_process');
+  const head = cp.execSync('git rev-parse HEAD').toString().trim();
+  const ua = JSON.parse(fs.readFileSync('.understand-anything/knowledge-graph.json'));
+  const gf = JSON.parse(fs.readFileSync('graphify-out/graph.json'));
+  const ok = (c) => head.startsWith(c) ? '==' : '!=';
+  console.log(`HEAD ${head.slice(0,9)} · UA ${ua.project.gitCommitHash.slice(0,9)} ${ok(ua.project.gitCommitHash)} · Graphify ${gf.built_at_commit.slice(0,9)} ${ok(gf.built_at_commit)}`);
+  const bad = ['graphify-out/', '.understand-anything/', 'docs/.obsidian/', 'docs/archive/', 'node_modules/', 'target/'];
+  const count = (nodes, pathOf) => bad.map(b => `${b}=${nodes.filter(n => (pathOf(n) || '').replace(/\\/g, '/').startsWith(b)).length}`).join(' ');
+  console.log('UA excluidos:', count(ua.nodes, n => n.filePath));
+  console.log('Graphify excluidos:', count(gf.nodes, n => n.source_file));
+  '@ | node -
+  # hoy: HEAD 19c390c52 · UA 2e510b046 != · Graphify 711b759fb !=
+  # UA excluidos: graphify-out/=1228 .understand-anything/=0 docs/.obsidian/=24 docs/archive/=0 node_modules/=0 target/=0
+  # Graphify excluidos: graphify-out/=0 .understand-anything/=0 docs/.obsidian/=0 docs/archive/=0 node_modules/=0 target/=0
+  ```
+
+- **Cifras re-medidas (2026-12-22, con filtro):**
+
+  | Dato | Valor | Filtro / comando |
+  |---|---|---|
+  | UA nodos/aristas/capas/tour | 11.865 / 17.842 / 9 / 15 | JSON completo; commit registrado `2e510b04` (analizado 2026-12-20T12:20Z) |
+  | UA tipos de nodo | function 6.844 · document 1.434 · config 1.408 · file 1.116 · class 1.043 · pipeline 20 | idem |
+  | UA tipos de arista | contains 7.892 · exports 3.404 · calls 3.060 · imports 1.710 · related 640 · depends_on 519 · documents 502 · **tested_by 80** · configures 21 · implements 8 · triggers 4 · inherits 2 | idem |
+  | UA aislados | **1.983 de 11.865 (16,7%)**; **49,8%** solo sobre la capa no-símbolo (1.983 de 3.978 = config 1.408 + document 1.434 + file 1.116 + pipeline 20) | grado 0 sobre aristas |
+  | UA aislados por tipo | config 1.274/1.408 (90,5%) · document 626/1.434 (43,7%) · file 83/1.116 (7,4%) | idem |
+  | UA contaminación | `graphify-out/` 1.228 (10,3%) · `docs/.obsidian/` 24 | prefijo de `filePath` |
+  | UA degree top | `file:src/error.rs` 181 · `src/server/handlers.rs` 161 · `vantadb-mcp/tests/mcp_tests.rs` 130 | grado sobre aristas |
+  | Graphify nodos/aristas/comunidades | 28.071 / 72.205 / 911 | `graph.json` + `.graphify_analysis.json`; commit `711b759f`, informe 2026-12-20 |
+  | Graphify extracción | 93% EXTRACTED · 7% INFERRED (5.256 aristas, confianza media 0,81) | `GRAPH_REPORT.md` |
+  | Graphify god nodes | `Embedded` 706 · `StorageEngine` 611 · `UnifiedNode` 331 · `in_memory_engine()` 272 · `handle_tools_call()` 222 | `graphify god-nodes --top 20` |
+  | Graphify ciclos | 20 → **18 de longitud 1** (self-loop) + 2 de longitud 2 (`src/backend.rs` ↔ `src/lib.rs`; `src/node/flags.rs` ↔ `src/node/mod.rs`) | `graphify cycles` |
+  | Graphify contaminación | `graphify-out/` 0 · `docs/.obsidian/` 0 · `docs/` 0 · `evals/results/` 20 | prefijo de `source_file` |
+  | Repo | 3.054 trackeados · 795 `*.rs` · 1.468 `*.md` · `docs/dev/tasks` 756 (475 `complete/` + 164 `closed/` + 117 raíz) | `git ls-files` |
+  | Monolitos | **30 de 795 `*.rs` > 2.000 líneas totales** (23 con líneas no vacías): `mcp_tests.rs` 7.633 · `src/sdk/api/memory.rs` 7.285 · `tools.rs` 6.616 · `vantadb-code/src/lib.rs` 6.548 · `src/wal.rs` 4.910 | `(Get-Content <f>).Count` por archivo trackeado. La fila decía `memory.rs` 7.285 y `tools.rs` 6.616: **reproducidas**; `Measure-Object -Line` da 6.873 / 6.305 porque cuenta líneas **no vacías** (412 / 311 en blanco) |
+
+- **Refutadas (fila/task file → medido):**
+
+  | Afirmación | Medido | Por qué |
+  |---|---|---|
+  | «ambos grafos sobre `1ff9b8ad`» | UA registra `2e510b04`; Graphify `711b759f` | `1ff9b8ad` es ancestro de `2e510b04` pero **no** de `711b759f`: el commit asumido no es el registrado por ninguno |
+  | «33 archivos >2.000 líneas» | **30** (líneas totales) / **23** (no vacías) | ningún filtro declarado da 33; un filtro «todo archivo trackeado» da decenas más y cuenta «líneas» de `Cargo.lock` y de un `.gif` (sin sentido) |
+  | «1.355 archivos de código» (task file) | **1.360** (manifest) · 1.251 (archivos con nodos) | el corpus se declara por su manifest; 1.406 es el corpus de **docs** que escanea `check-links`, no el del grafo |
+  | «1.228 nodos (31%) bajo `graphify-out/`» | UA: 1.228 de 11.865 (**10,3%**); Graphify: **0** | el 1.228 es del grafo **UA**, no de Graphify; el 31% no se reproduce |
+  | «`StorageEngine` → 11 nodos en 11 archivos» | **25 nodos**: 10 archivos con path + 15 sin `source_file` (`Embedded`: 32 nodos en 24 archivos + 8 sin `source_file`) | el conteo no se reproduce; el fenómeno (identidad por nombre) sí |
+  | «1.983/3.978 (50%)» | 16,7% del total; 49,8% solo con denominador = capa no-símbolo | denominador sin declarar |
+
+- **`.obsidian`: se excluye del grafo, se queda en git.** `docs/.obsidian/` es configuración del vault Obsidian y está trackeado (27 archivos; entró en la historia con 16,5 MB, `.gitignore:305`). Decisión: no se saca del repo (es el workflow de docs), pero **no es corpus de ingeniería** → se activaron los excludes locales en `.understand-anything/.understandignore` (`graphify-out/`, `.obsidian/`; antes `:94` estaba comentado y `graphify-out/` ni figuraba). Ese archivo vive dentro de `.understand-anything/` (gitignored), así que el exclude es **config local**: por eso PG-2 verifica el **grafo** (0 nodos bajo paths excluidos), no el archivo de config. Evidencia de que la contaminación es real y no teórica: UA tiene 1.228 nodos de `graphify-out/` y 24 de `.obsidian/`; Graphify tiene 0 y 0 (0 también en su manifest de 1.360 archivos escaneados).
+- **Relación con `FIND-1159`:** `FIND-1159` (Backlog:210, censo de Backlog/task files) declara `Origen: … | FIND-1113` y depende de esta decisión. Lo decidido acá que lo afecta: (a) el historial de tasks se archiva **en FIND-1159**, no acá; (b) todo move de `docs/dev/tasks/*` o de plans debe correr `node scripts/docs/check-links.mjs` en el mismo cambio — hoy hay **5 links rotos** causados por moves previos (2× `MEMG-26.md`, `MGR-01.md`, `MGR-06.md` a `complete/`, y el plan batch-01 a `plans/archive/`), reparados como colateral de este contrato; (c) el task file `FIND-1113.md` sigue **sin `status` en frontmatter** (uno de los 30 que cuenta `FIND-1159`): no se toca para no cambiarle el censo.
+- **Los 8 hallazgos del task file — veredicto con la medición de arriba:**
+
+  | # | Hallazgo | Veredicto | Acción aceptada |
+  |---|---|---|---|
+  | 1 | God nodes | **real (medida) / intencional (diseño)** | `Embedded` es la fachada del builder del SDK y `StorageEngine` el trait de storage con impl por módulo: documentar límites, **no partir** |
+  | 2 | Modularidad débil | **artefacto de la métrica (densidad ∝ 1/n)** | la membresía sí resuelve por `node.community` (332 y 249 nodos) y la densidad interna recomputada da exactamente la cohesión reportada (0,01463 / 0,02202) = grado interno medio 4,8 / 5,5: con 332 nodos la cohesión es baja por tamaño, no por mal corte. Informativa, nunca input de decisión |
+  | 3 | Mitad aislada | **real (utilidad), con filtro** | configs y docs son hojas legítimas; no inventar aristas; si se necesita, reglas deterministas (hoy 21 `configures`) |
+  | 4 | Tests sin vincular | **real (límite de la herramienta)** | 80 `tested_by`: aceptado; el grafo no se usa para elegir tests (eso lo hacen nextest/CodeGraph) |
+  | 5 | Documentación desbordada | **real** | dueño: `FIND-1159`; todo move con gate de links |
+  | 6 | Monolitos | **real con filtro** | 30 `*.rs` >2.000 líneas totales (23 no vacías); partir es trabajo de código, fuera de este carril |
+  | 7 | Corpus contaminado | **real en UA / limpio en Graphify** | excludes locales + regenerar UA; PG-2 |
+  | 8 | Identidad ambigua | **real** | convención: toda query cita `path::Symbol`, nunca el label suelto (medido: `StorageEngine` 25 nodos, `Embedded` 32 nodos en 24 archivos + 8 sin `source_file`) |
+
+- **Verificación:** `graphify god-nodes --top 20` (706/611, igual que la fila) · `graphify cycles` (20, igual) · `(Get-Content src/sdk/api/memory.rs).Count` → 7.285 totales / `Measure-Object -Line` → 6.873 no vacías (filtro declarado) · `node scripts/docs/check-links.mjs` 0 roto tras reparar los 5 colaterales · `node scripts/docs/check-docs.mjs` `GATING: all clear` · `node scripts/docs/gen-index.mjs --check` exit 0 · `pwsh dev-tools/verify_changed.ps1` ALL 4 PASS.
+- **Commit:** este commit (`docs(FIND-1113)`).
+- **Notas:** cifras siempre "grafo @ commit": el informe de Graphify dice `711b759f` y el JSON de UA `2e510b04`, ninguno es HEAD; un número de grafo sin commit es una foto sin fecha.
+
+### FIND-1135: corpus de mecanismos corregido (cross-encoder, `vantadb-litellm`, `Bm25Index`)
+- **Fecha:** 2026-12-24
+- **Objetivo:** La fila heredada de U-57 listaba ~20 mecanismos "inexistentes". Medido: 15 de esos nombres ya tienen 0 hits en el corpus de producto y viven solo en research/reviews/planes/historial (propuestas ya calificadas o historia fechada); `recorded_at_ms` y `VantaValue` sí existen con esos nombres (`lifecycle.rs:64`, `native/index.d.ts:26`); SPLADE ya estaba declarado no implementado (ADR-0011:97). El defecto real estaba en 3 puntos: cross-encoder y `vantadb-litellm` vendidos como reranking soportado (`04-hybrid-search-basics.md:191`, `migration-from-lancedb.md:354-356`) y `Bm25Index` como tipo real (`ARCHITECTURE.md:315`).
+- **Resultado:** ✅ `04-hybrid-search-basics.md`: el rerank no está en el SDK Python; MMR (diversidad) solo en el SDK embedded/Rust (`mmr` de `MemorySearchRequest`, `src/sdk/search/mmr.rs:76`); cross-encoder del lado del cliente. `migration-from-lancedb.md`: FAQ con el mismo estado, sin parámetro `rerank` inventado, y `vantadb-litellm` definido como lo que es (provider de embeddings, `providers/litellm/pyproject.toml`). `ARCHITECTURE.md`: `Bm25Index` → `TextIndexSpec` (`src/text_index.rs:353`) + `BackendPartition::TextIndex` (`src/backend.rs:48`). Sin reescribir ADRs, historial ni extracción.
+- **Verificación:** `check-links` 0 roto · `check-docs` GATING all clear · `gen-index --check` 0 · `check-doc-examples` dentro de presupuesto · `validate-docs-coverage` 0 gaps · `rg -n Bm25Index docs/dev/architecture/ARCHITECTURE.md` → 0 · `rg -n 'rerank` parameter' docs/user` → 0. Tabla mecanismo→`rg` en `docs/dev/tasks/FIND-1135.md`.
+- **Commit:** este commit (`docs(FIND-1135)`, local).
+
+### GOV-05: split del Manual Estratégico (negocio → `docs/business/`, técnico → Anexo VI)
+- **Fecha:** 2026-12-22
+- **Objetivo:** El manual de 164 KB mezclaba negocio y estado técnico (Anexo VI), citaba un research inexistente (`docs/dev/research/manual-estrategico-validacion-2026-09-14.md`) y vivía fuera de `docs/business/`. Separar sin reescribir el análisis (recomendación F2, `Backlog.md` ex GOV-TK5).
+- **Resultado:** ✅ `docs/business/manual-estrategico.md` (negocio verbatim + banner snapshot) · `docs/dev/strategy/VantaDB_Estado_Tecnico.md` (Anexo VI verbatim) · stub `status: deprecated` en la ruta original (preserva las referencias entrantes) · el árbol histórico `docs/business/` de `167a8d4c3^` NO se restaura (contenido de la era ConnectomeDB, superseded; recuperable por git) · la cita al research inexistente se marca, no se borra.
+- **Verificación:** reconstrucción mecánica byte a byte contra el blob de HEAD (153 302 + 7 659 chars) · `check-links` 0 roto · `check-docs` GATING all clear · `gen-index --check` exit 0 · `validate-docs-coverage` 0 gaps.
+- **Commit:** este commit (`docs(GOV-05)`, local).
+
+### FIND-1149: `check-structure` budget 0 y falsos positivos de headings
+- **Fecha:** 2026-12-25
+- **Objetivo:** alcanzar `--budget=0` sin relajar `MALFORMED_HEADING` (`#Fjall`), filtrando falsos positivos `#<digits>`/hashtags y reparando los defectos reales.
+- **Resultado:** ✅ 38 archivos dañados / 39 defectos → **0/0** (`files scanned: 1451`, exit 0); `--budget=0` cableado en `.github/workflows/docs-gates.yml:531` y `docs/dev/workflow/docs-gates.md:32`; P2-01 `APPROVE`.
+- **Commit:** d0df857ae (local, sin push)
+
+### FIND-1157: doc drift de contratos core y gate `check-storage-versions.mjs`
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir los 11 sub-hallazgos de drift en `docs/api/` y `docs/user/` (versiones WAL/VantaFile, AAD, `rate_limit_rpm`, `VantaConfig`, `COMPATIBILITY.md`, bloque OpenCode `mcp`, `UPGRADE.md`, claims no certificados) y crear el gate doc↔constantes.
+- **Resultado:** ✅ `STORAGE_FORMATS.md` actualizado a WAL v5 / VantaFile v4 + orden AAD, `CONFIGURATION.md:83,267` (`WAL v5`/`VantaFile v4`, `rate_limit_rpm: 600`), 4 hits activos de `VantaConfig` limpiados, `COMPATIBILITY.md:29-33`, bloque OpenCode `mcp`, `UPGRADE.md:96` (`ADR-0046:105,114`), claims `5x`/`~50x`/`4x` retirados, nuevo `scripts/docs/check-storage-versions.mjs` (`--self-test` **10/10**, 8 constantes OK). `check-links` 0, `gen-index --check` 0, `check-packaging-versions` OK. Handoff wiring `docs-gates.yml` para `FIND-1169`. Review P2-01 adversarial R2 (waiver A1): **`APPROVE`**.
+- **Commit:** `9c9a597ee` (local, sin push)
+
+### FIND-1158: rutas documentales stale corregidas en 7 docs vigentes
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir `docs/CHANGELOG.md` (`PUBLISH.md:463`), `src/node.rs` y rutas stale en docs vigentes sin reescribir historia (`ADR-0011` superseded) ni mezclar `.opencode/` en el repo principal.
+- **Resultado:** ✅ 7 docs vigentes corregidos (`PUBLISH.md:463`, `FASE-A.md:80`, `ARCHITECTURE.md:317,318,362,413`, `FEATURES.md:36`, `STORAGE_VERSIONING.md:279`, `PQ_FEASIBILITY.md:101`, `PERFORMANCE_TUNING.md:170,291`), `Test-Path` **8/8 `True`** y **5/5** stale `False`; `check-links` 0, `check-docs` `GATING: all clear`, `gen-index --check` 0. `ADR-0011` y árboles históricos intactos; deudas `.opencode/skills/progreso/SKILL.md` y `.opencode/rules/release-ci.md` documentadas en `FIND-1158.md`. Review P2-01 (`fresh`): **`APPROVE`**.
+- **Commit:** `77bec09fb` (local, sin push)
+
+### FIND-1159: reconciliación de vocabulario `status:` en schema, normalización de `docs/dev/tasks/**` y censo de `Backlog.md`
+- **Fecha:** 2026-12-26
+- **Objetivo:** reconciliar `docs/_schema/frontmatter.schema.json` con `kind: task` (`in-progress`, `completed`), normalizar `docs/dev/tasks/**` sin romper `FIND-274` ni `check-links.mjs` y recalcular el censo en `docs/dev/Backlog.md:18`.
+- **Resultado:** ✅ `in-progress` y `completed` añadidos a `docs/_schema/frontmatter.schema.json` (`scripts/docs/lib.mjs` intacto); warnings de `status` en `check-docs.mjs` **`665 → 11` (`-98.3%`)** y `unknownKeys` **`1045 → 391`**; `0` doble frontmatter, `0` `in_progress`, `0` sin `status:`, `0` `in-progress` en `complete/`/`closed/`; `FIND-513`, `FIND-753-760` y `FIND-812` movidos a `complete/` (`FIND-830`, `WIRE-19`, `WIRE-20`, `WIRE-21` preservados por links entrantes); 11 task files en raíz normalizados con `**Estado:** ✅ COMPLETED` (hook `H-04`, `status: active` preservado); censo de `Backlog.md:18` actualizado a `44` filas tras retirar `FIND-1159`. Excluidas anomalías heredadas `FASE-A` (`H-08`) y `FIND-1123.md` (`FIND-274`). Review P2-01 (`fresh`): **`APPROVE`**.
+- **Commit:** `883b6f38e` (local, sin push)
+
+### FIND-1173: harness reproducible — 17 checks, mapa de gates, doble repo y monolitos
+- **Fecha:** 2026-12-26
+- **Objetivo:** consolidar en `.opencode/commands/harness.md` el conteo real de 17 checks, el mapa único de gates, la nota de repositorio git separado `.opencode/`, el mapa `vanta-*` vs `vantadb-*` sin renombres breaking y las líneas totales reales de monolitos.
+- **Resultado:** ✅ `harness.md` actualizado (`13 → 17 checks`, `dev-tools/` `41` raíz / `59` recursivos, `scripts/docs/` `27`, `vantadb-code/src/lib.rs` `6548`/`6067` L, `tools.rs` `6882`/`6555` L, `HEAD` `c8d9c34e4`), `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico dispensado). Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `395c2e751` (repo padre) · `e33d388` (repo `.opencode`, sin push)
+
+### FIND-1172: limpieza de repo y docs (`docs/.obsidian/`, `.gitignore`, tracked-ignored)
+- **Fecha:** 2026-12-26
+- **Objetivo:** sacar `docs/.obsidian/` (27 archivos) y 2 `*.budget.json` del índice git conservándolos en disco (`B6-A2`), corregir reglas accidentales `*db/` y `/todo.md` en `.gitignore` y preservar la junction `.agents/skills`.
+- **Resultado:** ✅ añadido `docs/.obsidian/` + negaciones `!docs/dev/extraccion/{lancedb,surrealdb,tidb}/` y ancla `/todo.md` en `.gitignore` (evita romper links en clones limpios y `DISC-01`), `git rm --cached` en 29 paths vía índice privado: `OBSIDIAN_TRACKED=0`, `TRACKED_IGNORED=0`, `OBSIDIAN_ON_DISK=True`, `.agents/skills` junction intacta. `check-structure`, `check-links`, `check-docs` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `bef5d1002` (local, sin push)
+
+### H3-04: limpieza de drift en `.opencode/rules/` e índice sincronizado
+- **Fecha:** 2026-12-26
+- **Objetivo:** eliminar citas stale (`0.7.0`, `1.94.1`, `0.1.5`, `0.4.0`, `query_lisp`, `metadata.rs`, `vantadb-wasm/`) en `.opencode/rules/`, resolver solapamiento `mcp-integration.md` vs `server-mcp.md` y sincronizar índice de `README.md` a 14 reglas.
+- **Resultado:** ✅ `rg` contractual → `0` hits (`exit 1`), índice `13 → 14` filas, `R-MCP-3` duplicada retirada en R2, `Scope` alineado a `stdio/SSE`, marcas `<!-- Changed 2026-12-26 (H3-04): ... -->` aplicadas. `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico). Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `d3d3e259e` (repo padre) · `c8f439b` (repo `.opencode`, sin push)
+
+### H3-03: rotación de memoria del harness y fixes en `rotate-memory.ps1`
+- **Fecha:** 2026-12-26
+- **Objetivo:** corregir reporte falso de `-WhatIf`, precedencia `-join`, corte seguro en `## ` y UTF-8 sin BOM en `rotate-memory.ps1`, ejecutar rotación y actualizar `ROTATION.md`.
+- **Resultado:** ✅ `decisions.md` (`402L/77.7 KB → 200L/36.7 KB`), `lessons.md` (`639L/136.5 KB → 200L/44.6 KB`), creados `archive/*-archive-2026-12-26.md` sin duplicados, `B6-A1..A4` / `A1–A4` / `Batch 5` preservados, `enforcement/sessions` `6 → 5`, `verify-log.jsonl` `599L → 200L`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `f33d60e51` (repo padre) · `7f72da7` (repo `.opencode`, sin push)
+
+### H3-06: residuales del harness (doble `/pipeline task` y `verify-log.jsonl` untracked)
+- **Fecha:** 2026-12-26
+- **Objetivo:** consolidar las líneas duplicadas `- /pipeline task` en `vanta-arch.md`, `vanta-engine.md` y `vanta-worker.md`, verificar `verify-log.jsonl` sin trackear en ambos repos y respetar `~/.agents/skills/` global.
+- **Resultado:** ✅ `1` entrada `- /pipeline task` por agente sin pérdida semántica, `verify-log.jsonl` untracked en `VantaDB` y `.opencode/`, `PLAN-ACCION-UNIFICADO.md` confirmado borrado en `a92ff22f1`, `check-harness-contract.mjs` `16/17 ok` (solo `FASE-A` H-08 histórico). Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `ebcf068c8` (repo padre) · `7f098ef` (repo `.opencode`, sin push)
+
+### H3-07: migración nativa de config V2 (`permissions:` Ruleset en 11 agentes + checker)
+- **Fecha:** 2026-12-26
+- **Objetivo:** migrar los 11 `.opencode/agents/vanta-*.md` de `permission:` V1 a `permissions:` V2 Ruleset (`B6-A3`) preservando comentarios `# TSYS11:` y actualizar `dev-tools/check-harness-contract.mjs` en el mismo cambio.
+- **Resultado:** ✅ `11/11` agentes migrados (`0` V1 restantes), paridad `11/11` exacta en `opencode debug agents` (`MISMATCH_COUNT=0`), `frontmatterOf`/`v2PermissionRules` + *last-rule-wins* en `subagentOf` sin fallback V1 en archivos V2 + fixture V2 (`141/141 self-test fixtures passed`, `--root .` `16/17 ok`). Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `0bae36026` (repo padre) · `f849de5` (repo `.opencode`, sin push)
+
+### FIND-1183: docs `MEMG-22` en `EMBEDDED_SDK.md` + sincronización espejo `skills/vantadb-mcp`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1183](../../tasks/complete/FIND-1183.md)
+- **Objetivo:** dejar `validate-docs-coverage.ps1` en `0 gaps` documentando `property_sources`, `track_property_source`, `with_property_source`, `property_source` (y límites exactos de `validate_property_sources`) en `docs/api/EMBEDDED_SDK.md` y sincronizando los 3 archivos con drift (`SKILL.md`, `references/configuration.md`, `references/mcp-protocol.md`) en `.opencode/skills/vantadb-mcp/`.
+- **Resultado:** ✅ `validate-docs-coverage.ps1` exit `0` (`160` items SDK ok, `10/10` pares hash-SAME), `check-links` `0` broken markdown, `check-docs` `GATING: all clear`. Review P2-01 Adversarial R2: **`APPROVE`** (tras corregir referencia de límites de validación en R1).
+- **Commit:** repo `.opencode`: `d98789a` (local, sin push) · repo padre: `e71047d81`
+
+### FIND-1119: higiene de cierre (`FIND-1119`, `CORE-03`, `FIND-1126`, `MGR-07`, `FIND-120`, `FASE-A`) y default `--max-missing=0`
+- **Fecha:** 2026-12-27
+- **Task file:** [FIND-1119](../../tasks/complete/FIND-1119.md)
+- **Objetivo:** cerrar el desfase residual tras `bf03310d9`, mover los 4 task files cerrados en raíz (`FIND-1119`, `CORE-03`, `FIND-1126`, `MGR-07`) a `complete/`, cerrar `FIND-120` en `closed/`, crear registro retroactivo `docs/dev/tasks/closed/FASE-A.md` (`H-08`), reparar enlaces vivos y bajar default de `scripts/docs/check-doc-examples.mjs:90` a `0`.
+- **Resultado:** ✅ `check-doc-examples.mjs` OK (default `0`), `check-links` `0` broken markdown, `check-docs` `GATING: all clear` (`orphans=0/1360`), `check-harness-contract.mjs` **`17/17 OK`**, `check-closure.ps1 -All` **`CLOSURE OK (whole tree)`**.
+- **Commit:** `ea4d3a86a` (local, sin push)
+
+### MKT-19: creada lista curada `docs/user/AWESOME.md` (`awesome-vantadb`)
+- **Fecha:** 2026-12-27
+- **Task file:** [MKT-19](../../tasks/complete/MKT-19.md)
+- **Objetivo:** crear un índice curado de artefactos verificados (SDKs, runtimes, 7 adapters PyPI, 3 providers Rust, 2 skills, demos, benchmarks y guías), omitiendo twins retirados y reflejando `vanta-proxy` como activo para `v0.10.0` (decisión A4).
+- **Resultado:** ✅ `docs/user/AWESOME.md` (`kind: howto`, 33 enlaces internos verificados), `check-docs` `GATING: all clear` (`orphans=0/1365`), `check-links` `0` broken markdown, `gen-index --check` exit 0. Review P2-01 Fast: **`APPROVE`**.

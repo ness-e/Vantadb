@@ -80,7 +80,33 @@ name = "vanta-memory"
 #      (`cargo publish -p vanta-memory`): TP no puede crear el crate;
 #   3. configurar Trusted Publishing (repo ness-e/Vantadb, workflow release.yml);
 #   4. borrar esta entrada → release-plz gestiona vanta-memory como vantadb.
-# Ver docs/dev/tasks/DIST-01.md §Decisión release-plz y docs/dev/tasks/FIND-332.md.
+# Ver docs/dev/tasks/FIND-332.md §Pasos de desbloqueo (owner) y
+# docs/dev/workflow/PUBLISH.md §Crates — publish decision per crate.
+release = false
+
+[[package]]
+name = "vantadb-code"
+# DIST-18 (2026-12-27, owner decision A4): manifest is now publishable for v0.10.0,
+# on hold in release-plz until the owner runs the first token-based publish to
+# crates.io (OIDC Trusted Publishing requires the crate to exist first — same
+# bootstrap flow as vanta-memory above).
+# Unblock:
+#   1. publish vantadb 0.10.0 to crates.io;
+#   2. cargo publish -p vantadb-code (owner API token);
+#   3. configure Trusted Publishing (repo ness-e/Vantadb, workflow release.yml);
+#   4. delete this [[package]] block.
+release = false
+
+[[package]]
+name = "vanta-proxy"
+# DIST-18 (2026-12-27, owner decision A4): manifest is now publishable for v0.10.0,
+# on hold in release-plz until the owner runs the first token-based publish to
+# crates.io (after vantadb 0.10.0 and vanta-memory 0.10.0 exist on crates.io).
+# Unblock:
+#   1. publish vantadb 0.10.0 and vanta-memory 0.10.0 to crates.io;
+#   2. cargo publish -p vanta-proxy (owner API token);
+#   3. configure Trusted Publishing (repo ness-e/Vantadb, workflow release.yml);
+#   4. delete this [[package]] block.
 release = false
 
 # NOTE: the desktop Tauri app (feature-freez/desktop/src-tauri, isolated workspace, versions

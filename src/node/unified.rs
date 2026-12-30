@@ -3,15 +3,20 @@ use std::collections::{BTreeMap, HashMap};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::node::{
-    AccessStats, Edge, EvictionWeights, FieldValue, FilterBitset, NodeFlags, NodeTier, Pinnable,
-    RelFields, VectorRepresentations,
+    AccessStats, Edge, EdgeExt, EvictionWeights, FieldValue, FilterBitset, NodeFlags, NodeTier,
+    Pinnable, RelFields, VectorRepresentations,
 };
 
 /// Core multimodel node: vector + graph + relational unified.
 ///
 /// Header (id+bitset+cluster+flags = 32B) is cache-friendly.
 /// Heavy data (vector, edges, relational) lives on the heap.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+///
+/// Serialized through `UnifiedNodePayload` / `UnifiedNodePayloadRef`: the
+/// body is the legacy field sequence (with `Edge`'s frozen 5-field wire) and
+/// the SCH-09 edge metadata rides in a versioned trailing `EdgeExt`
+/// (ADR-0046 §D1c).
+#[derive(Clone, Debug, PartialEq)]
 pub struct UnifiedNode {
     /// Globally unique identifier
     pub id: u128,
@@ -28,7 +33,6 @@ pub struct UnifiedNode {
     /// Outgoing graph edges
     pub edges: Vec<Edge>,
     /// Secondary index: label_id → target node IDs for O(1) filtered traversal.
-    #[serde(default)]
     pub label_index: HashMap<u32, Vec<u128>>,
     /// Relational key-value fields
     pub relational: RelFields,
@@ -44,6 +48,112 @@ pub struct UnifiedNode {
     pub importance: f32,
     /// Forward-compatible schema metadata without breaking Bincode
     pub ext_metadata: HashMap<String, Vec<u8>>,
+}
+
+/// Owned wire mirror of [`UnifiedNode`] used to decode a persisted payload.
+///
+/// Field order MUST mirror [`UnifiedNode`] exactly (postcard encodes structs
+/// positionally). The trailing `edge_ext` is the versioned SCH-09 extension
+/// (ADR-0046 §D1c): absent in version-1 payloads (its tolerant `Deserialize`
+/// fills defaults), present from version 2 on.
+#[derive(Deserialize)]
+struct UnifiedNodePayload {
+    id: u128,
+    bitset: FilterBitset,
+    semantic_cluster: u32,
+    flags: NodeFlags,
+    vector: VectorRepresentations,
+    epoch: u32,
+    edges: Vec<Edge>,
+    #[serde(default)]
+    label_index: HashMap<u32, Vec<u128>>,
+    relational: RelFields,
+    tier: NodeTier,
+    hits: u32,
+    last_accessed: u64,
+    confidence_score: f32,
+    importance: f32,
+    ext_metadata: HashMap<String, Vec<u8>>,
+    #[serde(default)]
+    edge_ext: EdgeExt,
+}
+
+/// Borrowed wire mirror of [`UnifiedNode`] used to encode a persisted payload
+/// without cloning any field.
+#[derive(Serialize)]
+struct UnifiedNodePayloadRef<'a> {
+    id: &'a u128,
+    bitset: &'a FilterBitset,
+    semantic_cluster: &'a u32,
+    flags: &'a NodeFlags,
+    vector: &'a VectorRepresentations,
+    epoch: &'a u32,
+    edges: &'a [Edge],
+    label_index: &'a HashMap<u32, Vec<u128>>,
+    relational: &'a RelFields,
+    tier: &'a NodeTier,
+    hits: &'a u32,
+    last_accessed: &'a u64,
+    confidence_score: &'a f32,
+    importance: &'a f32,
+    ext_metadata: &'a HashMap<String, Vec<u8>>,
+    edge_ext: EdgeExt,
+}
+
+impl Serialize for UnifiedNode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let edge_ext = EdgeExt::from_edges(&self.edges);
+        UnifiedNodePayloadRef {
+            id: &self.id,
+            bitset: &self.bitset,
+            semantic_cluster: &self.semantic_cluster,
+            flags: &self.flags,
+            vector: &self.vector,
+            epoch: &self.epoch,
+            edges: &self.edges,
+            label_index: &self.label_index,
+            relational: &self.relational,
+            tier: &self.tier,
+            hits: &self.hits,
+            last_accessed: &self.last_accessed,
+            confidence_score: &self.confidence_score,
+            importance: &self.importance,
+            ext_metadata: &self.ext_metadata,
+            edge_ext,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UnifiedNode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let payload = UnifiedNodePayload::deserialize(deserializer)?;
+        let mut edges = payload.edges;
+        payload.edge_ext.apply(&mut edges);
+        Ok(UnifiedNode {
+            id: payload.id,
+            bitset: payload.bitset,
+            semantic_cluster: payload.semantic_cluster,
+            flags: payload.flags,
+            vector: payload.vector,
+            epoch: payload.epoch,
+            edges,
+            label_index: payload.label_index,
+            relational: payload.relational,
+            tier: payload.tier,
+            hits: payload.hits,
+            last_accessed: payload.last_accessed,
+            confidence_score: payload.confidence_score,
+            importance: payload.importance,
+            ext_metadata: payload.ext_metadata,
+        })
+    }
 }
 
 impl AccessStats for UnifiedNode {
@@ -422,5 +532,71 @@ mod tests {
         let score = UnifiedNode::new(1).eviction_score(&weights);
         let expected = 1.0 / (2.0f64).ln();
         assert!((score - expected).abs() < 1e-6);
+    }
+
+    // ── SCH-09 container versioning (ADR-0046 §D1c) ──
+
+    /// A node whose edges carry only defaults: cutting the versioned trailer
+    /// off the version-2 payload yields real version-1 bytes (the body is
+    /// unchanged), and the version-2 reader fills the ADR-0046 §D8 default
+    /// (`valid_at_ms := created_at_ms`) without shifting the following fields.
+    #[test]
+    fn legacy_unified_node_payload_decodes_with_edge_defaults() {
+        let mut node = UnifiedNode::new(7);
+        let mut edge = Edge::with_timestamp(9, 3, 100);
+        edge.valid_at_ms = 0; // legacy: unset
+        node.edges.push(edge);
+        // Non-default fields AFTER `edges`: a decoder that over-read the edge
+        // body would shift them.
+        node.hits = 42;
+        node.confidence_score = 0.25;
+        node.set_field("country", FieldValue::String("US".into()));
+        node.label_index.insert(3, vec![9]);
+
+        let bytes = postcard::to_allocvec(&node).expect("serialize");
+        let trailer = postcard::to_allocvec(&EdgeExt::default()).expect("trailer");
+        let legacy = &bytes[..bytes.len() - trailer.len()];
+        let back: UnifiedNode = postcard::from_bytes(legacy).expect("legacy payload decodes");
+        assert_eq!(back.id, 7);
+        assert_eq!(back.edges.len(), 1);
+        assert_eq!(back.edges[0].target, 9);
+        assert_eq!(back.edges[0].created_at_ms, 100);
+        assert!(back.edges[0].properties.is_empty());
+        assert_eq!(back.edges[0].valid_at_ms, 100, "valid_at := created_at");
+        assert_eq!(back.edges[0].invalid_at_ms, None);
+        assert_eq!(back.label_index, node.label_index);
+        assert_eq!(back.hits, 42);
+        assert!((back.confidence_score - 0.25).abs() < f32::EPSILON);
+        assert_eq!(back.relational, node.relational);
+    }
+
+    /// The version-2 container roundtrips the edge extension exactly.
+    #[test]
+    fn unified_node_roundtrip_preserves_edge_ext() {
+        let mut node = UnifiedNode::new(7);
+        node.set_field("country", FieldValue::String("US".into()));
+        let mut edge = Edge::with_weight(9, 3, 0.5);
+        edge.properties
+            .insert("since".into(), FieldValue::Int(2026));
+        edge.valid_at_ms = 90;
+        edge.invalid_at_ms = Some(200);
+        node.edges.push(edge);
+
+        let bytes = postcard::to_allocvec(&node).expect("serialize");
+        let back: UnifiedNode = postcard::from_bytes(&bytes).expect("deserialize");
+        assert_eq!(back, node, "full node roundtrip keeps the edge extension");
+    }
+
+    /// JSON (self-describing) keeps working both ways with the extension.
+    #[test]
+    fn unified_node_json_roundtrip_preserves_edge_ext() {
+        let mut node = UnifiedNode::new(3);
+        let mut edge = Edge::with_timestamp(4, 0, 10);
+        edge.valid_at_ms = 5;
+        edge.invalid_at_ms = Some(20);
+        node.edges.push(edge);
+        let json = serde_json::to_value(&node).expect("json");
+        let back: UnifiedNode = serde_json::from_value(json).expect("json back");
+        assert_eq!(back, node);
     }
 }

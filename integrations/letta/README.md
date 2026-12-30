@@ -50,6 +50,10 @@ officially supported integration. The API may change without notice and it
 is not exercised by Letta's own test suite. Prefer Letta's native memory
 unless you specifically need to back it with an embedded local store.
 
+Note: `letta-client>=1.0.0,<2` is declared in `pyproject.toml` solely to
+keep the `compat-matrix` CI job (`letta/latest`) green; `vantadb_letta`
+does not import `letta-client` at runtime.
+
 ## Why VantaDB?
 
 - **Embedded & local-first:** the storage engine is a Rust library embedded

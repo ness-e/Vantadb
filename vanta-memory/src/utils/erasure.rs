@@ -71,6 +71,14 @@ pub enum ErasureError {
     /// The erasure receipt is structurally invalid.
     #[error("erasure receipt is invalid: {0}")]
     ReceiptInvalid(String),
+    /// No master key is available to seal/open L1 payloads
+    /// (`VANTADB_ENCRYPTION_KEY` unset or invalid).
+    #[error("no erasure master key available: {0}")]
+    MasterUnavailable(String),
+    /// A sealed L1 payload envelope is malformed (not the expected JSON,
+    /// unknown schema, non-hex blob, or a non-UTF-8 plaintext).
+    #[error("sealed payload envelope is malformed: {0}")]
+    PayloadMalformed(String),
     /// Store error.
     #[error(transparent)]
     Store(#[from] vantadb::error::Error),
@@ -238,6 +246,87 @@ pub fn emit_cascade_erasure_receipt(
     let mut receipt = erase_scope(db, scope, reason)?;
     receipt.cascaded_ids = cascaded_ids;
     finalize(receipt)
+}
+
+/// A sealed L1 payload envelope (FIND-302): the scope whose DEK seals the blob
+/// and the AEAD ciphertext. The field name is the wire marker the reader gates
+/// on (`l1_reader::is_sealed_payload`); the blob is lowercase hex because the
+/// L1 payload is a UTF-8 string.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SealedPayload {
+    /// Envelope schema version (1).
+    pub vanta_sealed_payload: u32,
+    /// Erasure scope whose DEK seals `blob`.
+    pub scope: String,
+    /// AES-256-GCM ciphertext (hex).
+    pub blob: String,
+}
+
+/// Schema version of the sealed L1 payload envelope.
+const SEALED_PAYLOAD_SCHEMA_VERSION: u32 = 1;
+
+/// The master cipher of the L1 seal path, from `VANTADB_ENCRYPTION_KEY` (the
+/// same source the erasure API documents; `Cipher::from_env`).
+///
+/// Resolved per call: a host that seals on a hot path should keep the env form
+/// cheap (a raw 32-byte hex key) — the BIP-39 form is parsed on every call.
+pub fn process_master() -> Result<Cipher, ErasureError> {
+    Cipher::from_env().map_err(|e| ErasureError::MasterUnavailable(e.to_string()))
+}
+
+/// Seal an L1 payload string under the scope's DEK, returning the envelope.
+///
+/// [`open_payload`] inverts it; after [`erase_scope`] the envelope is
+/// unrecoverable (the DEK is gone) and reads as absent.
+pub fn seal_payload(
+    db: &Embedded,
+    master: &Cipher,
+    scope: &str,
+    plaintext: &str,
+) -> Result<String, ErasureError> {
+    let blob = seal(db, master, scope, plaintext.as_bytes())?;
+    serde_json::to_string(&SealedPayload {
+        vanta_sealed_payload: SEALED_PAYLOAD_SCHEMA_VERSION,
+        scope: scope.to_string(),
+        blob: hex_lower(&blob),
+    })
+    .map_err(ErasureError::Serde)
+}
+
+/// Open a sealed L1 payload envelope.
+///
+/// - `Ok(Some(plaintext))` when the scope's DEK opens the blob.
+/// - `Ok(None)` when the scope's DEK no longer exists: the payload was
+///   cryptographically erased and the record reads as absent (no master needed
+///   to decide that).
+/// - `Err` for a malformed envelope, a missing master while the DEK exists, or
+///   an AEAD rejection (tamper / wrong scope) — erasure is never confused with
+///   corruption.
+pub fn open_payload(db: &Embedded, payload: &str) -> Result<Option<String>, ErasureError> {
+    let envelope: SealedPayload =
+        serde_json::from_str(payload).map_err(|e| ErasureError::PayloadMalformed(e.to_string()))?;
+    if envelope.vanta_sealed_payload != SEALED_PAYLOAD_SCHEMA_VERSION {
+        return Err(ErasureError::PayloadMalformed(format!(
+            "unsupported envelope schema version {}",
+            envelope.vanta_sealed_payload
+        )));
+    }
+    if envelope.scope.trim().is_empty() {
+        return Err(ErasureError::PayloadMalformed("empty scope".into()));
+    }
+    if db
+        .get(ERASURE_DEK_NAMESPACE, &sanitize_key(&envelope.scope))?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let master = process_master()?;
+    let blob = decode_hex(&envelope.blob)
+        .ok_or_else(|| ErasureError::PayloadMalformed("blob is not hex".into()))?;
+    let plain = open(db, &master, &envelope.scope, &blob)?;
+    String::from_utf8(plain)
+        .map(Some)
+        .map_err(|_| ErasureError::PayloadMalformed("opened payload is not UTF-8".into()))
 }
 
 /// Result of verifying a stored receipt against the live database.
@@ -422,6 +511,9 @@ fn declared_limits() -> Vec<String> {
         "the master key is not destroyed: erasure holds while the wrapped DEK is unrecoverable from every store you control".into(),
         "copies of the wrapped DEK outside the live store (snapshots, backups, archived WAL segments, exports) are not destroyed — destroy or rotate the master key (FIND-194) or delete those stores to close them".into(),
         "sealed blobs are caller-held: this module does not track or delete ciphertext copies".into(),
+        "L1 payload sealing covers the record payload only: the node vector (derived from the plaintext by the embedding hook at write time), the record metadata (type, priority, erasure scope, caller metadata) and engine-level fields stay in clear and are not destroyed by erasure".into(),
+        "L1 consumers that decode payloads outside the `l1_reader` opener (auto-recall search hits, the lineage census's payload-derived parents) do not open the envelope: they skip sealed records (or miss their payload-derived parents) until they are routed through it".into(),
+        "the envelope `scope` is not authenticated as AAD: a store writer who rewrites it to a scope with no registered DEK makes the record read as erased (availability only — the payload is unrecoverable either way; a wrong scope whose DEK exists fails the AEAD and errors)".into(),
         "the DEK record's derived indexes (text/sparse postings) are cleaned by the core delete path but not re-scanned by this receipt — a silent cleanup regression there would not be detected by verification (declared, same class as VER-02's record-derived surfaces)".into(),
         "no digital signature: receipt integrity is an sha256 self-hash plus a live re-scan (the VER-02 contract); ML-DSA-65 signing is not sanctioned by any spec and an actor who recomputes the hash is not detected".into(),
         "audit logs: delete events (scope) survive in the audit JSONL until retention drops them".into(),

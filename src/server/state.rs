@@ -16,7 +16,7 @@ use crate::config::RbacConfig;
 use crate::connection_pool::ConnectionPool;
 use crate::entity::{EntityRepository, EntityStore};
 use crate::node::FieldValue;
-use crate::rbac::Rbac;
+use crate::rbac::{Permission, Rbac};
 use crate::sdk::Embedded;
 use crate::storage::StorageEngine;
 use axum::http::HeaderMap;
@@ -104,6 +104,17 @@ pub trait ConversationTrigger: Send + Sync {
     ) -> std::result::Result<(), String>;
 }
 
+/// Host-provided code-indexing pipeline for `POST /api/v2/code/index` (R11).
+///
+/// The core cannot depend on `vantadb-code`/`vantadb-mcp` (Cargo forbids the
+/// cycle: both depend on this crate), so the binary injects the real indexer
+/// through [`ServerHooks::code_index`]. Receives the shared database handle,
+/// the target namespace, the root directory and the optional `max_files` cap
+/// (the implementation applies its own default and hard cap), and returns the
+/// serialized index report as JSON.
+pub type CodeIndexFn =
+    fn(&Embedded, &str, &std::path::Path, Option<usize>) -> crate::error::Result<serde_json::Value>;
+
 /// A started background service owned by the server for its lifetime (WIRE-14).
 ///
 /// Hosts (e.g. `vantadb-server`) start their service — typically a loop
@@ -155,6 +166,10 @@ pub struct ServerHooks {
     /// log and the purge/supersede locks. `None` (default) keeps the
     /// pre-WIRE-16 behavior exactly.
     pub on_storage_ready: Option<Box<dyn FnOnce(&mut ServerHooks, Embedded) + Send>>,
+    /// Host-injected code-indexing pipeline for `POST /api/v2/code/index`
+    /// (R11). `None` (default) keeps the route registered but answering
+    /// `503` — the core crate cannot link `vantadb-code` itself (cycle).
+    pub code_index: Option<CodeIndexFn>,
 }
 
 /// Shared application state injected into every route handler.
@@ -183,6 +198,12 @@ pub struct ServerState {
     /// Reverse-proxy IPs whose `X-Forwarded-For` header is honored for client
     /// IP resolution. Empty = ignore the header (ConnectInfo is authoritative).
     pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// Dev-only override (`--allow-insecure`, FIND-1044): when no API key or
+    /// JWT secret is configured, [`crate::server::middleware::auth_middleware`]
+    /// rejects every protected request with 401 unless this is set. With it
+    /// set, the server keeps serving unauthenticated (dev mode) and logs a
+    /// warning once. Mirrors [`crate::config::Config::allow_insecure`].
+    pub allow_insecure: bool,
     /// Optional post-save hook for `POST /api/v2/conversations` (MEM-55). `None`
     /// keeps the route purely a thread store (pre-MEM-55 behavior).
     pub conversation_trigger: Option<Arc<dyn ConversationTrigger>>,
@@ -256,6 +277,11 @@ pub struct AuthState {
     /// HS256 secret for JWT Bearer authentication (SRV-06, ADR-039).
     /// `None` disables the JWT fallback in [`crate::server::middleware::auth_middleware`].
     pub jwt_secret: Option<Arc<str>>,
+    /// Dev-only override (FIND-1044): when both [`api_key`](Self::api_key) and
+    /// [`jwt_secret`](Self::jwt_secret) are `None`, the middleware serves
+    /// unauthenticated requests only if this is set; otherwise it fails closed
+    /// with 401. Comes from [`crate::config::Config::allow_insecure`].
+    pub allow_insecure: bool,
     pub(crate) token_role_map: HashMap<String, String>,
     pub(crate) rbac: Arc<Rbac>,
     pub(crate) rate_limiter: Arc<AuthRateLimiter>,
@@ -273,6 +299,7 @@ impl AuthState {
         api_key: Option<String>,
         alt_api_key: Option<String>,
         jwt_secret: Option<String>,
+        allow_insecure: bool,
         rbac_config: RbacConfig,
         rbac: Arc<Rbac>,
         trusted_proxies: &[std::net::IpAddr],
@@ -283,6 +310,7 @@ impl AuthState {
             api_key: api_key.map(|k| Arc::from(k.as_str())),
             alt_api_key: alt_api_key.map(|k| Arc::from(k.as_str())),
             jwt_secret: jwt_secret.map(|k| Arc::from(k.as_str())),
+            allow_insecure,
             token_role_map: rbac_config.token_role_map,
             rbac,
             rate_limiter: Arc::new(AuthRateLimiter::new(5, 60)),
@@ -301,8 +329,13 @@ impl AuthState {
 pub enum AuthIdentity {
     /// Bare valid Bearer token — transport-level identity (L1 only).
     Transport,
-    /// L2: valid Bearer + `x-vanta-service-id` — service credential
-    /// (admin-level, Vanta memory engine `Bearer + n` semantics).
+    /// L2: valid Bearer + a *registered* `x-vanta-service-id` — service
+    /// credential (admin-level, Vanta memory engine `Bearer + n` semantics).
+    ///
+    /// Reserved (FIND-1044): no service registry exists today, so
+    /// `resolve_identity` never yields this variant; a declared service id
+    /// is rejected with 401 instead of being trusted. Restore it when a
+    /// registry is configured.
     Service { service_id: String },
     /// L3: valid Bearer + `x-vanta-user-key` resolved against the `user`
     /// entity collection — the caller is a known user.
@@ -420,8 +453,10 @@ pub(crate) fn extract_namespace(path: &str, query: Option<&str>) -> Option<Strin
     if let Some(rest) = path.strip_prefix("/api/v2/records/") {
         if let Some(ns_end) = rest.find('/') {
             return Some(simple_url_decode(&rest[..ns_end]));
-        } else if !rest.is_empty() && rest != "batch" {
-            // /api/v2/records/{ns} (no trailing slash)
+        } else if !rest.is_empty() && !matches!(rest, "batch" | "merge") {
+            // /api/v2/records/{ns} (no trailing slash); `batch`/`merge` are
+            // collection-level actions whose namespace (if any) travels in
+            // the body, never a namespace named after the action.
             return Some(simple_url_decode(rest));
         }
     }
@@ -448,6 +483,7 @@ pub(crate) fn is_body_namespace_route(path: &str, method: &str) -> bool {
             path,
             "/api/v2/records"
                 | "/api/v2/records/batch"
+                | "/api/v2/records/merge"
                 | "/api/v2/search"
                 | "/api/v2/export"
                 | "/api/v2/import"
@@ -483,7 +519,7 @@ pub(crate) fn body_namespaces_for_route(path: &str, value: &serde_json::Value) -
 
     let mut out: Vec<String> = Vec::new();
     match path {
-        "/api/v2/records" | "/api/v2/search" | "/api/v2/export" => {
+        "/api/v2/records" | "/api/v2/records/merge" | "/api/v2/search" | "/api/v2/export" => {
             if let Some(ns) = namespace_of(value) {
                 push_unique(&mut out, ns);
             }
@@ -567,6 +603,10 @@ pub fn client_ip(req: &axum::extract::Request, trusted_proxies: &[std::net::IpAd
 /// Resolve the auth identity from headers: L3 (user-key) wins over L2
 /// (service-id); neither present → bare transport identity.
 ///
+/// L2 is registry-gated (FIND-1044): with no service registry configured, a
+/// declared `x-vanta-service-id` is rejected (`unregistered_service_id`) and
+/// never yields [`AuthIdentity::Service`].
+///
 /// Any resolution failure yields 401 (fail closed — internal state is never
 /// leaked to the caller).
 pub(crate) fn resolve_identity(
@@ -601,13 +641,137 @@ pub(crate) fn resolve_identity(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(service_id) = service_id {
-        return Ok(AuthIdentity::Service {
-            service_id: service_id.to_string(),
-        });
+    if service_id.is_some() {
+        // FIND-1044: a service id is only meaningful against a registry, and
+        // none is configured today. Never mint an identity from the header
+        // alone (anyone holding the shared Bearer could impersonate any
+        // service): fail closed exactly like an unknown user key. A future
+        // registry restores L2 here.
+        return Err((
+            axum::http::StatusCode::UNAUTHORIZED,
+            "unregistered_service_id",
+        ));
     }
 
     Ok(AuthIdentity::Transport)
+}
+
+// ── FIND-305: sharing management DTOs + admin gate ─────────────────────────
+//
+// The management endpoints live in `router.rs` (route topology owner); the
+// wire shapes live here with the rest of the server DTOs. The SDK command
+// objects (`ShareAssetInput`, …) borrow `&str`, so the server needs its own
+// owned JSON bodies; the handlers translate them (and validate enums at the
+// boundary, never in the core).
+
+/// JSON body of `POST /api/v2/sharing/assets` (share or update an asset's
+/// sharing metadata; the record itself is untouched).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingAssetRequest {
+    /// Namespace (org/project scope) holding the asset.
+    pub namespace: String,
+    /// Asset id — the shared memory record key.
+    pub asset_id: String,
+    /// Owner principal; the owner always short-circuits the checker chain.
+    pub owner_user_id: String,
+    /// Team the asset belongs to (membership is checked against it).
+    pub team_id: String,
+    /// Asset visibility: `private` | `team` | `restricted` | `agent` | `task`.
+    pub visibility: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/members` (add or re-activate a team
+/// membership).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingMemberRequest {
+    /// Namespace holding the membership.
+    pub namespace: String,
+    /// Team id.
+    pub team_id: String,
+    /// User id.
+    pub user_id: String,
+    /// Role granted by the membership: `admin` | `member` | `reviewer`.
+    pub role: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/members/revoke`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingMemberRevokeRequest {
+    /// Namespace holding the membership.
+    pub namespace: String,
+    /// Team id.
+    pub team_id: String,
+    /// User id.
+    pub user_id: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/grants` and
+/// `POST /api/v2/sharing/grants/revoke`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingGrantRequest {
+    /// Namespace holding the ACL.
+    pub namespace: String,
+    /// Asset id the grant applies to.
+    pub asset_id: String,
+    /// Subject kind: `user` | `team_role` | `agent`.
+    pub subject_type: String,
+    /// Subject id (user id, role name or agent id).
+    pub subject_id: String,
+    /// Action: `read` | `write` | `assign` | `share` | `use`.
+    pub action: String,
+}
+
+/// JSON body of `POST /api/v2/sharing/access` (evaluate the checker chain).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SharingAccessRequest {
+    /// Namespace holding the asset.
+    pub namespace: String,
+    /// Principal user id (membership is resolved for it).
+    pub user_id: String,
+    /// Asset id.
+    pub asset_id: String,
+    /// Action: `read` | `write` | `assign` | `share` | `use`.
+    pub action: String,
+    /// Optional agent id — only consulted for `agent` ACL subjects.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+}
+
+/// Whether the request principal may manage sharing (`/api/v2/sharing/*`).
+///
+/// Reuses the existing RBAC instead of inventing a second gate:
+/// - `User` (L3) → `is_system_admin` (the resolved principal's admin bit);
+/// - `Transport` (bare Bearer) → the `token_role_map` role must hold
+///   `Permission::Admin` (the same lookup `auth_middleware` performs);
+/// - the documented **dev-insecure** mode (no API key, no JWT secret, **no
+///   token role map** and `--allow-insecure` — exactly the fully
+///   credential-less condition under which `auth_middleware` serves the
+///   request unauthenticated) keeps the local console usable; in that mode the
+///   middleware returns before inserting an identity, so `None` is accepted
+///   only under the same condition;
+/// - `Service` (L2) is denied: it is registry-gated and reserved (FIND-1044).
+pub(crate) fn sharing_admin_allowed(
+    identity: Option<&AuthIdentity>,
+    auth: &AuthState,
+    bearer: Option<&str>,
+) -> bool {
+    let dev_insecure = auth.api_key.is_none()
+        && auth.jwt_secret.is_none()
+        && auth.token_role_map.is_empty()
+        && auth.allow_insecure;
+    match identity {
+        Some(AuthIdentity::User {
+            is_system_admin, ..
+        }) => *is_system_admin,
+        Some(AuthIdentity::Transport) => {
+            dev_insecure
+                || bearer
+                    .and_then(|token| auth.token_role_map.get(token))
+                    .is_some_and(|role| auth.rbac.has_permission(role, &Permission::Admin))
+        }
+        None => dev_insecure,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -618,7 +782,12 @@ mod tests {
     #[test]
     fn body_namespaces_single_surfaces_read_top_level() {
         let value = serde_json::json!({"namespace": "alpha", "key": "k"});
-        for path in ["/api/v2/records", "/api/v2/search", "/api/v2/export"] {
+        for path in [
+            "/api/v2/records",
+            "/api/v2/records/merge",
+            "/api/v2/search",
+            "/api/v2/export",
+        ] {
             assert_eq!(
                 body_namespaces_for_route(path, &value),
                 vec!["alpha".to_string()],
@@ -685,6 +854,23 @@ mod tests {
         );
     }
 
+    /// FIND-303: the merge action must never be read as a namespace named
+    /// "merge" (that would let a scoped role for `merge` pass the path check
+    /// while the real body namespace goes unchecked).
+    #[test]
+    fn extract_namespace_ignores_collection_actions() {
+        assert_eq!(extract_namespace("/api/v2/records/merge", None), None);
+        assert_eq!(extract_namespace("/api/v2/records/batch", None), None);
+        assert_eq!(
+            extract_namespace("/api/v2/records/agent%2Fmain", None),
+            Some("agent/main".to_string())
+        );
+        assert_eq!(
+            extract_namespace("/api/v2/records/alpha/k1", None),
+            Some("alpha".to_string())
+        );
+    }
+
     #[test]
     fn body_namespaces_non_body_routes_yield_empty() {
         let value = serde_json::json!({"namespace": "alpha"});
@@ -697,6 +883,7 @@ mod tests {
         for path in [
             "/api/v2/records",
             "/api/v2/records/batch",
+            "/api/v2/records/merge",
             "/api/v2/search",
             "/api/v2/export",
             "/api/v2/import",
@@ -707,5 +894,116 @@ mod tests {
         assert!(!is_body_namespace_route("/api/v2/threads", "POST"));
         assert!(!is_body_namespace_route("/api/v2/conversations", "POST"));
         assert!(!is_body_namespace_route("/api/v2/records/alpha/k1", "POST"));
+    }
+
+    // ── FIND-305: admin gate for the sharing management surface ──
+
+    /// Auth state with an optional Bearer→role mapping; `admin` and `reader`
+    /// are registered exactly like `router::app_with_extra` registers them.
+    fn auth_state(api_key: Option<&str>, allow_insecure: bool, role: Option<&str>) -> AuthState {
+        use crate::rbac::{Permission, Rbac};
+
+        let mut token_role_map = HashMap::new();
+        if let Some(role) = role {
+            token_role_map.insert("tok".to_string(), role.to_string());
+        }
+        let rbac = Arc::new(Rbac::new());
+        rbac.add_role("admin", vec![Permission::Admin]);
+        rbac.add_role("reader", vec![Permission::Read]);
+        AuthState::new(
+            api_key.map(str::to_string),
+            None,
+            None,
+            allow_insecure,
+            RbacConfig {
+                token_role_map,
+                ..RbacConfig::default()
+            },
+            rbac,
+            &[],
+            None,
+            None,
+        )
+    }
+
+    fn user(is_system_admin: bool) -> AuthIdentity {
+        AuthIdentity::User {
+            user_id: "usr-1".into(),
+            is_system_admin,
+        }
+    }
+
+    #[test]
+    fn sharing_admin_grants_system_admin_user_and_denies_plain_user() {
+        let auth = auth_state(Some("sk"), false, None);
+        assert!(sharing_admin_allowed(Some(&user(true)), &auth, Some("tok")));
+        assert!(!sharing_admin_allowed(
+            Some(&user(false)),
+            &auth,
+            Some("tok")
+        ));
+    }
+
+    #[test]
+    fn sharing_admin_grants_transport_only_with_the_admin_rbac_role() {
+        let admin = auth_state(Some("sk"), false, Some("admin"));
+        assert!(sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &admin,
+            Some("tok")
+        ));
+        let reader = auth_state(Some("sk"), false, Some("reader"));
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &reader,
+            Some("tok")
+        ));
+        // Unknown Bearer → no role → denied.
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &admin,
+            Some("other")
+        ));
+    }
+
+    #[test]
+    fn sharing_admin_follows_the_documented_dev_insecure_mode_only() {
+        // No credentials + allow_insecure: auth_middleware serves the request
+        // unauthenticated (identity is absent) and the gate stays usable.
+        let dev = auth_state(None, true, None);
+        assert!(sharing_admin_allowed(None, &dev, None));
+        assert!(sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &dev,
+            None
+        ));
+        // Credentials configured: a bare Transport without a role is denied.
+        let strict = auth_state(Some("sk"), true, None);
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &strict,
+            Some("tok")
+        ));
+        // No identity and no dev mode (should not happen behind the auth
+        // middleware) fails closed.
+        assert!(!sharing_admin_allowed(None, &strict, None));
+        // A role map means the server still authenticates: dev-insecure does
+        // not apply (the gate must never be laxer than auth_middleware).
+        let dev_with_roles = auth_state(None, true, Some("writer"));
+        assert!(!sharing_admin_allowed(None, &dev_with_roles, Some("tok")));
+        assert!(!sharing_admin_allowed(
+            Some(&AuthIdentity::Transport),
+            &dev_with_roles,
+            Some("tok")
+        ));
+    }
+
+    #[test]
+    fn sharing_admin_denies_service_identity() {
+        let auth = auth_state(Some("sk"), false, Some("admin"));
+        let service = AuthIdentity::Service {
+            service_id: "svc-1".into(),
+        };
+        assert!(!sharing_admin_allowed(Some(&service), &auth, Some("tok")));
     }
 }

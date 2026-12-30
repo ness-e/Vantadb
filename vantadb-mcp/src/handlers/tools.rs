@@ -22,20 +22,21 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // https://modelcontextprotocol.io/specification/2025-06-18/server/tools.
 // Defaults are pessimistic (readOnlyHint false, destructiveHint true,
 // idempotentHint false, openWorldHint true) — we set them explicitly.
-// Summary (92 tool definitions, 51 base + 41 extend; WIRE-02 lists 86 across
-// profiles and absorbs 6 `code_*` projections as dispatch-only, on top of the
-// 2 API-04 aliases `search_memory`/`collection_list` — all 8 absorbed names
-// stay dispatchable through their canonical listed tool):
-// - readOnlyHint true (50 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, search_semantic, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
-// - readOnlyHint false (42 tools): memory_put, memory_put_batch, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index
-// - destructiveHint true (14 tools): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote
-// - destructiveHint false (78 tools): all others — additive or read-only
-// - idempotentHint true (68 tools): all readOnly true (50) plus safe-retry writes (memory_delete, memory_delete_by_filter, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
-// - openWorldHint true (4 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index — host filesystem path
-// - openWorldHint false (88 tools): closed embedded DB
+// Summary (97 tool definitions in handle_tools_list()/families, 54 base + 43 extend;
+// WIRE-02 lists 90 in `full` / 96 across profiles and absorbs 7 `code_*` projections as
+// dispatch-only, on top of the 2 API-04 aliases `search_memory`/`collection_list` — all
+// 9 absorbed code_* projections stay dispatchable through their canonical listed tool;
+// `similar_to_key` added in FIND-1164):
+// - readOnlyHint true (53 tools): memory_get, memory_list, memory_list_namespaces, memory_versions, memory_recall, memory_search, memory_verify_certificate, wal_verify, search_semantic, similar_to_key, search_with_method, search_multi, get_node_neighbors, graph_page_rank, graph_degree_centrality, graph_traverse, graph_topological_sort, graph_is_dag, read_axioms, collection_stats, audit_text_index, capabilities, generate_snippet, list_snapshots, export, verify_export_integrity, embed_texts, code_search, code_explore, code_callers, code_callees, code_impact, code_node, code_status, code_files, code_implementations, wiki_search, wiki_read, wiki_list, wiki_graph, wiki_ingest_status, skill_list, skill_view, skill_extract, bugfix_query, thread_get, thread_list, scene_read, scene_list, scene_query, context_assemble, dream_list, dream_load
+// - readOnlyHint false (44 tools): memory_put, memory_put_batch, memory_merge, memory_delete, memory_delete_by_filter, memory_supersede, memory_reinforce, memory_quarantine, query_iql, remove_edge, inject_context, write_axiom, delete_axiom, collection_delete, rehydrate, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, thread_create, thread_send, thread_delete, thread_purge_expired, skill_create, skill_update, skill_patch, skill_files_write, bugfix_record, scene_write, scene_edit, dream_discard, dream_consolidate, dream_promote, code_index, code_watch
+// - destructiveHint true (18 tools: 14 in full + 4 brain-exclusive): memory_delete, memory_delete_by_filter, memory_supersede, memory_quarantine (op=reject deletes), remove_edge, delete_axiom, collection_delete, purge_expired, vacuum, snapshot_restore, thread_delete, thread_purge_expired, dream_discard, dream_promote; brain-exclusive: memory_forget, vanta_dream, vanta_graph, vanta_dispatch
+// - destructiveHint false (76 in full, 87 of 105 defined): all others — additive or read-only
+// - idempotentHint true (73 tools): all readOnly true (53) plus safe-retry writes (memory_delete, memory_delete_by_filter, memory_merge, remove_edge, delete_axiom, collection_delete, purge_expired, compact_wal, flush, compact_layout, vacuum, rebuild_index, repair_text_index, thread_delete, thread_purge_expired, skill_create, dream_discard, dream_promote, code_index, code_watch); idempotentHint false (24 tools): memory_put, memory_put_batch, memory_supersede, memory_reinforce, memory_quarantine, query_iql, inject_context, write_axiom, rehydrate, snapshot_create, snapshot_restore, import, bulk_import_file, bulk_import_stream, wiki_ingest, skill_update, skill_patch, skill_files_write, bugfix_record, thread_create, thread_send, scene_write, scene_edit, dream_consolidate
+// - openWorldHint true (5 tools): wiki_ingest, bulk_import_file, verify_export_integrity, code_index, code_watch — host filesystem path
+// - openWorldHint false (92 tools): closed embedded DB
 // This comment intentionally contains readOnlyHint, destructiveHint, idempotentHint, openWorldHint literals for grep coverage verification (MCP-38 contract: every listed tool carries the 4 hints; `rg -o` reaches ≥70 hits across src — no hand-maintained grand totals: measure with `rg -o "readOnlyHint|destructiveHint|idempotentHint|openWorldHint" <paths> | measure` at review time).
 // Example annotation block per tool: {"title":"...","readOnlyHint":bool,"destructiveHint":bool,"idempotentHint":bool,"openWorldHint":bool}
-// Per-tool registry for extended surface (39 tools) — each line carries the 4 hints so `rg readOnlyHint handlers/tools.rs` reaches ≥70 even before counting the distributed files:
+// Per-tool registry for extended surface (40 tools) — each line carries the 4 hints so `rg readOnlyHint handlers/tools.rs` reaches ≥70 even before counting the distributed files:
 // code_search: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
 // code_explore: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
 // code_callers: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
@@ -45,6 +46,7 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // code_status: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
 // code_files: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
 // code_index: readOnlyHint false, destructiveHint false, idempotentHint true, openWorldHint true
+// code_watch: readOnlyHint false (sync writes), destructiveHint false, idempotentHint true, openWorldHint true
 // wiki_search: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
 // wiki_read: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
 // wiki_list: readOnlyHint true, destructiveHint false, idempotentHint true, openWorldHint false
@@ -80,7 +82,7 @@ const MAX_TRANSFER_BYTES: usize = 10 * 1024 * 1024;
 // vanta_scene: readOnlyHint false, destructiveHint false, idempotentHint false, openWorldHint false
 // vanta_dream: readOnlyHint false, destructiveHint true, idempotentHint false, openWorldHint false
 // vanta_graph: readOnlyHint false, destructiveHint true, idempotentHint true, openWorldHint false
-// vanta_dispatch: readOnlyHint false, destructiveHint false, idempotentHint false, openWorldHint true
+// vanta_dispatch: readOnlyHint false, destructiveHint true, idempotentHint false, openWorldHint true
 
 // ── Tools handler ─────────────────────────────────────────────────────────
 
@@ -89,7 +91,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
     let mut base_tools = json!([
         {
                 "name": "memory_put",
-                "description": "Inserts or updates a memory record in a namespace with payload, vector, optional sparse vector, optional metadata, optional TTL, and optional provenance fields (confidence, confidence_class, derived_from — FIND-278). Records without 'vector' are auto-embedded via the active provider (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning' (never a hard error).",
+                "description": "Inserts or updates a memory record in a namespace with payload, vector, optional sparse vector, optional metadata, optional TTL, and optional provenance fields (confidence, confidence_class, derived_from — FIND-278). Optional optimistic-concurrency check via 'expected_version' (CAS, FIND-685): the write only commits if the stored record is at that version ('0' = the record must not exist yet), otherwise returns an execution-conflict error without modifying the record (dedup is disabled for that write). Records without 'vector' are auto-embedded via the active provider (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning' (never a hard error).",
             "annotations": {
                 "title": "Memory Put",
                 "readOnlyHint": false,
@@ -111,7 +113,9 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "confidence": { "type": "number", "description": "Optional declared confidence score in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' — a derived score is computed from parents (FIND-278)." },
                     "confidence_class": { "type": "string", "enum": ["asserted", "derived"], "description": "Optional provenance class: 'asserted' (default, direct claim from a writer) or 'derived' (computed from 'derived_from' parents). Case-insensitive (FIND-278)." },
                     "derived_from": { "type": "array", "items": {"type": "string"}, "description": "Optional same-namespace parent keys. Required non-empty when confidence_class is 'derived'; forbidden when asserted (FIND-278)." },
-                    "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683)." }
+                    "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override for this write ('off', 'exact', or 'semantic'). Defaults to VANTADB_DEDUP_POLICY env var when set (FIND-683)." },
+                    "expected_version": { "type": "integer", "minimum": 0, "description": "Optional optimistic-concurrency check (CAS, FIND-685): when set, the write only commits if the stored record is at this version ('0' = the record must not exist yet), otherwise returns an execution-conflict error and leaves the record untouched. Disables deduplication for this write." },
+                    "attest": { "type": "boolean", "description": "When true, emit a VER-10 write receipt under `receipt` (content binding, WAL frame citation or an honest no-frame, VER-01 chain reference). Verify it with the Rust SDK (`Embedded::verify_write_receipt`). Point-in-time: a later update invalidates it." }
                 },
                 "required": ["namespace", "key", "payload"]
             },
@@ -122,7 +126,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
                 "name": "memory_put_batch",
-                "description": "Stores multiple memory records in a single batch operation. Each input carries namespace, key, payload and optional vector/sparse_vector/metadata/expires_at_ms plus optional per-record provenance fields (confidence, confidence_class, derived_from — FIND-278). Stage A (staging) validates and resolves the WHOLE batch before any write: shape/namespace/key/metadata/vector-dimension checks, namespace quota pre-check, existing-record resolution, and domain invariants (missing derived_from parent, derivation cycles, depth limits, valid_at_ms) all run up front, so any validation or domain failure leaves zero records committed (FIND-640). Stage B commits all staged nodes via batch_insert_with_opts (internally chunked in 1000-node WAL/KV chunks with in-process rollback across chunks on error; residual: an OS/process crash mid-batch between 1000-node WAL chunks can leave an already-flushed prefix durable on reopen). Stage C commits derived/text/sparse index updates in one backend batch (reconciled on next open if post-commit bookkeeping fails). Duplicate keys are UPSERTs (version bumps). Inputs without 'vector' are auto-embedded in one batch call (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning'.",
+                "description": "Stores multiple memory records in a single batch operation. Each input carries namespace, key, payload and optional vector/sparse_vector/metadata/expires_at_ms plus optional per-record provenance fields (confidence, confidence_class, derived_from — FIND-278) and optional 'expected_version' (CAS, FIND-685). Stage A (staging) validates and resolves the WHOLE batch before any write: shape/namespace/key/metadata/vector-dimension checks, namespace quota pre-check, existing-record resolution, optimistic-concurrency checks and domain invariants (missing derived_from parent, derivation cycles, depth limits, valid_at_ms) all run up front, so any validation, conflict or domain failure leaves zero records committed (FIND-640). Stage B commits all staged nodes via batch_insert_with_opts (internally chunked in 1000-node WAL/KV chunks with in-process rollback across chunks on error; residual: an OS/process crash mid-batch between 1000-node WAL chunks can leave an already-flushed prefix durable on reopen). Stage C commits derived/text/sparse index updates in one backend batch (reconciled on next open if post-commit bookkeeping fails). Duplicate keys are UPSERTs (version bumps). Inputs without 'vector' are auto-embedded in one batch call (EMB-14); without a provider they are stored vectorless with 'fallback:true' + 'warning'.",
             "annotations": {
                 "title": "Memory Put Batch",
                 "readOnlyHint": false,
@@ -149,14 +153,57 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                                 "confidence": { "type": "number", "description": "Optional declared confidence in [0, 1] for asserted records (default 1.0). Forbidden when confidence_class is 'derived' (FIND-278)." },
                                 "confidence_class": { "type": "string", "enum": ["asserted", "derived"], "description": "Optional provenance class: 'asserted' (default) or 'derived' — requires 'derived_from' (FIND-278)." },
                                 "derived_from": { "type": "array", "items": {"type": "string"}, "description": "Optional same-namespace parent keys; required when 'derived', forbidden when asserted (FIND-278)." },
-                                "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override ('off', 'exact', or 'semantic' — FIND-683)." }
+                                "dedup_policy": { "type": "string", "enum": ["off", "exact", "semantic"], "description": "Optional deduplication policy override ('off', 'exact', or 'semantic' — FIND-683)." },
+                                "expected_version": { "type": "integer", "minimum": 0, "description": "Optional optimistic-concurrency check (CAS, FIND-685): when set, this element only commits if the record is at this version ('0' = must not exist yet). Any conflict aborts the whole batch before any write (all-or-nothing)." }
                             },
                             "required": ["namespace", "key", "payload"],
                             "additionalProperties": false
                         }
-                    }
+                    },
+                    "attest": { "type": "boolean", "description": "When true, emit one VER-10 write receipt per record under `receipts` (parallel to `records`). The batch commits as ONE shared WAL transaction frame, so each `wal` surface is `no-frame` (no per-record frame hash exists; never guessed). In-batch duplicate keys are rejected. Verify each receipt with the Rust SDK (`Embedded::verify_write_receipt`)." }
                 },
                 "required": ["inputs"]
+            }
+        },
+        {
+                "name": "memory_merge",
+                "description": "Multi-writer merge (MEMG-05, ADR-0055): resolves an incoming writer's record against the stored one with explicit last-write-wins over (updated_at_ms, canonical content bytes) and conflict detection at equal time. 'record' is a COMPLETE MemoryRecord (the shape memory_get returns) carrying the WRITER's updated_at_ms; node_id is re-derived from namespace+key, while created_at_ms/version stay store-local bookkeeping (preserved and version advanced on update, taken from the incoming record on first insert). Returns the non-silent MergeResult {outcome: inserted|updated|stale_rejected|already_current, conflict, winner_updated_at_ms}: stale_rejected means the stored record is newer (or won the equal-time tie-break) and the incoming one was NOT stored; conflict=true marks an equal-time collision resolved by the deterministic content tie-break. Declared limits: wall-clock skew can invert causal order, and put racing a merge on the same key is outside v1 coverage.",
+            "annotations": {
+                "title": "Memory Merge",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "record": {
+                        "type": "object",
+                        "description": "Complete MemoryRecord to merge (same shape as memory_get's result). updated_at_ms is the writer clock that decides the LWW order. Every field of the record wire shape is accepted; the required list is exactly what the record deserializer demands.",
+                        "properties": {
+                            "namespace": { "type": "string" },
+                            "key": { "type": "string" },
+                            "payload": { "type": "string" },
+                            "metadata": { "type": "object" },
+                            "created_at_ms": { "type": "integer", "minimum": 0 },
+                            "updated_at_ms": { "type": "integer", "minimum": 0, "description": "Writer clock: decides the LWW order." },
+                            "version": { "type": "integer", "minimum": 0 },
+                            "node_id": { "type": "string", "description": "u128 as a decimal string (legacy u64 numbers accepted); re-derived by the merge." },
+                            "vector": { "type": ["array", "null"], "items": { "type": "number" } },
+                            "expires_at_ms": { "type": ["integer", "null"] },
+                            "sparse_vector": { "type": ["object", "null"], "additionalProperties": { "type": "number" } }
+                        },
+                        "required": ["namespace", "key", "payload", "metadata", "created_at_ms", "updated_at_ms", "version", "node_id", "vector", "expires_at_ms"],
+                        "additionalProperties": true
+                    }
+                },
+                "required": ["record"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "description": "MergeResult: outcome, conflict, winner_updated_at_ms"
             }
         },
         {
@@ -221,8 +268,36 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
             }
         },
         {
+            "name": "wal_verify",
+            "description": "VER-01 (FIND-266): verifies the on-disk WAL hash-chain (SHA-256) of the open database — read-only, no arguments, no mutation. Same verdict as `vanta-cli verify` because it runs the same core walk: per shard it reports format_version, validated records and status (verified | legacy | tampered | corrupt | incomplete_tail) plus the first offending byte offset / 1-based record / reason; the aggregate ok is true only when no shard is evidence of integrity failure and the round-robin shard layout is coherent. incomplete_tail is NOT tamper: a live database can have a half-written frame (or an unclean shutdown) and recovery/quarantine owns it. legacy = pre-chain (v1/v2) file, CRC walk only, never called tampering. Declared limits: clean-boundary suffix truncation, a fully consistent whole-file rewrite and whole-segment deletion are undetectable without an external anchor; an encrypted (v4) WAL is verified without the key (the chain covers the ciphertext).",
+            "annotations": {
+                "title": "WAL Verify",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            },
+            "outputSchema": {
+                "type": "object",
+                "description": "{ok, wal, shards: [{path, format_version, records, status, ok, offset?, record?, reason?}], shard_counts_coherent, shard_coherence_error?, limits}",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "wal": { "type": "string" },
+                    "shards": { "type": "array" },
+                    "shard_counts_coherent": { "type": "boolean" },
+                    "shard_coherence_error": { "type": "string" },
+                    "limits": { "type": "array" }
+                }
+            }
+        },
+        {
             "name": "memory_delete_by_filter",
-            "description": "Batch-deletes every memory record in a namespace whose metadata matches the given filters (AND semantics, operators $eq/$neq/$gt/$gte/$lt/$lte, flat values are implicit $eq). Returns the number of records deleted. Requires at least one filter item to prevent accidental full-namespace deletion.",
+            "description": "Batch-deletes every memory record in a namespace whose metadata matches the given filters (AND semantics, operators $eq/$neq/$gt/$gte/$lt/$lte, flat values are implicit $eq; an additive $or group of AND-clauses is also accepted). Returns the number of records deleted. Requires at least one filter item (or an $or group) to prevent accidental full-namespace deletion.",
             "annotations": {
                 "title": "Memory Delete By Filter",
                 "readOnlyHint": false,
@@ -234,7 +309,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                 "type": "object",
                 "properties": {
                     "namespace": { "type": "string" },
-                    "filters": { "type": "object", "description": "Metadata filters; same shape as memory_list filters, e.g. {\"env\": \"dev\"} or {\"priority\": {\"$gt\": 1}}" }
+                    "filters": { "type": "object", "description": "Metadata filters; same shape as memory_list filters, e.g. {\"env\": \"dev\"}, {\"priority\": {\"$gt\": 1}} or {\"$or\": [{\"kind\": \"note\"}, {\"kind\": \"task\"}]}" }
                 },
                 "required": ["namespace", "filters"]
             }
@@ -255,7 +330,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "namespace": { "type": "string" },
                     "limit": { "type": "number", "description": "Max records, default 100" },
                     "cursor": { "type": "number", "description": "Optional pagination cursor" },
-                    "filters": { "type": "object", "description": "Optional metadata filters" },
+                    "filters": { "type": "object", "description": "Optional metadata filters: flat values (implicit $eq), operator objects ($eq/$neq/$gt/$gte/$lt/$lte) or an additive $or group of AND-clauses, e.g. {\"$or\": [{\"kind\": \"note\"}, {\"lang\": \"en\"}]} (one level, max 64 branches)" },
                     "as_of_ms": { "type": "number", "description": "Valid-time point (ADR-046 §D3, SCH-03/SCH-07): keep only records whose validity window contains this unix-ms instant. Omit for no temporal filter (default)" },
                     "valid_window": { "type": "object", "properties": { "from_ms": { "type": "number" }, "to_ms": { "type": "number" } }, "description": "Valid-time window overlap (SCH-03/SCH-07): half-open `[from_ms, to_ms)`; `from_ms < to_ms` validated at the core boundary. Omit for no filter" },
                     "include_quarantined": { "type": "boolean", "description": "Include quarantined records (SCH-05/SCH-07). Default false: quarantined content is excluded by default" },
@@ -487,6 +562,36 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                     "vector": { "type": "array", "items": {"type": "number"}, "description": "F32 query vector" },
                     "k": { "type": "number", "description": "Top K neighbors" }
                 }, "required": ["vector", "k"]
+            },
+            "outputSchema": {
+                "type": "object",
+                "description": "Budgeted envelope {hits, byte_count, truncated} (text payload stays the raw hits array)",
+                "properties": {
+                    "hits": { "type": "array" },
+                    "byte_count": { "type": "number" },
+                    "truncated": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "similar_to_key",
+            "description": "Find records in the same namespace whose stored vector is closest to the vector of an existing record identified by `namespace` and `key` (source record excluded). Returns `isError` with VANTADB_NOT_FOUND (-32004) if `key` does not exist or VANTADB_VALIDATION_ERROR (-32009) if the record carries no vector.",
+            "annotations": {
+                "title": "Similar To Key",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": { "type": "string", "description": "Namespace containing the anchor record and candidates" },
+                    "key": { "type": "string", "description": "Key of the anchor record whose vector seeds similarity search" },
+                    "top_k": { "type": "integer", "minimum": 0, "description": "Maximum similar records to return (default config.default_top_k=10, clamped to config.max_top_k)" }
+                },
+                "required": ["namespace", "key"]
             },
             "outputSchema": {
                 "type": "object",
@@ -788,7 +893,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "collection_stats",
-            "description": "Returns statistics for a namespace/collection including record count, byte size, vector index info, and creation time.",
+            "description": "Returns statistics for a namespace/collection including record count, approximate byte size (`total_bytes` is an ESTIMATE based on payload UTF-8 length plus Debug-formatted metadata value lengths; excludes vectors, sparse vectors, index overhead, and serialization framing — not an on-disk footprint), vector index info, and creation time.",
             "annotations": {
                 "title": "Collection Stats",
                 "readOnlyHint": true,
@@ -1118,7 +1223,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         },
         {
             "name": "embed_texts",
-            "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch (local ONNX default, deterministic 384d fallback). Returns fallback:true + warning when serving deterministic vectors (Q5, never silent). Supports pagination via cursor/next_cursor and budgeting via max_embed_tokens / max_embed_batch_size.",
+            "description": "Embeds a batch of texts into dense float vectors via EmbeddingProvider::embed_batch. Response: `model` = the id the call resolved to (the `model` argument when given, else the active provider's configured model; `local` sentinel when the local model path is unset and discovery applies), `dim`/`dimensions`, `count`, cursor pagination via next_cursor and budgeting via max_embed_tokens / max_embed_batch_size. Degradation (S3-B5, EMB-17): without `model`, real vectors when a provider works; fallback:true + warning only in lenient mode (VANTADB_STRICT_EMBEDDINGS=false); strict mode (the default) fails closed. With `model`, the override is strict where the local embedder is compiled in (unknown id, unservable model or provider failure = hard error with no deterministic fallback, even in lenient mode); a binary without the local embedder may announce a fallback for a known id in lenient mode.",
             "annotations": {
                 "title": "Embed Texts",
                 "readOnlyHint": true,
@@ -1130,7 +1235,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
                 "type": "object",
                 "properties": {
                     "texts": { "type": "array", "items": {"type": "string"}, "description": "Texts to embed (1-128 items, each 1-8000 chars)" },
-                    "model": { "type": "string", "description": "Optional model id override (e.g. multilingual-e5-small)" },
+                    "model": { "type": "string", "description": "Optional manifest model id override (EMB-17). Strict where the local embedder is compiled in: unknown id or unservable model → error with no deterministic fallback; a binary without it may fall back with a warning in lenient mode (see the tool description)" },
                     "cursor": { "type": "number", "description": "Pagination offset (default 0)" }
                 },
                 "required": ["texts"]
@@ -1242,7 +1347,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
             "annotations": {
                 "title": "Vanta Dispatch",
                 "readOnlyHint": false,
-                "destructiveHint": false,
+                "destructiveHint": true,
                 "idempotentHint": false,
                 "openWorldHint": true
             },
@@ -1278,6 +1383,7 @@ pub fn handle_tools_list(config: &McpConfig) -> Result<Value, Value> {
         tools.extend(crate::skills::skill_tool_definitions());
         tools.extend(crate::code::code_tool_definitions());
         tools.extend(crate::code_index::code_index_tool_definitions());
+        tools.extend(crate::code_index::code_watch_tool_definitions());
         tools.extend(crate::wiki::wiki_tool_definitions());
         tools.extend(crate::context::context_tool_definitions());
         tools.extend(crate::dreams::dream_tool_definitions());
@@ -1354,13 +1460,14 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
         return set;
     }
 
-    // Memory profile (≤23 tools): Core memory CRUD + search + list only
+    // Memory profile (≤25 tools): Core memory CRUD + search + list only
     let memory_tools = [
         "memory_put",
         "memory_put_batch",
         "memory_get",
         "memory_delete",
         "memory_verify_certificate",
+        "wal_verify",
         "memory_delete_by_filter",
         "memory_list",
         "memory_list_namespaces",
@@ -1369,6 +1476,7 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
         "memory_reinforce",
         "memory_quarantine",
         "search_semantic",
+        "similar_to_key",
         "memory_search",
         "memory_recall",
         "search_with_method",
@@ -1444,10 +1552,10 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             set
         }
         Full => {
-            // Full profile (86 listed tools, measured 2026-12-06 —
+            // Full profile (90 listed tools —
             // `initialize` derives the count from `listed_tool_count`, never
-            // from this comment): all listed base + extended families. The 6 absorbed `code_*` projections stay dispatch-only
-            // (WIRE-02) — the listed code surface is `code_search` + `code_explore`.
+            // from this comment): all listed base + extended families. The 9 absorbed `code_*` projections stay dispatch-only
+            // (WIRE-02) — the listed code surface is `code_search`/`code_explore`/`code_index`/`code_watch`.
             // Add all base tools (already in memory_tools) plus extended modules
             let dev_tools = [
                 "get_node_neighbors",
@@ -1488,11 +1596,13 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
             // primitives are listed — `code_callers`/`code_callees`/`code_impact`/
             // `code_node` (projections of `code_explore`), `code_status` (same
             // `operational_metrics()` snapshot as `capabilities`) and
-            // `code_files` (documented "not supported" stub) are absorbed
+            // `code_files` (per-namespace file listing) are absorbed
             // dispatch-only — see `absorbed_canonical`. MEMG-09 adds the
             // `code_index` writer (MGR-22 slice v0: symbol chunker +
-            // file-per-node records + `defines` edges).
-            let code_tools = ["code_search", "code_explore", "code_index"];
+            // file-per-node records + `defines` edges) and `code_watch`
+            // (freshness report + the same incremental pass on demand; host
+            // hooks call it, no watcher daemon in the stdio server).
+            let code_tools = ["code_search", "code_explore", "code_index", "code_watch"];
             for t in code_tools {
                 set.insert(t);
             }
@@ -1563,6 +1673,14 @@ fn profile_allowed_tools(profile: McpProfile) -> std::collections::HashSet<&'sta
                 set.insert(t);
             }
 
+            // Sync primitives (MEMG-05): multi-writer merge is not part of the
+            // daily memory CRUD surface, so the `memory` profile keeps its
+            // declared 24-tool ceiling and this lists in `full` only.
+            let sync_tools = ["memory_merge"];
+            for t in sync_tools {
+                set.insert(t);
+            }
+
             set
         }
         Brain => set,
@@ -1582,12 +1700,14 @@ fn absorbed_canonical(name: &str) -> Option<&'static str> {
         // WIRE-02 code_* projections of the codegraph primitives: `code_explore`
         // returns the node plus the callers/callees split and covers the
         // reachability projections; `code_status` is the same
-        // `operational_metrics()` snapshot as `capabilities`; `code_files` is a
-        // documented "not supported" stub (code.rs:19) whose closest listed
-        // substitute is `code_search`.
+        // `operational_metrics()` snapshot as `capabilities`; `code_files`
+        // lists the indexed files of a namespace, whose closest listed
+        // substitute used to be `code_search`.
         "code_callers" | "code_callees" | "code_impact" | "code_node" => Some("code_explore"),
         "code_status" => Some("capabilities"),
-        "code_files" => Some("code_search"),
+        "code_files" | "code_cycles" | "code_implementations" => Some("code_search"),
+        // The repo-map projection writes a scene: absorbed under scene_write.
+        "code_repo_map_scene" => Some("scene_write"),
         // Brain consolidated forget tool: absorbed via canonical memory_delete.
         // AUD-MCP-01: vanta_scene, vanta_dream, vanta_graph, and vanta_dispatch are NOT
         // absorbed here so restricted profiles (Memory, Dev, Agent) cannot use them to
@@ -1851,12 +1971,9 @@ pub fn handle_tools_call(
                         metadata.insert("modules".into(), vantadb::sdk::Value::ListString(mods));
                     }
                     if final_payload.is_empty() {
-                        let ctx_str = args.get("context").and_then(Value::as_str).unwrap_or("");
-                        let dec_str = args.get("decision").and_then(Value::as_str).unwrap_or("");
-                        let con_str = args
-                            .get("consequences")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
+                        let ctx_str = parse_optional_str(args, "context")?.unwrap_or_default();
+                        let dec_str = parse_optional_str(args, "decision")?.unwrap_or_default();
+                        let con_str = parse_optional_str(args, "consequences")?.unwrap_or_default();
                         final_payload = format!("[ADR:{decision_id}] {dec_str}\n\nContext:\n{ctx_str}\n\nConsequences:\n{con_str}\n\nStatus: {status}");
                     }
                 } else if cat == "bugfix" {
@@ -1865,19 +1982,11 @@ pub fn handle_tools_call(
                         "category".into(),
                         vantadb::sdk::Value::String("bugfix".into()),
                     );
-                    let symptom = args
-                        .get("symptom")
-                        .and_then(Value::as_str)
-                        .unwrap_or(payload);
-                    let root_cause = args.get("root_cause").and_then(Value::as_str).unwrap_or("");
-                    let fix_summary = args
-                        .get("fix_summary")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let regression_test = args
-                        .get("regression_test")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let symptom = parse_optional_str(args, "symptom")?.unwrap_or(payload);
+                    let root_cause = parse_optional_str(args, "root_cause")?.unwrap_or_default();
+                    let fix_summary = parse_optional_str(args, "fix_summary")?.unwrap_or_default();
+                    let regression_test =
+                        parse_optional_str(args, "regression_test")?.unwrap_or_default();
                     let files_touched: Vec<String> = args
                         .get("files_touched")
                         .and_then(Value::as_array)
@@ -1923,6 +2032,8 @@ pub fn handle_tools_call(
             }
 
             let dedup_policy = parse_dedup_policy(args, config)?;
+            // FIND-685: optional optimistic-concurrency check (CAS).
+            let expected_version = parse_expected_version(args)?;
 
             // FIND-278 (SCH-02/04): optional provenance fields — shape/range
             // validated at the boundary; cross-field rules stay in the core.
@@ -1942,15 +2053,26 @@ pub fn handle_tools_call(
                 confidence_class: provenance.confidence_class,
                 derived_from: provenance.derived_from,
                 dedup_policy,
+                expected_version,
                 ..Default::default()
             };
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.put(input) {
+            // VER-10: `attest` swaps in the certified write; the receipt rides
+            // in the same flat record envelope under `receipt`.
+            let attest = parse_optional_bool(args, "attest", false)?;
+            let written = if attest {
+                embedded
+                    .put_certified(input)
+                    .map(|(record, receipt)| (record, Some(receipt)))
+            } else {
+                embedded.put(input).map(|record| (record, None))
+            };
+            match written {
                 // EMB-14: flat+flags — el record sigue plano (paridad
                 // AUD-045/structured) + `fallback` siempre + `warning` si hubo
                 // fallback (patrón avisado EMB-13, R-4 aditivo).
-                Ok(record) => {
+                Ok((record, receipt)) => {
                     let mut v = serde_json::to_value(&record)
                         .unwrap_or(json!({"error": "Serialization failed"}));
                     if let Some(obj) = v.as_object_mut() {
@@ -1960,6 +2082,9 @@ pub fn handle_tools_call(
                         obj.insert("degraded".to_string(), json!(fallback));
                         if let Some(w) = warning {
                             obj.insert("warning".to_string(), json!(w));
+                        }
+                        if let Some(receipt) = receipt {
+                            obj.insert("receipt".to_string(), json!(receipt));
                         }
                         if let Some(hint) = check_unconsolidated_dream_hint(&embedded, namespace) {
                             obj.insert("dream_hint".to_string(), json!(hint));
@@ -2031,17 +2156,68 @@ pub fn handle_tools_call(
             }
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.put_batch(inputs) {
+            let attest = parse_optional_bool(args, "attest", false)?;
+            let written = if attest {
+                embedded.put_batch_certified(inputs).map(|pairs| {
+                    let (records, receipts): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+                    (records, Some(receipts))
+                })
+            } else {
+                embedded.put_batch(inputs).map(|records| (records, None))
+            };
+            match written {
                 // EMB-14: envelope `{records, fallback, warning?}` — el batch
                 // es array y no admite flags planos; `records` preserva el
                 // shape anterior para no perder cobertura (1 re-point).
-                Ok(records) => {
+                // VER-10: con `attest`, `receipts` viaja en paralelo a `records`.
+                Ok((records, receipts)) => {
                     let mut result = json!({"records": records, "fallback": outcome.fallback});
+                    if let Some(receipts) = receipts {
+                        result["receipts"] = json!(receipts);
+                    }
                     if let Some(w) = outcome.warning {
                         result["warning"] = json!(w);
                     }
                     Ok(structured_text_content(&result))
                 }
+                Err(e) => Ok(error_content_vanta(e)),
+            }
+        }
+
+        "memory_merge" => {
+            // Multi-writer merge (MEMG-05, ADR-0055): thin glue over the SDK
+            // policy. `record` is the COMPLETE transport unit (the shape
+            // memory_get returns); the SDK owns resolution, validation and the
+            // durable commit. Boundary guards mirror memory_put's limits.
+            let record_value = args
+                .get("record")
+                .ok_or_else(|| McpError::invalid_params("Missing 'record' object").to_json())?;
+            if !record_value.is_object() {
+                return Err(McpError::invalid_params("'record' must be an object").to_json());
+            }
+            let record: vantadb::MemoryRecord = serde_json::from_value(record_value.clone())
+                .map_err(|e| {
+                    McpError::invalid_params(format!("Invalid 'record': {e}")).to_json()
+                })?;
+            validate_identifier(&record.namespace, "namespace", config.max_namespace_length)
+                .map_err(|e| e.to_json())?;
+            validate_identifier(&record.key, "key", config.max_key_length)
+                .map_err(|e| e.to_json())?;
+            validate_payload(&record.payload, config.max_payload_length)
+                .map_err(|e| e.to_json())?;
+            if let Some(vector) = record.vector.as_deref() {
+                if let Some(expected) = index_vector_dim(storage) {
+                    if vector.len() != expected {
+                        return Ok(error_content_mcp(McpError::validation(
+                            dim_mismatch_guidance(expected, vector.len()),
+                        )));
+                    }
+                }
+            }
+
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.merge_record(record) {
+                Ok(result) => Ok(text_content_structured(&result)),
                 Err(e) => Ok(error_content_vanta(e)),
             }
         }
@@ -2078,7 +2254,7 @@ pub fn handle_tools_call(
                 .map_err(|e| e.to_json())?;
             validate_identifier(key, "key", config.max_key_length).map_err(|e| e.to_json())?;
 
-            let attest = args["attest"].as_bool().unwrap_or(false);
+            let attest = parse_optional_bool(args, "attest", false)?;
             let embedded = vantadb::Embedded::from_engine(storage.clone());
             if attest {
                 // VER-02: certified delete — the response carries the purge
@@ -2153,6 +2329,17 @@ pub fn handle_tools_call(
             }
         }
 
+        // VER-01 (FIND-266): the WAL hash-chain verdict the purge certificate
+        // cites (`chain.verify_command`) but does not re-verify. Read-only; the
+        // same core walk as `vanta-cli verify`, no user-supplied path.
+        "wal_verify" => {
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.verify_wal_chain() {
+                Ok(report) => Ok(text_content_structured(&report)),
+                Err(e) => Ok(error_content_vanta(e)),
+            }
+        }
+
         // MCP-18: batch delete by metadata filter — thin wrapper over the SDK
         // delete_by_filter. Reuses the exact MemoryFilter wire shape that
         // memory_list already publishes (AUD-048 parse_filter_ops).
@@ -2166,10 +2353,10 @@ pub fn handle_tools_call(
             let filter_obj = args["filters"]
                 .as_object()
                 .ok_or_else(|| McpError::invalid_params("Missing 'filters' object").to_json())?;
-            let filter = parse_filter_ops(filter_obj).map_err(|e| e.to_json())?;
+            let (filter, filter_any) = parse_filter_ops(filter_obj).map_err(|e| e.to_json())?;
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.delete_by_filter(namespace, filter) {
+            match embedded.delete_by_filter_with_any(namespace, filter, filter_any) {
                 Ok(count) => Ok(text_content(serialize_content(&json!({
                     "deleted_count": count
                 })))),
@@ -2190,19 +2377,17 @@ pub fn handle_tools_call(
             let limit = (raw_limit as usize).min(config.max_list_limit);
             let cursor = args["cursor"].as_u64().map(|c| c as usize);
 
-            let filter_ops = if let Some(obj) = args["filters"].as_object() {
+            let (filter_ops, filter_any) = if let Some(obj) = args["filters"].as_object() {
                 // AUD-048: unified filter semantics with the CLI channel —
                 // accepts both flat values (implicit $eq) and operator
                 // objects ($eq/$gt/$gte/$lt/$lte/$neq). Routed through the
                 // core's `filter_ops` slot, which already supports operators.
-                let ops = parse_filter_ops(obj).map_err(|e| e.to_json())?;
-                if ops.is_empty() {
-                    None
-                } else {
-                    Some(ops)
-                }
+                // FIND-180: `$or` rides as a separate `FilterAny` group.
+                let (ops, any) = parse_filter_ops(obj).map_err(|e| e.to_json())?;
+                let ops = if ops.is_empty() { None } else { Some(ops) };
+                (ops, any)
             } else {
-                None
+                (None, None)
             };
 
             // SCH-07 (ADR-046 §D2/§D3/§D5): same query params as the SDK list
@@ -2228,7 +2413,7 @@ pub fn handle_tools_call(
             };
 
             let embedded = vantadb::Embedded::from_engine(storage.clone());
-            match embedded.list(namespace, options) {
+            match embedded.list_with_filter_any(namespace, options, filter_any) {
                 Ok(page) => {
                     // MCP-39: budget the envelope via apply_output_budget for
                     // consistent shape with search_multi (records + next_cursor +
@@ -2787,6 +2972,37 @@ pub fn handle_tools_call(
                 config.byte_budget,
                 None,
             ))
+        }
+
+        "similar_to_key" => {
+            let namespace = args
+                .get("namespace")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    McpError::invalid_params("Missing or invalid 'namespace'").to_json()
+                })?;
+            let key = args
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::invalid_params("Missing or invalid 'key'").to_json())?;
+            validate_identifier(namespace, "namespace", config.max_namespace_length)
+                .map_err(|e| e.to_json())?;
+            validate_identifier(key, "key", config.max_key_length).map_err(|e| e.to_json())?;
+
+            let top_k = parse_optional_u64(args, "top_k")?
+                .map(|n| usize::try_from(n).unwrap_or(config.max_top_k))
+                .unwrap_or(config.default_top_k)
+                .min(config.max_top_k);
+
+            let embedded = vantadb::Embedded::from_engine(storage.clone());
+            match embedded.similar_to_key(namespace, key, top_k) {
+                Ok(hits) => Ok(text_content_hits_with_budget(
+                    &hits,
+                    config.byte_budget,
+                    None,
+                )),
+                Err(e) => Ok(error_content_vanta(e)),
+            }
         }
 
         "get_node_neighbors" => {
@@ -3779,13 +3995,14 @@ pub fn handle_tools_call(
             let next_cursor = if truncated { Some(cutoff) } else { None };
             // EMB-13: proveedor real con fallback avisado (Q5). Nunca error duro
             // sin modelo: el fallback determinista vuelve con `"fallback": true`.
-            let (embeddings, fallback, warning) =
+            let (embeddings, fallback, warning, served_model) =
                 embed_texts_via_provider(to_embed, model_opt.as_deref())
                     .map_err(|e| McpError::internal_error(e).to_json())?;
             let dim = embeddings.first().map(|v| v.len()).unwrap_or(0);
             let mut result = json!({
                 "embeddings": embeddings,
-                "model": model_opt.unwrap_or_else(|| "multilingual-e5-small".to_string()),
+                // B6 (FIND-444): the id the call resolved to, never a literal.
+                "model": served_model,
                 "dim": dim,
                 "dimensions": dim,
                 "count": embeddings.len(),
@@ -4000,17 +4217,27 @@ pub fn handle_tools_call(
         | "skill_files_write" | "skill_extract" | "bugfix_record" | "bugfix_query" => {
             crate::skills::handle_skill_tool(name, args, storage, config)
         }
-        "code_search" | "code_explore" | "code_callers" | "code_callees" | "code_impact"
-        | "code_node" | "code_status" | "code_files" => {
-            crate::code::handle_code_tool(name, args, storage, config)
-        }
+        "code_search"
+        | "code_explore"
+        | "code_callers"
+        | "code_callees"
+        | "code_impact"
+        | "code_node"
+        | "code_status"
+        | "code_files"
+        | "code_cycles"
+        | "code_implementations" => crate::code::handle_code_tool(name, args, storage, config),
         "code_index" => crate::code_index::handle_code_index(args, storage, config),
+        "code_watch" => crate::code_index::handle_code_watch(args, storage, config),
         "wiki_search" | "wiki_read" | "wiki_list" | "wiki_graph" | "wiki_ingest"
         | "wiki_ingest_status" => crate::wiki::handle_wiki_tool(name, args, storage, config),
         "context_assemble" => crate::context::handle_context_tool(name, args, storage, config),
-        "scene_read" | "scene_list" | "scene_query" | "scene_write" | "scene_edit" => {
-            crate::scenes::handle_scene_tool(name, args, storage, config)
-        }
+        "scene_read"
+        | "scene_list"
+        | "scene_query"
+        | "scene_write"
+        | "scene_edit"
+        | "code_repo_map_scene" => crate::scenes::handle_scene_tool(name, args, storage, config),
         "dream_list" | "dream_load" | "dream_discard" | "dream_consolidate" | "dream_promote" => {
             crate::dreams::handle_dream_tool(name, args, storage, config)
         }
@@ -4158,11 +4385,8 @@ pub fn handle_tools_call(
                 "name": target_tool,
                 "arguments": delegated_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         "vanta_dream" => {
             let action = args["action"].as_str().ok_or_else(|| {
@@ -4195,11 +4419,8 @@ pub fn handle_tools_call(
                 "name": target_tool,
                 "arguments": delegated_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         "vanta_graph" => {
             let action = args["action"]
@@ -4231,11 +4452,8 @@ pub fn handle_tools_call(
                 "name": target_tool,
                 "arguments": delegated_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         "vanta_dispatch" => {
             let tool_name = args["tool"].as_str().ok_or_else(|| {
@@ -4252,11 +4470,8 @@ pub fn handle_tools_call(
                 "name": tool_name,
                 "arguments": inner_args
             }));
-            let mut full_config = config.clone();
-            if matches!(config.profile, McpProfile::Brain | McpProfile::Full) {
-                full_config.profile = McpProfile::Full;
-            }
-            handle_tools_call(&delegated_params, executor, storage, &full_config)
+            // FIND-1142: preserve active config/profile so strict_profile and allow_tools cannot be bypassed.
+            handle_tools_call(&delegated_params, executor, storage, config)
         }
         _ => McpError::method_not_found(format!("Tool not found: {}", name)).into_err(),
     }
@@ -4399,6 +4614,7 @@ fn parse_memory_input(obj: &Value, config: &McpConfig) -> Result<vantadb::sdk::M
     // semantics as `memory_put` (malformed → -32602, all-or-nothing batch).
     let provenance = parse_provenance_fields(obj)?;
     let dedup_policy = parse_dedup_policy(obj, config)?;
+    let expected_version = parse_expected_version(obj)?;
 
     Ok(vantadb::sdk::MemoryInput {
         key: key.to_string(),
@@ -4414,6 +4630,7 @@ fn parse_memory_input(obj: &Value, config: &McpConfig) -> Result<vantadb::sdk::M
         confidence_class: provenance.confidence_class,
         derived_from: provenance.derived_from,
         dedup_policy,
+        expected_version,
         ..Default::default()
     })
 }
@@ -4513,6 +4730,20 @@ fn parse_provenance_fields(obj: &Value) -> Result<ProvenanceFields, Value> {
     })
 }
 
+/// Parse an optional string field at the MCP trust boundary:
+/// absent/`null` ⇒ `Ok(None)`; present non-string value ⇒ `invalid_params` (-32602).
+fn parse_optional_str<'a>(obj: &'a Value, field: &str) -> Result<Option<&'a str>, Value> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(v) => Err(McpError::invalid_params(format!(
+            "'{field}' must be a string, got {}",
+            json_value_type_name(v)
+        ))
+        .to_json()),
+    }
+}
+
 /// Parse an optional boolean flag at the MCP trust boundary (AUD-050 pattern):
 /// absent/`null` ⇒ default; a present non-boolean value is rejected explicitly
 /// instead of being silently coerced.
@@ -4542,6 +4773,26 @@ fn parse_optional_u64(obj: &Value, field: &str) -> Result<Option<u64>, Value> {
         }),
         Some(v) => Err(McpError::invalid_params(format!(
             "'{field}' must be an integer (unix milliseconds), got {}",
+            json_value_type_name(v)
+        ))
+        .to_json()),
+    }
+}
+
+/// FIND-685: parse the optional optimistic-concurrency `expected_version`
+/// (CAS). Absent/null ⇒ `None`; a present non-integer (negative or float) or
+/// non-number is rejected as invalid params (-32602), never coerced.
+fn parse_expected_version(obj: &Value) -> Result<Option<u64>, Value> {
+    match obj.get("expected_version") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n.as_u64().map(Some).ok_or_else(|| {
+            McpError::invalid_params(format!(
+                "'expected_version' must be a non-negative integer, got {n}"
+            ))
+            .to_json()
+        }),
+        Some(v) => Err(McpError::invalid_params(format!(
+            "'expected_version' must be a non-negative integer, got {}",
             json_value_type_name(v)
         ))
         .to_json()),
@@ -4879,7 +5130,17 @@ fn parse_search_request(
     // a clear error pointing at memory_list, which supports them via
     // filter_ops.
     let filters = if let Some(obj) = args["filters"].as_object() {
-        let ops = parse_filter_ops(obj).map_err(|e| e.to_json())?;
+        let (ops, filter_any) = parse_filter_ops(obj).map_err(|e| e.to_json())?;
+        if filter_any.is_some() {
+            // FIND-180: the search model is flat equality only (no operators,
+            // no $or) — reject explicitly instead of silently ignoring $or.
+            return Ok(ParsedSearchRequest::Rejected(error_content_mcp(
+                McpError::validation(
+                    "'$or' is not supported in search filters (flat equality only); \
+                     use memory_list filters instead",
+                ),
+            )));
+        }
         let mut flat = vantadb::sdk::MemoryMetadata::new();
         for item in ops {
             if item.op == vantadb::sdk::FilterOp::Eq {
@@ -5034,25 +5295,11 @@ fn embed_texts_fallback(texts: &[String], _model: Option<&str>) -> Result<Vec<Ve
 // - sin features `llm` compiladas → dummy avisado directo.
 // EMB-17: `model=Some(id)` SÍ selecciona (manifest id → local ONNX con caché);
 // `None` = path EMB-13 de arriba intacto.
-#[cfg(any(feature = "embed-local", feature = "remote-inference"))]
+#[cfg(feature = "embed-local")]
 fn local_model_files_present(dir: &str) -> bool {
-    use std::path::{Path, PathBuf};
-    let base = Path::new(dir);
-    let onnx_candidates = [
-        base.join("model.onnx"),
-        base.join("onnx/model.onnx"),
-        base.join("model_int8.onnx"),
-        PathBuf::from("embeddings/models/multilingual-e5-small/onnx/model.onnx"),
-    ];
-    let tok_candidates = [
-        base.join("tokenizer.json"),
-        base.join("../tokenizer.json"),
-        base.join("../../tokenizer.json"),
-        PathBuf::from("embeddings/models/multilingual-e5-small/tokenizer.json"),
-    ];
-    let has_onnx = onnx_candidates.iter().any(|p| p.exists());
-    let has_tok = tok_candidates.iter().any(|p| p.exists());
-    has_onnx && has_tok
+    // FIND-704: una sola respuesta para "¿está el modelo?" (core), no una
+    // tercera copia de la lista de candidatos en el crate MCP.
+    vantadb::config::model_files_present(dir)
 }
 
 fn fallback_warning(provider: &str, detail: &str) -> String {
@@ -5071,11 +5318,9 @@ fn fallback_warning(provider: &str, detail: &str) -> String {
 
 /// Tabla (id, dim, size_onnx_mb) desde el manifest o fallback verificado 2026-09-16.
 fn manifest_model_table() -> Vec<(String, usize, Option<u64>)> {
-    for candidate in [
-        "embeddings/manifest.json",
-        "../embeddings/manifest.json",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../embeddings/manifest.json"),
-    ] {
+    // FIND-704: la ubicación del manifest la decide el core (cwd → cwd/.. →
+    // exe dir → data dir → crate root), no una lista local del crate MCP.
+    for candidate in vantadb::config::embeddings_asset_candidates("manifest.json") {
         if let Ok(txt) = std::fs::read_to_string(candidate) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                 if let Some(models) = v.get("models").and_then(|m| m.as_array()) {
@@ -5137,15 +5382,11 @@ fn resolve_manifest_model(id: &str) -> Option<(String, usize, Option<u64>)> {
 /// CWD=repo root; fallback compile-time absoluto). El primero con archivos gana.
 #[cfg(feature = "embed-local")]
 fn manifest_candidate_dirs(id: &str) -> Vec<String> {
-    vec![
-        format!("embeddings/models/{id}/onnx"),
-        format!("../embeddings/models/{id}/onnx"),
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../embeddings/models/{id}/onnx"
-        )
-        .to_string(),
-    ]
+    // FIND-704: mismas raíces de assets que el core, sin copia local.
+    vantadb::config::embeddings_asset_candidates(&format!("models/{id}/onnx"))
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[cfg(feature = "embed-local")]
@@ -5240,13 +5481,67 @@ fn embed_texts_with_manifest_model(
 // ponytail: file-check O(1) por llamada (4 Path::exists); caché global si profiling lo pide.
 // EMB-17: `model=Some(id)` fuerza el local ONNX de ese manifest id (caché con
 // tope); `None` = path EMB-13 intacto (env provider + fallback Q5).
+/// B6 (FIND-444): wraps [`embed_texts_via_provider_inner`] with the model id
+/// the call resolved to, so the response never reports a literal.
 fn embed_texts_via_provider(
     texts: &[String],
     model: Option<&str>,
+) -> Result<(Vec<Vec<f32>>, bool, Option<String>, String), String> {
+    let cfg = vantadb::config::Config::default().llm_cfg();
+    let served_model = effective_embedding_model(&cfg, model);
+    embed_texts_via_provider_inner(texts, model, cfg.strict_embeddings)
+        .map(|(v, f, w)| (v, f, w, served_model))
+}
+
+/// B6 (FIND-444): the model identity a call resolves to.
+///
+/// `model` = the manifest id the caller forced (already validated by
+/// [`validate_manifest_model_id`]). `None` = the active provider's configured
+/// model, read from the SAME `LlmCfg` the provider factory uses
+/// (`src/llm.rs` `try_embedding_provider`) instead of a hardcoded name. In the
+/// deterministic fallback the id still names the model that could not serve;
+/// `fallback:true` + `warning` carry that fact.
+fn effective_embedding_model(cfg: &vantadb::config::LlmCfg, model: Option<&str>) -> String {
+    if let Some(id) = model {
+        return id.to_string();
+    }
+    // Routing mirror of `routes_to_local` (src/embedding_health.rs): remote
+    // only when the feature is compiled AND the provider is openai/ollama.
+    let remote = cfg!(feature = "remote-inference")
+        && matches!(cfg.embedding_provider.as_str(), "openai" | "ollama");
+    if !remote {
+        return local_model_id(&cfg.local_model_path);
+    }
+    if cfg.embedding_provider == "openai" {
+        cfg.openai_model.clone()
+    } else {
+        cfg.llm_model.clone()
+    }
+}
+
+/// Manifest-style id from a model dir: `embeddings/models/<id>/onnx` → `<id>`.
+/// Falls back to the leaf name; `"local"` is the sentinel for an unset path
+/// (the loader then applies its discovery defaults, whose exact pick is not
+/// exposed by `vantadb::config`).
+fn local_model_id(path: &str) -> String {
+    let dir = std::path::Path::new(path.trim().trim_end_matches(['/', '\\']));
+    let Some(leaf) = dir.file_name().map(|s| s.to_string_lossy().into_owned()) else {
+        return "local".to_string();
+    };
+    if leaf != "onnx" {
+        return leaf;
+    }
+    dir.parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "local".to_string())
+}
+
+fn embed_texts_via_provider_inner(
+    texts: &[String],
+    model: Option<&str>,
+    strict: bool,
 ) -> Result<(Vec<Vec<f32>>, bool, Option<String>), String> {
-    let strict = vantadb::config::Config::default()
-        .llm_cfg()
-        .strict_embeddings;
     #[cfg(any(feature = "embed-local", feature = "remote-inference"))]
     {
         if let Some(id) = model {
@@ -5583,38 +5878,38 @@ mod tests {
             );
         }
 
-        // Full profile should still list 86 tools (WIRE-02 invariant)
+        // Full profile should still list 90 tools (WIRE-02 invariant + FIND-303 + FIND-1164 similar_to_key)
         let full_set = profile_allowed_tools(McpProfile::Full);
         assert_eq!(
             full_set.len(),
-            86,
+            90,
             "Full profile count drift: {}",
             full_set.len()
         );
 
-        // Agent profile should still have 40 tools (WIRE-02 invariant)
+        // Agent profile should still have 42 tools (WIRE-02 invariant + FIND-1164 similar_to_key)
         let agent_set = profile_allowed_tools(McpProfile::Agent);
         assert_eq!(
             agent_set.len(),
-            40,
+            42,
             "Agent profile count drift: {}",
             agent_set.len()
         );
 
-        // Dev profile should still have 39 tools
+        // Dev profile should still have 41 tools (+ FIND-1164 similar_to_key)
         let dev_set = profile_allowed_tools(McpProfile::Dev);
         assert_eq!(
             dev_set.len(),
-            39,
+            41,
             "Dev profile count drift: {}",
             dev_set.len()
         );
 
-        // Memory profile should still have 23 tools
+        // Memory profile should still have 25 tools (+ FIND-1164 similar_to_key)
         let mem_set = profile_allowed_tools(McpProfile::Memory);
         assert_eq!(
             mem_set.len(),
-            23,
+            25,
             "Memory profile count drift: {}",
             mem_set.len()
         );
@@ -5627,6 +5922,12 @@ mod tests {
         assert!(profile_allows_call(McpProfile::Brain, "bugfix_record"));
         assert!(profile_allows_call(McpProfile::Brain, "bugfix_query"));
         assert!(!profile_allows_call(McpProfile::Brain, "non_existent_tool"));
+
+        // FIND-303: the multi-writer merge lists in `full` only (the `memory`
+        // profile keeps its declared 24-tool ceiling).
+        assert!(profile_allows_call(McpProfile::Full, "memory_merge"));
+        assert!(!profile_allows_call(McpProfile::Memory, "memory_merge"));
+        assert!(!profile_allows_call(McpProfile::Agent, "memory_merge"));
 
         // Restricted profiles do not allow unlisted bugfix tools
         assert!(!profile_allows_call(McpProfile::Agent, "bugfix_record"));
@@ -5694,6 +5995,127 @@ mod tests {
             "unexpected error: {res}"
         );
         assert!(embedded.get("default", "k1").unwrap().is_none());
+    }
+
+    /// FIND-303: the MCP merge tool is thin glue over `merge_record` — the
+    /// non-silent outcome, the stale rejection and the equal-time conflict
+    /// surface exactly as the SDK declares them (never re-decided here).
+    #[test]
+    fn memory_merge_dispatches_through_merge_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+        let call = |payload: &str, updated_at_ms: u64| {
+            handle_tools_call(
+                &Some(json!({
+                    "name": "memory_merge",
+                    "arguments": {"record": {
+                        "namespace": "mcp/merge",
+                        "key": "shared",
+                        "payload": payload,
+                        "metadata": {},
+                        "created_at_ms": 0,
+                        "updated_at_ms": updated_at_ms,
+                        "version": 0,
+                        "node_id": "0",
+                        "vector": null,
+                        "expires_at_ms": null
+                    }}
+                })),
+                &executor,
+                &engine,
+                &cfg,
+            )
+            .expect("memory_merge dispatch")
+        };
+
+        let inserted = call("alpha", 100);
+        assert_eq!(inserted["structuredContent"]["outcome"], "inserted");
+        assert_eq!(inserted["structuredContent"]["conflict"], false);
+
+        let stale = call("beta", 50);
+        assert_eq!(stale["structuredContent"]["outcome"], "stale_rejected");
+        assert_eq!(stale["structuredContent"]["winner_updated_at_ms"], 100);
+
+        let conflict = call("gamma", 100);
+        assert_eq!(conflict["structuredContent"]["conflict"], true);
+        assert_eq!(conflict["structuredContent"]["winner_updated_at_ms"], 100);
+
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        let stored = embedded.get("mcp/merge", "shared").unwrap().unwrap();
+        assert_eq!(stored.updated_at_ms, 100);
+    }
+
+    /// FIND-303 (review P2-01): the published `record` schema must be
+    /// sufficient for the deserializer the dispatch actually uses. A minimal
+    /// object carrying exactly the schema's `required` keys must deserialize
+    /// into a `MemoryRecord`; if serde grows a required field, this fails.
+    #[test]
+    fn memory_merge_record_schema_matches_serde_requirements() {
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let listed = handle_tools_list(&cfg).expect("tools/list");
+        let tool = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "memory_merge")
+            .expect("memory_merge in full profile");
+        let record_schema = &tool["inputSchema"]["properties"]["record"];
+        let required: Vec<&str> = record_schema["required"]
+            .as_array()
+            .expect("record.required")
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let mut sorted = required.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            vec![
+                "created_at_ms",
+                "expires_at_ms",
+                "key",
+                "metadata",
+                "namespace",
+                "node_id",
+                "payload",
+                "updated_at_ms",
+                "vector",
+                "version",
+            ],
+            "record.required must be exactly the fields the record deserializer demands"
+        );
+
+        // The fixture carries every schema-required key with a serde-valid value.
+        let minimal = json!({
+            "namespace": "ns",
+            "key": "k",
+            "payload": "p",
+            "metadata": {},
+            "created_at_ms": 0,
+            "updated_at_ms": 1,
+            "version": 0,
+            "node_id": "0",
+            "vector": null,
+            "expires_at_ms": null,
+        });
+        for field in &required {
+            assert!(
+                minimal.get(*field).is_some(),
+                "schema requires '{field}' but the fixture does not carry it"
+            );
+        }
+        serde_json::from_value::<vantadb::MemoryRecord>(minimal).expect(
+            "a record with exactly the schema's required keys must deserialize \
+             (schema and serde requirements diverged)",
+        );
     }
 
     #[test]
@@ -5984,5 +6406,477 @@ mod tests {
         assert_eq!(err_payload["code"], json!(-32004));
         assert_eq!(err_payload["data"]["code"], json!("VANTADB_NOT_FOUND"));
         assert_eq!(err_payload["data"]["retriable"], json!(false));
+    }
+
+    // ── FIND-685: expected_version (CAS) in MCP ──────────────────────────
+
+    #[test]
+    fn f685_tools_schema_advertises_expected_version() {
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let listed = handle_tools_list(&cfg).expect("tools/list");
+        let tools = listed["tools"].as_array().expect("tools array");
+        let put = tools
+            .iter()
+            .find(|t| t["name"] == "memory_put")
+            .expect("memory_put");
+        assert_eq!(
+            put["inputSchema"]["properties"]["expected_version"]["type"],
+            json!("integer")
+        );
+        assert_eq!(
+            put["inputSchema"]["properties"]["expected_version"]["minimum"],
+            json!(0)
+        );
+        let batch = tools
+            .iter()
+            .find(|t| t["name"] == "memory_put_batch")
+            .expect("memory_put_batch");
+        let item_props = &batch["inputSchema"]["properties"]["inputs"]["items"]["properties"];
+        assert_eq!(item_props["expected_version"]["type"], json!("integer"));
+        assert_eq!(item_props["expected_version"]["minimum"], json!(0));
+    }
+
+    #[test]
+    fn f685_memory_put_expected_version_creates_and_conflicts_with_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Memory,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+
+        let created = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put",
+                "arguments": {
+                    "namespace": "cas-mcp",
+                    "key": "k",
+                    "payload": "v1",
+                    "expected_version": 0
+                }
+            })),
+            &executor,
+            &engine,
+            &cfg,
+        )
+        .expect("memory_put with expected_version 0");
+        assert_ne!(
+            created.get("isError"),
+            Some(&json!(true)),
+            "unexpected error: {created}"
+        );
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        assert_eq!(embedded.get("cas-mcp", "k").unwrap().unwrap().version, 1);
+
+        let conflict = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put",
+                "arguments": {
+                    "namespace": "cas-mcp",
+                    "key": "k",
+                    "payload": "v2",
+                    "expected_version": 9
+                }
+            })),
+            &executor,
+            &engine,
+            &cfg,
+        )
+        .expect("conflict is returned as a soft error result");
+        assert_eq!(
+            conflict["isError"],
+            json!(true),
+            "expected isError envelope: {conflict}"
+        );
+        let payload: Value =
+            serde_json::from_str(conflict["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["code"], json!(-32009));
+        assert_eq!(payload["data"]["code"], json!("VANTADB_VALIDATION_ERROR"));
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("Execution conflict"),
+            "message: {payload}"
+        );
+        let rec = embedded.get("cas-mcp", "k").unwrap().unwrap();
+        assert_eq!(rec.payload, "v1");
+        assert_eq!(rec.version, 1);
+    }
+
+    #[test]
+    fn f685_memory_put_expected_version_malformed_is_invalid_params() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Memory,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+        for bad in [json!("1"), json!(-1), json!(1.5), json!(true)] {
+            let err = handle_tools_call(
+                &Some(json!({
+                    "name": "memory_put",
+                    "arguments": {
+                        "namespace": "cas-mcp",
+                        "key": "k",
+                        "payload": "v1",
+                        "expected_version": bad
+                    }
+                })),
+                &executor,
+                &engine,
+                &cfg,
+            )
+            .expect_err("malformed expected_version must be rejected");
+            assert_eq!(err["code"], json!(-32602), "got {err} for {bad}");
+        }
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        assert!(
+            embedded.get("cas-mcp", "k").unwrap().is_none(),
+            "rejected input must not write"
+        );
+    }
+
+    #[test]
+    fn f685_memory_put_batch_cas_conflict_aborts_and_returns_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let cfg = McpConfig {
+            profile: McpProfile::Full,
+            ..Default::default()
+        };
+        let executor = Executor::new(&engine);
+        let embedded = vantadb::Embedded::from_engine(engine.clone());
+        embedded
+            .put(vantadb::sdk::MemoryInput::new("cas-mcp", "existing", "v1"))
+            .unwrap();
+
+        let res = handle_tools_call(
+            &Some(json!({
+                "name": "memory_put_batch",
+                "arguments": {
+                    "inputs": [
+                        {
+                            "namespace": "cas-mcp",
+                            "key": "fresh",
+                            "payload": "new",
+                            "expected_version": 0
+                        },
+                        {
+                            "namespace": "cas-mcp",
+                            "key": "existing",
+                            "payload": "stale",
+                            "expected_version": 7
+                        }
+                    ]
+                }
+            })),
+            &executor,
+            &engine,
+            &cfg,
+        )
+        .expect("batch conflict is a soft error result");
+        assert_eq!(
+            res["isError"],
+            json!(true),
+            "expected isError envelope: {res}"
+        );
+        let payload: Value =
+            serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            payload["message"]
+                .as_str()
+                .unwrap()
+                .contains("Execution conflict"),
+            "message: {payload}"
+        );
+        assert!(
+            embedded.get("cas-mcp", "fresh").unwrap().is_none(),
+            "earlier batch item must not commit"
+        );
+        assert_eq!(
+            embedded
+                .get("cas-mcp", "existing")
+                .unwrap()
+                .unwrap()
+                .payload,
+            "v1"
+        );
+    }
+
+    // ── FIND-444 (S3-B6): the reported model id is derived, never a literal ──
+
+    fn llm_cfg_for_test() -> vantadb::config::LlmCfg {
+        let mut cfg = vantadb::config::Config::default().llm_cfg();
+        // Overwrite every field the assertions read: the test never depends on
+        // the process environment.
+        cfg.local_model_path = "embeddings/models/bge-m3/onnx".to_string();
+        cfg.openai_model = "text-embedding-3-large".to_string();
+        cfg.llm_model = "nomic-embed-text".to_string();
+        cfg
+    }
+
+    #[test]
+    fn f444_effective_model_id_prefers_the_explicit_manifest_id() {
+        let cfg = llm_cfg_for_test();
+        assert_eq!(effective_embedding_model(&cfg, Some("bge-m3")), "bge-m3");
+    }
+
+    #[test]
+    fn f444_local_model_id_reads_the_manifest_style_id() {
+        assert_eq!(local_model_id("embeddings/models/bge-m3/onnx"), "bge-m3");
+        assert_eq!(local_model_id("embeddings/models/bge-m3/onnx/"), "bge-m3");
+        assert_eq!(local_model_id("C:/models/custom"), "custom");
+        // Sentinel: an unset path means "discovery defaults apply" and the
+        // exact pick is not exposed by `vantadb::config`.
+        assert_eq!(local_model_id(""), "local");
+    }
+
+    #[cfg(not(feature = "remote-inference"))]
+    #[test]
+    fn f444_without_remote_inference_every_provider_reports_the_local_model() {
+        // Mirror of `routes_to_local`: without the feature the factory always
+        // builds the local provider, whatever the configured name says.
+        let mut cfg = llm_cfg_for_test();
+        for provider in ["ollama", "openai", "local"] {
+            cfg.embedding_provider = provider.to_string();
+            assert_eq!(
+                effective_embedding_model(&cfg, None),
+                "bge-m3",
+                "provider {provider} must report the local model"
+            );
+        }
+    }
+
+    #[cfg(feature = "remote-inference")]
+    #[test]
+    fn f444_remote_providers_report_their_configured_model() {
+        let mut cfg = llm_cfg_for_test();
+        cfg.embedding_provider = "openai".to_string();
+        assert_eq!(
+            effective_embedding_model(&cfg, None),
+            "text-embedding-3-large"
+        );
+        cfg.embedding_provider = "ollama".to_string();
+        assert_eq!(effective_embedding_model(&cfg, None), "nomic-embed-text");
+        cfg.embedding_provider = "local".to_string();
+        assert_eq!(effective_embedding_model(&cfg, None), "bge-m3");
+    }
+
+    // ── FIND-1142: vanta_* meta-tools cannot bypass strict_profile / allow_tools ──
+
+    #[test]
+    fn find1142_meta_tools_cannot_bypass_strict_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let executor = Executor::new(&engine);
+
+        let strict_brain = McpConfig {
+            profile: McpProfile::Brain,
+            strict_profile: true,
+            ..Default::default()
+        };
+
+        // Seed a record via an allowed Brain tool so we can prove blocked destructive
+        // re-dispatches fail before any side effects run.
+        handle_tools_call(
+            &Some(json!({
+                "name": "vanta_dispatch",
+                "arguments": {
+                    "tool": "memory_put",
+                    "arguments": {
+                        "namespace": "ns",
+                        "key": "keep",
+                        "payload": "still-here",
+                        "dedup_policy": "off"
+                    }
+                }
+            })),
+            &executor,
+            &engine,
+            &strict_brain,
+        )
+        .expect("vanta_dispatch to Brain-listed memory_put must succeed under strict_profile");
+
+        let blocked_calls = [
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_reinforce", "arguments": { "namespace": "ns", "key": "keep" } }
+            }),
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_delete", "arguments": { "namespace": "ns", "key": "keep" } }
+            }),
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "code_search", "arguments": { "query": "test" } }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "is_dag", "roots": [] }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "remove_edge", "source_id": "1", "target_id": "2", "label": "rel" }
+            }),
+            json!({
+                "name": "vanta_scene",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+            json!({
+                "name": "vanta_dream",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": {
+                    "tool": "vanta_graph",
+                    "arguments": { "action": "remove_edge", "source_id": "1", "target_id": "2", "label": "rel" }
+                }
+            }),
+        ];
+
+        for params in blocked_calls {
+            let Err(err) =
+                handle_tools_call(&Some(params.clone()), &executor, &engine, &strict_brain)
+            else {
+                panic!("expected strict_profile rejection for {params}");
+            };
+            let msg = err["message"].as_str().unwrap_or_default();
+            assert!(
+                msg.contains("not in strict profile brain"),
+                "unexpected error for {params}: {err}"
+            );
+        }
+
+        // Verify the seeded record survived the blocked vanta_dispatch(memory_delete).
+        let stored = vantadb::Embedded::from_engine(engine.clone())
+            .get("ns", "keep")
+            .unwrap()
+            .expect("record kept");
+        assert_eq!(stored.payload, "still-here");
+
+        // Non-strict Brain keeps full dispatch behavior for all four meta-tools.
+        let default_brain = McpConfig {
+            profile: McpProfile::Brain,
+            ..Default::default()
+        };
+        assert!(!default_brain.strict_profile);
+        for params in [
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "capabilities", "arguments": {} }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "is_dag", "roots": [] }
+            }),
+            json!({
+                "name": "vanta_scene",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+            json!({
+                "name": "vanta_dream",
+                "arguments": { "action": "list", "session_key": "s" }
+            }),
+        ] {
+            let ok = handle_tools_call(&Some(params.clone()), &executor, &engine, &default_brain);
+            assert!(
+                ok.is_ok(),
+                "default non-strict Brain should allow {params}: {ok:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn find1142_meta_tools_enforce_allow_tools_and_strict_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(StorageEngine::open(dir.path().to_str().unwrap()).unwrap());
+        let executor = Executor::new(&engine);
+
+        // allow_tools cannot grant non-Brain tools when strict_profile=true.
+        let strict_with_allow = McpConfig {
+            profile: McpProfile::Brain,
+            strict_profile: true,
+            allow_tools: ["vanta_dispatch", "memory_delete"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..Default::default()
+        };
+        let err = handle_tools_call(
+            &Some(json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_delete", "arguments": { "namespace": "ns", "key": "k" } }
+            })),
+            &executor,
+            &engine,
+            &strict_with_allow,
+        )
+        .expect_err("strict_profile must still reject memory_delete even if allowlisted");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not in strict profile brain"),
+            "unexpected error: {err}"
+        );
+
+        // Non-strict Brain with allow_tools must still reject delegated targets outside allow_tools.
+        let allow_only = McpConfig {
+            profile: McpProfile::Brain,
+            allow_tools: ["vanta_dispatch", "vanta_graph", "memory_put"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..Default::default()
+        };
+        assert!(handle_tools_call(
+            &Some(json!({
+                "name": "vanta_dispatch",
+                "arguments": {
+                    "tool": "memory_put",
+                    "arguments": {
+                        "namespace": "ns",
+                        "key": "ok",
+                        "payload": "val",
+                        "dedup_policy": "off"
+                    }
+                }
+            })),
+            &executor,
+            &engine,
+            &allow_only,
+        )
+        .is_ok());
+
+        for blocked in [
+            json!({
+                "name": "vanta_dispatch",
+                "arguments": { "tool": "memory_delete", "arguments": { "namespace": "ns", "key": "ok" } }
+            }),
+            json!({
+                "name": "vanta_graph",
+                "arguments": { "action": "is_dag", "roots": [] }
+            }),
+        ] {
+            let Err(err) =
+                handle_tools_call(&Some(blocked.clone()), &executor, &engine, &allow_only)
+            else {
+                panic!("allow_tools must reject delegated target for {blocked}");
+            };
+            assert!(
+                err["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("VANTADB_MCP_ALLOW_TOOLS"),
+                "unexpected error for {blocked}: {err}"
+            );
+        }
     }
 }

@@ -72,7 +72,17 @@ impl FilterBitset {
     }
 
     /// Set bit at position `pos`.
+    ///
+    /// `pos` lives in croaring's `u32` index space, and the persisted header
+    /// mask ([`Self::to_u128`]) is a `u128`; every producer hashes into `0..64`
+    /// (`metadata_hash_bit`), so both ceilings are declared, not hit.
+    /// ponytail: `pos as u32` truncates above `u32::MAX`; widen the index space
+    /// if the filter hash space ever needs it.
     pub fn set_bit(&mut self, pos: usize) {
+        debug_assert!(
+            pos <= u32::MAX as usize,
+            "croaring indexes in u32: pos {pos} would truncate"
+        );
         self.inner.add(pos as u32);
     }
 
@@ -98,6 +108,13 @@ impl FilterBitset {
     }
 
     /// Convert to a `u128`, reading the first 128 bits of the bitmap.
+    ///
+    /// This is the persistence ceiling: the disk header mask is a `u128`
+    /// (`DiskNodeHeader::bitset`), so a position >= 128 lives only in process.
+    /// Every producer hashes into `0..64` (`metadata_hash_bit`), so nothing is
+    /// lost today.
+    /// ponytail: 128-bit header; if the hash space grows past it, widen the
+    /// header format deliberately (versioned migration), not this loop.
     pub fn to_u128(&self) -> u128 {
         if self.all_set {
             return !0;
@@ -184,7 +201,15 @@ impl FilterBitset {
     }
 
     /// Set bit at position `pos`.
+    ///
+    /// Same ceilings as the croaring backend: `pos` is cast to `u32`, and the
+    /// persisted header mask ([`Self::to_u128`]) keeps only 128 bits.
+    /// ponytail: `pos as u32` truncates above `u32::MAX`; widen if needed.
     pub fn set_bit(&mut self, pos: usize) {
+        debug_assert!(
+            pos <= u32::MAX as usize,
+            "the u32 index space truncates: pos {pos}"
+        );
         // Match croaring's u32 index space (node_ids are 128-bit hashes).
         let pos = pos as u32 as usize;
         let word = pos / 64;
@@ -229,6 +254,9 @@ impl FilterBitset {
     }
 
     /// Convert to a `u128`, truncating if the bitset exceeds 128 bits.
+    ///
+    /// Same persistence ceiling as the croaring backend (the header mask is a
+    /// `u128`); ponytail: widen the header if the hash space grows.
     pub fn to_u128(&self) -> u128 {
         let lo = self.0.first().copied().unwrap_or(0) as u128;
         let hi = self.0.get(1).copied().unwrap_or(0) as u128;
@@ -515,6 +543,27 @@ mod tests {
         let bs = FilterBitset::from_u128(0);
         assert!(bs.is_empty());
         assert_eq!(bs.to_u128(), 0);
+    }
+
+    /// VDB-03: the persisted header mask is a `u128` (128 bits). Position 127
+    /// round-trips; 128 lives in the in-process bitmap only. Every producer
+    /// hashes into `0..64` (`metadata_hash_bit`), so this documents the
+    /// ceiling: if it ever fails, the header format was widened and the
+    /// migration must be deliberate.
+    #[test]
+    fn test_filter_bitset_persisted_u128_ceiling() {
+        let mut last = FilterBitset::new();
+        last.set_bit(127);
+        assert_eq!(
+            last.to_u128(),
+            1u128 << 127,
+            "bit 127 is the last one the header can hold"
+        );
+
+        let mut over = FilterBitset::new();
+        over.set_bit(128);
+        assert!(over.has_bit(128), "in-process the bitmap holds it");
+        assert_eq!(over.to_u128(), 0, "bit 128 is beyond the u128 header");
     }
 
     #[test]

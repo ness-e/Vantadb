@@ -16,11 +16,30 @@
 # When the ruleset changes, update this list in the same commit — and keep the
 # name identical to the job's `name:` in its workflow: a context that matches no
 # check-run never resolves.
+#
+# FIND-1115 (2026-12-21): release.yml also calls this gate, on the commit
+# release-plz is about to TAG (resolved in release.yml, mirroring release-plz's
+# own `should_release`), with `wait: true` when a release is pending. `sha` pins
+# the measured commit (the tag target is not necessarily the caller's SHA) and
+# `wait` polls until the check-runs of that commit settle, so the EST-03 verdict
+# is taken over a finished CI instead of tolerating in-flight checks as
+# never-run. The verdict policy itself is unchanged.
 
 name: CI Gate
 
 on:
   workflow_call:
+    inputs:
+      sha:
+        description: "Commit to gate. Empty = main HEAD (heavy/scheduled callers)."
+        required: false
+        type: string
+        default: ""
+      wait:
+        description: "Wait for the CI of `sha` to settle before the verdict (release caller)."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: read
@@ -30,19 +49,36 @@ jobs:
   ci-gate:
     name: Main is green
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 5 min is the read-only verdict. With `wait`, the step polls up to its own
+    # 120 min deadline (worst CI: Rust wall measured 2026-12-21: 95 min
+    # including queue) and then takes the verdict.
+    timeout-minutes: ${{ inputs.wait && 150 || 5 }}
     steps:
-      - name: Check main CI status
+      - name: Check CI status
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ inputs.sha }}
+          WAIT: ${{ inputs.wait }}
         run: |
+          set -euo pipefail
           REPO="${{ github.repository }}"
-          # Gate intent (see header): assert that the CI of the MAIN branch head is
-          # green before heavy/scheduled runs. Always resolve main's HEAD via API:
-          # PR merges create ephemeral SHAs with no check-runs, and querying the
+          # Gate intent (see header): assert that the CI of the target commit is
+          # green before heavy/scheduled runs, or before release-plz tags it.
+          # Default target is MAIN's HEAD, always resolved via API: PR merges
+          # create ephemeral SHAs with no check-runs, and querying the
           # PR/caller SHA fails closed while its checks are still pending (EST-03).
-          SHA=$(gh api "repos/${REPO}/commits/main" --jq .sha)
-          echo "Checking CI status for ${REPO} @ main HEAD ${SHA}"
+          if [ -n "${TARGET_SHA}" ]; then
+            SHA="${TARGET_SHA}"
+          else
+            SHA=$(gh api "repos/${REPO}/commits/main" --jq .sha)
+          fi
+          # The SHA is interpolated into API URLs below: reject anything that is
+          # not a commit id (inputs are a trust boundary even in a reusable wf).
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::'${SHA}' is not a 40-hex commit SHA"
+            exit 1
+          fi
+          echo "Checking CI status for ${REPO} @ ${SHA}"
           REQUIRED=(
             "Format Check"
             "Clippy Lints"
@@ -65,48 +101,122 @@ jobs:
             "Generate API reference (rustdoc)"
             "Cross-language conformance (Py/Node/WASM)"
           )
-          # Miri omitted: required on develop, not on main (this gate measures main).
+          # One TSV row per check-run: name, status, conclusion, details_url,
+          # completed_at, id. `filter=latest` does NOT dedupe by name: main HEAD
+          # carried 1036 rows with 84 duplicated names (measured 2026-12-21), so
+          # the verdict below sorts by completed_at/id and keeps the newest
+          # completed row per name (the API returns them newest-first, which an
+          # unsorted `last` would get exactly backwards). --paginate follows the
+          # Link header (11 pages on that SHA).
+          fetch_runs() {
+            gh api "repos/${REPO}/commits/${SHA}/check-runs?per_page=100&filter=latest" --paginate \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "-"), (.details_url // ""), (.completed_at // ""), (.id | tostring)] | @tsv'
+          }
+
+          if [ "${WAIT}" = "true" ]; then
+            # Wait for the CI of this commit to settle before the verdict. The
+            # deadline below is what the gate enforces; the job timeout is only
+            # a backstop for a hung API call.
+            WAIT_TIMEOUT_MIN=120
+            DEADLINE=$(( $(date +%s) + WAIT_TIMEOUT_MIN * 60 ))
+            # Give the first check-run 5 min to appear: right after a push the
+            # SHA can carry none yet, and "no rows" must not read as "settled".
+            FIRST_RUN_GRACE=$(( $(date +%s) + 300 ))
+            # This workflow's own check-runs are excluded: the gate is running,
+            # so its own run is always in progress and would never settle.
+            OWN="/runs/${GITHUB_RUN_ID}/"
+            while :; do
+              RUNS=$(fetch_runs)
+              # Rows of this gate's own run (its check-run is in progress for the
+              # whole wait) are neither evidence that CI started nor something to
+              # wait for; `foreign` = rows that belong to any other run.
+              COUNTS=$(printf '%s\n' "${RUNS}" | awk -F'\t' -v own="${OWN}" '
+                NF { if (index($4, own) == 0) { foreign++; if ($2 != "completed") in_flight++ } }
+                END { print foreign + 0, in_flight + 0 }')
+              FOREIGN=${COUNTS% *}
+              IN_FLIGHT=${COUNTS#* }
+              if [ "${IN_FLIGHT}" -eq 0 ] && { [ "${FOREIGN}" -gt 0 ] || [ "$(date +%s)" -ge "${FIRST_RUN_GRACE}" ]; }; then
+                if [ "${FOREIGN}" -eq 0 ]; then
+                  echo "No foreign check-runs appeared within the grace window on ${SHA}"
+                else
+                  echo "CI on ${SHA} settled (${FOREIGN} foreign check-run(s))"
+                fi
+                break
+              fi
+              LEFT=$(( DEADLINE - $(date +%s) ))
+              if [ "${LEFT}" -le 0 ]; then
+                PENDING=$(printf '%s\n' "${RUNS}" | awk -F'\t' -v own="${OWN}" '$2 != "completed" && index($4, own) == 0 { print $1 }')
+                REQUIRED_IN_FLIGHT=0
+                for c in "${REQUIRED[@]}"; do
+                  if grep -qxF -- "${c}" <<<"${PENDING}"; then
+                    REQUIRED_IN_FLIGHT=$(( REQUIRED_IN_FLIGHT + 1 ))
+                  fi
+                done
+                if [ "${REQUIRED_IN_FLIGHT}" -gt 0 ]; then
+                  echo "::error::${REQUIRED_IN_FLIGHT} required check(s) still running on ${SHA} after ${WAIT_TIMEOUT_MIN} min - refusing to release without a verdict (re-run once CI finishes)"
+                  exit 1
+                fi
+                echo "::warning::non-required checks still running on ${SHA} after ${WAIT_TIMEOUT_MIN} min - taking the verdict on the required ones (EST-03)"
+                break
+              fi
+              echo "  ${IN_FLIGHT} check(s) in flight on ${SHA} (${FOREIGN} foreign seen); ${LEFT}s until the deadline"
+              # 5 min, not 1: GITHUB_TOKEN is capped at 1000 requests/hour per
+              # repository (REST docs), and one poll is 11 pages on a main SHA.
+              sleep 300
+            done
+          fi
+
+          RUNS=$(fetch_runs)
+          # Newest completed row per name: the API returns rows newest-first but
+          # order is not a contract, so sort by (name, completed_at, id) and let
+          # awk keep the last completed row per name.
+          SORTED=$(printf '%s\n' "${RUNS}" | sort -t$'\t' -k1,1 -k5,5 -k6,6n)
+          declare -A SEEN
+          RESOLVED=0
+          for c in "${REQUIRED[@]}"; do
+            CONCLUSION=$(printf '%s\n' "${SORTED}" | awk -F'\t' -v n="${c}" \
+              '$1 == n && $2 == "completed" { last = $3 } END { print (last == "" ? "<missing>" : last) }')
+            if [ "${CONCLUSION}" != "<missing>" ]; then
+              SEEN["${c}"]="${CONCLUSION}"
+              RESOLVED=$(( RESOLVED + 1 ))
+            fi
+          done
+          # A release gate that certifies nothing is not a gate (FIND-1115): the
+          # EST-03 tolerance below is for never-run checks, not for a commit with
+          # no verdict at all. The v0.9.0 tag commit carried 0 check-runs
+          # (measured 2026-12-21) - tolerating that prints green for nothing.
+          if [ "${WAIT}" = "true" ] && [ "${RESOLVED}" -eq 0 ]; then
+            echo "::error::no REQUIRED check has a completed run on ${SHA} - nothing to certify; refusing to release"
+            exit 1
+          fi
+          # Miri omitted: required on develop, not on main.
           # Semver Checks excluded: guard ref==main/base_ref==main skips it on develop (no check-run → false red).
           # ADR Gate excluded: guard event==pull_request skips it on push/schedule (no check-run → false red).
           # EST-03 policy (owner-approved 2026-09-24): latest completed
           # conclusion per check name; success|skipped|neutral pass (some guards skip
-          # by design); failure|timed_out|cancelled|action_required fail; checks with
-          # no completed runs on main are tolerated with a WARN (never-run != red:
-          # path-filtered workflows leave no check-run on docs-only commits).
-          # Paginate: a main commit can carry >100 check-runs; stop early once every
-          # REQUIRED name resolved.
-          declare -A SEEN
-          PAGE=1
+          # by design — path filtering, never actor guards: enforced by
+          # check-harness-contract.mjs `required-actor-guard`);
+          # failure|timed_out|cancelled|action_required|startup_failure|stale fail;
+          # `<missing>` (no completed runs) is tolerated with a WARN (never-run !=
+          # red: path-filtered workflows leave no check-run on docs-only commits);
+          # any other/unknown conclusion (e.g. `-` from a null conclusion) FAILS
+          # CLOSED instead of being mislabelled as never-run.
           FAILED=0
-          while true; do
-            RUNS=$(gh api "repos/${REPO}/commits/${SHA}/check-runs?per_page=100&page=${PAGE}&filter=latest")
-            for c in "${REQUIRED[@]}"; do
-              [ -n "${SEEN["${c}"]:-}" ] && continue
-              CONCLUSION=$(jq -r --arg c "${c}" \
-                '[.check_runs[] | select(.name==$c and .status=="completed")] | sort_by(.completed_at) | last | .conclusion // "<missing>"' \
-                <<<"${RUNS}")
-              if [ "${CONCLUSION}" != "<missing>" ]; then
-                SEEN["${c}"]="${CONCLUSION}"
-              fi
-            done
-            TOTAL=$(jq '.check_runs | length' <<<"${RUNS}")
-            RESOLVED=${#SEEN[@]}
-            if [ "${RESOLVED}" -ge "${#REQUIRED[@]}" ] || [ "${TOTAL}" -lt 100 ] || [ "${PAGE}" -ge 3 ]; then
-              break
-            fi
-            PAGE=$((PAGE + 1))
-          done
           for c in "${REQUIRED[@]}"; do
             CONCLUSION="${SEEN["${c}"]:-<missing>}"
             echo "  ${c} -> ${CONCLUSION}"
             case "${CONCLUSION}" in
               success|skipped|neutral) ;;
-              failure|timed_out|cancelled|action_required) FAILED=1 ;;
-              *) echo "::warning::${c} has no completed runs on main — tolerated (EST-03)" ;;
+              "<missing>") echo "::warning::${c} has no completed runs on ${SHA} - tolerated (EST-03)" ;;
+              failure|timed_out|cancelled|action_required|startup_failure|stale) FAILED=1 ;;
+              *)
+                echo "::error::${c} has unknown conclusion '${CONCLUSION}' on ${SHA} - failing closed (FIND-1148)"
+                FAILED=1
+                ;;
             esac
           done
           if [ "${FAILED}" = "1" ]; then
-            echo "::error::main CI is red — aborting this heavy run"
+            echo "::error::CI is red on ${SHA} - aborting"
             exit 1
           fi
-          echo "Main CI is green — proceeding"
+          echo "CI is green on ${SHA} - proceeding"

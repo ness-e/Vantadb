@@ -2,9 +2,9 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyModuleMethods};
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fmt;
 use vantadb::config::Config;
-use vantadb::sdk::{Embedded, MemoryInput, MemoryListOptions};
+use vantadb::sdk::{Embedded, MemoryInput};
 
 #[path = "../../shared_py.rs"]
 mod common;
@@ -28,8 +28,18 @@ pub struct VantaDBOllama {
     client: Py<PyAny>,
     model: String,
     namespace: String,
-    #[allow(dead_code)] // ponytail: passed to ollama.Client constructor, verified at client level
+    // Forwarded to `ollama.Client(timeout=...)` in `new()` and surfaced in `Debug`.
     timeout: Option<f64>,
+}
+
+impl fmt::Debug for VantaDBOllama {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VantaDBOllama")
+            .field("model", &self.model)
+            .field("namespace", &self.namespace)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// Single embedding request for one chunk — shared by `embed`/`embed_batch`
@@ -61,9 +71,11 @@ impl VantaDBOllama {
     ///
     /// Args:
     ///     db_path: Path to VantaDB storage directory.
-    ///     base_url: Ollama server URL (default: "http://localhost:11434").
+    ///     base_url: Ollama server URL (default: "http://localhost:11434"). No API key or env vars are read in Rust.
     ///     model: Ollama embedding model name (default: "nomic-embed-text").
     ///     namespace: Default namespace for all operations (default: "ollama_store").
+    ///     timeout: Optional request timeout in seconds, forwarded to `ollama.Client(timeout=...)`.
+    ///         Automatic retries are not implemented by this wrapper.
     ///
     /// Returns:
     ///     A new VantaDBOllama instance.
@@ -184,15 +196,7 @@ impl VantaDBOllama {
         let engine = self.engine.clone();
         // GIL RELEASED — pure Rust search
         let hits = py.detach(move || engine.search(request).map_err(common::err_to_py))?;
-
-        let mut results = Vec::with_capacity(hits.len());
-        for hit in hits {
-            let d = common::record_to_pydict(py, hit.record)?;
-            let bound: &Bound<'_, PyDict> = d.bind(py).cast()?;
-            bound.set_item("score", hit.score)?;
-            results.push(d);
-        }
-        Ok(results)
+        common::search_hits_to_py(py, hits)
     }
 
     /// Store a text record with its embedding vector in VantaDB.
@@ -203,7 +207,7 @@ impl VantaDBOllama {
     ///     metadata: Optional metadata dict (string keys, string/bool/int/float values).
     ///     key: Optional custom record key. If provided, the record is upserted at
     ///         that key (deterministic across runs — same key → same record).
-    ///         If omitted, a nanosecond-based key is generated automatically.
+    ///         If omitted, a collision-free nanosecond + monotonic-sequence key is generated.
     ///
     /// Returns:
     ///     The record ID as ``namespace:key``.
@@ -217,13 +221,7 @@ impl VantaDBOllama {
         key: Option<String>, // store() upsert deterministic key (chroma add(ids=) compat)
     ) -> PyResult<String> {
         let namespace = self.namespace.clone();
-        let key = key.unwrap_or_else(|| {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            format!("ollama_{ts}")
-        });
+        let key = key.unwrap_or_else(|| common::generate_record_key("ollama"));
         let mut input = MemoryInput::new(&namespace, &key, text);
         input.vector = Some(embedding);
 
@@ -231,13 +229,7 @@ impl VantaDBOllama {
         for (k, v) in parsed_meta {
             input.metadata.insert(k, v);
         }
-        if !dropped_keys.is_empty() {
-            py.import("warnings")?
-                .call_method1("warn", (format!(
-                    "dropping metadata keys with unsupported value types (expected str/bool/int/float): {}",
-                    dropped_keys.join(", ")
-                ),))?;
-        }
+        common::warn_dropped_metadata(py, &dropped_keys)?;
 
         let engine = self.engine.clone();
         // GIL RELEASED — pure Rust insert
@@ -294,32 +286,11 @@ impl VantaDBOllama {
         limit: usize,
         cursor: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
-        let options = MemoryListOptions {
-            #[allow(deprecated)]
-            filters: vantadb::sdk::MemoryMetadata::new(),
-            filter_ops: None,
-            limit,
-            cursor,
-            exclude_superseded: false,
-            as_of_ms: None,
-            valid_window: None,
-            include_quarantined: false,
-            min_confidence: None,
-        };
-
+        let options = common::default_list_options(limit, cursor);
         let engine = self.engine.clone();
         let ns = namespace.to_string();
         let page = py.detach(move || engine.list(&ns, options).map_err(common::err_to_py))?;
-
-        let d = PyDict::new(py);
-        let records: Vec<Py<PyAny>> = page
-            .records
-            .into_iter()
-            .map(|r| common::record_to_pydict(py, r))
-            .collect::<PyResult<_>>()?;
-        d.set_item("records", records)?;
-        d.set_item("next_cursor", page.next_cursor)?;
-        Ok(d.unbind().into())
+        common::list_page_to_pydict(py, page)
     }
 
     /// List all namespaces that contain at least one memory record.
@@ -385,17 +356,33 @@ mod tests {
     #[test]
     fn store_signature_exposes_optional_key() {
         let src = include_str!("python.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or("");
         assert!(
-            src.contains("#[pyo3(signature = (text, embedding, metadata = None, key = None))]"),
+            prod.contains("#[pyo3(signature = (text, embedding, metadata = None, key = None))]"),
             "store() signature must declare `key = None` for backward compat"
         );
         assert!(
-            src.contains("key: Option<String>"),
+            prod.contains("key: Option<String>"),
             "store() body must accept key: Option<String>"
         );
         assert!(
-            src.contains("format!(\"ollama_{ts}\")"),
-            "autogen branch must still produce ollama_{{ts}} key when key=None"
+            prod.contains("common::generate_record_key(\"ollama\")"),
+            "autogen branch must use common::generate_record_key(\"ollama\") when key=None"
+        );
+    }
+
+    /// FIND-1171: manual Debug reads timeout and avoids raw client internals.
+    #[test]
+    fn implements_manual_debug_with_timeout() {
+        let src = include_str!("python.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or("");
+        assert!(prod.contains("impl fmt::Debug for VantaDBOllama"));
+        assert!(prod.contains(".field(\"timeout\", &self.timeout)"));
+        assert!(
+            !prod
+                .lines()
+                .any(|l| l.contains("#[derive(") && l.contains("Debug")),
+            "VantaDBOllama must not derive Debug"
         );
     }
 }

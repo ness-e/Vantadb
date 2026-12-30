@@ -510,7 +510,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Techo declarado:** la arista de linaje **no se crea** todavía — es decisión de `vanta-arch` reescribir los ids a `memory_node_id(namespace, key)` (puente DX-04, `LABEL_DERIVED_FROM` en `src/sdk/api/graph.rs:20-27`), lo que sí cerraría `FIND-296` (L2/L3 sin linkage) pero cambia el contenido del grafo de todo pase y cruza a `src/`. El guard hace que ese cambio sea de una línea por sitio, sin volver a tocar el log.
 - **Deuda del alcance:** el `FIND-740` real era de **crate** (87 errores/16 ficheros), no de "un lint de 30 min". Los otros crates con lints de doc **no** se tocaron.
 
-### El turno capturado antes del pass vuelve tras el restart, sin duplicar lo ya extraído ([`FIND-745`](../../tasks/FIND-745.md))
+### El turno capturado antes del pass vuelve tras el restart, sin duplicar lo ya extraído ([`FIND-745`](../../tasks/complete/FIND-745.md))
 - **Fecha:** 2026-11-26
 - **Objetivo:** cerrar el techo que `MCP-43` declaró (decisión §Spec-6): la cola L1 es in-memory (`ADR-0054`), así que un turno capturado en `l0/<sesión>` que muere antes de un pass **no se re-extraía nunca**. Lo capturado no se perdía; lo que se perdía era la extracción automática. Un backfill correcto exigía el marcador durable que `MCP-43` no podía escribir.
 - **Dónde vive el marcador y por qué:** namespace propio `l0_consolidated/<sesión>` (key `__cursor`, payload `{"after_timestamp_ms", "at_ms"}`), **no** un campo en cada record L0 y **no** el thread store. Evidencia: el cursor de captura (`l0_cursor/<sesión>`, `l0_recorder.rs:471-484`) es el mismo idioma — mismo `sanitize_component`, mismo `CURSOR_KEY`, mismo JSON — y "capturado" y "consolidado" avanzan por actores distintos en momentos distintos, así que no pueden compartir record; reescribir el L0 entero tras cada pass rompería el append-only; la metadata del thread store vive en `vantadb::agentic` (`src/**`, prohibido por `FIND-152`).
@@ -558,7 +558,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Techo declarado:** el árbol sigue con **dos** read sites hasta que `WIRE-23` aterrice (prohibido desde acá). Y una consecuencia anotada para esa fila: `_opt` devuelve `Some(60 000)` con la variable **presente y no parseable** (el ADR acota `None` a "unset"), así que si el host `--mcp` pasa a `_opt().unwrap_or(5_000)` un valor basura resolverá 60 000 en vez de 5 000 — es la única aserción de su test `interval_env_is_one_knob…` que tendrá que mirar.
 
 
-### `FIND-826` D3: el cascade de olvido compacta una vez, no una por registro ([`FIND-826`](../../tasks/FIND-826.md))
+### `FIND-826` D3: el cascade de olvido compacta una vez, no una por registro ([`FIND-826`](../../tasks/complete/FIND-826.md))
 - **Fecha:** 2026-11-29
 - **Objetivo:** cerrar la última deuda de `FIND-826`. Los cinco bucles del brazo `Certified` de `cascade_forget` (`vanta-memory/src/core/record/cascade_forget.rs:375,409,462,500,528`) llamaban `delete_certified` por registro, y cada `delete_certified` es una `compact_purged` = `compact_wal` + `compact_layout`. La reescritura es **de toda la base** (ni el journal del backend ni el `vstore` son por namespace), así que un cascade N veces reescribía los mismos bytes N veces.
 - **Medición (antes → después), contador de spans `compact_wal`:** cascade de **5** registros (L1 + escena L2 + persona L3 + axioma L3 + triplete) → **5 → 1**. El *antes* está medido, no inferido: `the_pre_fix_path_is_measured_not_assumed` ejecuta la forma previa (5 `delete_certified` seguidos) y exige **5** spans, lo que además prueba que el contador se mueve con el número de compactaciones y no devuelve siempre 1. El *después* es `certified_cascade_compacts_once_not_once_per_record`, mismo escenario, exige **1**, con un testigo (`ep_b`) que debe sobrevivir. Fichero nuevo: `vanta-memory/tests/cascade_compaction_count.rs`.
@@ -588,7 +588,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Delta con dueño (D4):** promotion de lecciones (b) **primero**, portando el patrón de `promote_dream_run` (`core/dream/mod.rs:927`, que sí tiene consumidor probado en `vantadb-mcp/src/dreams.rs:275`) sobre `metadata.reflection.source_ids`, que ya se escribe (`reflection/mod.rs:254-260`). Recién después tiene sentido (c), y con una regla de retención para `reflection/` antes del primer loop. No se crea `spawn_*` nuevo ni variable de entorno de cadencia: sería superficie con cero consumidores, y `CONFIGURATION.md` (fuera del write-scope) tendría que documentar un knob que nadie gira.
 - **Verificación:** `cargo test -p vanta-memory -j 2` exit 0 (nada que romper: la fila no toca `.rs`) · `node scripts/docs/check-docs.mjs` exit 0 · `node scripts/docs/check-links.mjs` exit 0. La fila **sigue abierta**: cerrarla con (b) y (c) pendientes sería el "cerrada a medias" que D4 prohíbe.
 
-### `WIRE-22`: el server conserva la superficie, no las reglas ([`WIRE-22`](../../tasks/WIRE-22.md))
+### `WIRE-22`: el server conserva la superficie, no las reglas ([`WIRE-22`](../../tasks/complete/WIRE-22.md))
 - **Fecha:** 2026-12-01
 - **Objetivo:** cerrar la mitad del DoD de `WIRE-19` que quedaba en `vantadb-server` ("un único constructor de runner") y la doc de operación que aún apuntaba al server. `WIRE-21` (call site del MCP) queda fuera: zona de otro carril.
 - **Medición antes del veredicto:** `rg -n "fn runner_factory" --glob "!target" -g "*.rs"` → **1** (el dueño, `runner_config.rs:317`); `rg -c "fn ingest_runner_cfg\(" --glob "!target" -g "*.rs"` → **1**; `rg -n "Some\(ConcreteRunner::None\) => None"` → **2** (el dueño `:320` + la copia del MCP `:97`). La copia del server ya no existía: el carril de `WIRE-19` borró el `match` y dejó `cfg.runner_factory()` (`scheduler.rs:78-82`).
@@ -608,7 +608,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Verificación:** `cargo nextest run -p vantadb-mcp --profile audit --build-jobs 2` **332 passed, 1 skipped** · `cargo test -p vanta-memory --lib ingest::runner_config` **8/8** (el test RED→GREEN del dueño sigue verde **por la delegación**) · `cargo test -p vantadb-server --lib scheduler` **4/4** · `cargo fmt -p vantadb-mcp -- --check` limpio.
 - **Techo declarado:** `runner_factory` congela la config en el momento de construir la fábrica (`clone()` adentro). Es lo que el contrato `Fn() -> Option<R>` de `spawn_memory_scheduler` ya implicaba — un host que cambie la config después no lo ve. Compartido con el server, no introducido acá.
 
-### `FIND-120`: el scan del wiki ahora respeta el `.gitignore` ([`FIND-120`](../../tasks/FIND-120.md))
+### `FIND-120`: el scan del wiki ahora respeta el `.gitignore` ([`FIND-120`](../../tasks/closed/FIND-120.md))
 - **Fecha:** 2026-11-30
 - **Objetivo:** cerrar la mitad gitignore-aware del scan del wiki y la fase (e) —la oferta "indexar este repo" del wizard— sin abrir un pipeline nuevo.
 - **Decisión, y por qué no la crate:** `ignore`/`globset` **no están** en `Cargo.lock` (árbol nuevo en el crate raíz, que linkea CLI, server, MCP, Python y WASM) y el traversal ya existía y es compartido con los ingestores (`collect_text_files`), así que la crate no se enchufaba: reemplazaba el walker, el guard de contención y el corte por presupuesto. Se implementó un lector mínimo (`src/wiki/gitignore.rs`, ~150 líneas): comentarios/blancos, `!negación` (gana la última), `/dir/` sólo directorios, anclas, `**` como segmento completo, `*`/`?` dentro de segmento, y `.gitignore` anidados que sobreescriben al padre.
@@ -634,7 +634,7 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - **Medicion:** DB limpia → `wiki_ingest create:true` → `{"created":true,"run_id":"wikirun-...","state":"pending"}` exit 0 · `wiki_list` → `{"count":0,"pages":[]}` exit 0 · sin flag con slug typo → exit 2 sin crear. Tests `vantadb-mcp`: 333 → **334**.
 - **Colateral que aparecio midiendo (y se arreglo inline):** el `vantadb-server.exe` de `~/.cargo/bin` (0.9.0) respondia en lugar del recien compilado, porque `resolve_server_binary` miraba el PATH antes que el hermano del ejecutable. Su propio doc comment ya decia "mirrors `cmd_server_mcp`", que empieza por el hermano. +6 lineas.
 - **Deuda declarada:** `wiki_ingest_status` **no se puede pollear desde `mcp-call`** — el registro de runs es un estatico de proceso, asi que un proceso nuevo responde `Unknown run_id`. El wizard ya apunta a `wiki_list`; la fachada async sobre proceso efimero es fila propia.
-- **Task file:** [FIND-918](../../tasks/FIND-918.md)
+- **Task file:** [FIND-918](../../tasks/complete/FIND-918.md)
 
 ### La puerta del proveedor: 1900 ms a 0,1 ms en el cuerpo del recall, y el gate del handler queda abierto (`FIND-928`)
 
@@ -671,3 +671,113 @@ tags: [vantadb, avance, vanta-memory, tdam, memory, persona, recall]
 - `FIND-288`
 - `FIND-294`
 - `FIND-295`
+
+### FIND-293: el loop del scheduler sobrevive a un pass que paniquea (test E2E)
+- **Fecha:** 2026-12-13
+- **Objetivo:** probar el loop completo (spawn real) ante el JoinError de spawn_blocking, no solo run_pass directo.
+- **Resultado:** ✅
+- **Commit:** 98460f217 + b4ce9fc77
+
+### FIND-283: BM25 indexa el contenido del payload, no el JSON entero
+- **Fecha:** 2026-12-15
+- **Objetivo:** el text arm del recall híbrido indexaba el `MemoryRecord` JSON completo (claves, ids, `null`, fechas): el ruido estructural era buscable y diluía el contenido en la normalización de longitud de BM25.
+- **Resultado:** ✅ `indexable_text` (`src/text_index.rs`) proyecta el payload a su campo `content` antes de tokenizar, en el único choke point que comparten put (`posting_put_ops`/`doc_stats_put_op`), delete (`posting_delete_ops`→`unique_tokens`) y accounting (`posting_count`), más `record_terms_with_analyzer`; `TEXT_INDEX_SCHEMA_VERSION` 4→5 / 5→6 (keyed +1) con rebuild obligatorio declarado (`ensure_text_index_query_ready` rechaza hasta reconstruir; el rebuild borra la partición y re-deriva). Trade-off declarado: un payload JSON con `content` deja de matchear por otras claves en BM25 (IQL `TextMatch` sigue sobre el payload crudo). RED real (doc_len 63 vs 468 con el mismo content; el registro de ruido se recordaba) → GREEN: text_index 77, lexical 15, recall_core_hybrid 8, vanta-memory 807/807, compat_v090 9/9. Review P2-01 en contexto fresco APPROVE (mismo modelo por fallback de cuota, declarado).
+- **Commit:** fdc4e703b (+ bookkeeping)
+
+### FIND-283: BM25 indexa el contenido, no el JSON entero
+- **Fecha:** 2026-12-15
+- **Objetivo:** proyeccion indexable_text con schema bump y rebuild; RED conductual (doc_len 63 vs 468).
+- **Resultado:** ✅
+- **Commit:** fdc4e703b + 5efcd8cb1
+
+### FIND-255: port wasm de la capa cognitiva (`vanta-memory`)
+- **Fecha:** 2026-12-19
+- **Objetivo:** que `vanta-memory` compile para wasm32-unknown-unknown con una feature propia `wasm` (sin flags mágicos), reloj portable (`web_time`), fs con stub explícito y path LLM wasm-LLM-free.
+- **Resultado:** ✅ `wasm = ["vantadb/wasm"]` en `vanta-memory/Cargo.toml`; `web-time` + jiff feature `js` (target wasm); el helper único `now_ms()` (`core/conversation/l0_recorder.rs`) usa `web_time` y `SystemClock` delega en él; `import_seed_file`/`import_md_dir` devuelven `ErrorKind::Unsupported` en wasm; `llm-driver` degrada a `NotConfigured` en wasm; `remote-inference` en wasm es `compile_error!` declarado. Contrato `cargo check -p vanta-memory --target wasm32-unknown-unknown --no-default-features --features wasm --locked` ✅ · nativo ✅ · 832 tests ✅ · clippy/fmt ✅ · review P2-01 ✅ approve (mismo modelo por fallback de cuota, declarado).
+- **Commit:** 040f4fd8c
+
+### MEMG-25: Tipos SDK `MemoryScope` (spec ya escrita)
+- **Fecha:** 2026-12-22
+- **Objetivo:** Hacer verdadero `docs/api/memory-scopes.md`: `MemoryScope` + tipos anidados y 4 enums wire lowercase con rechazo en parse y defaults por campo, sin enforcement y sin tocar `MemoryRecord`.
+- **Resultado:** ✅ `MemoryScope` (15 campos) + `MemoryScopeProvenance`/`MemoryScopeValidity`/`MemoryScopeRetention` + `ScopeVisibility`/`ScopeTrust`/`ScopeAuthority`/`ScopeRetentionPolicy` en `src/sdk/types/record.rs`, re-exportados en la cadena SDK. Todos los campos `#[serde(default)]` (claves faltantes → defaults del spec; claves desconocidas ignoradas), enums `snake_case` `#[non_exhaustive]` (R-6) que rechazan tokens desconocidos o casing distinto; identidad intacta (`memory_node_id(ns, key)`, guard de test: el wire no lleva campos de identidad); `MemoryRecord` intacto (22 campos, postcard/export v2 sin cambio). Spec actualizado: mapeo campo→tipo existente (`RecallScope`/`ProfileIsolation`/`InjectionPolicy`), refs de línea corregidas y límite medido (`MemoryMetadata` = `BTreeMap<String, Value>` sin variante objeto → el scope no viaja aún en metadata de record). Golden de API pública regenerado (+428 líneas, 0 borradas). Verificación: contrato `cargo nextest run --profile audit -p vantadb --build-jobs 2` → 3528 passed, 4 skipped; clippy `--all-targets --all-features -D warnings` → 0; fmt → 0; docs gates 0/0.
+- **Commit:** `feat(MEMG-25): tipos SDK MemoryScope (spec memory-scopes)` (local, sin push)
+- **Dominio:** vanta-memory
+
+### MEMG-26: Event log semántico de memoria (spec-first + slice mínimo)
+- **Fecha:** 2026-12-22
+- **Objetivo:** Fijar la frontera del log semántico contra genlog/audit/linaje/transporte (eventos, IDs estables, actor/sesión, retención/GC, GDPR) y entregar el slice mínimo: envelope con `event_id` content-addressed, store per-sesión con cap, emisión `MemoryCaptured` en el write L1 y purga en el cascade forget.
+- **Resultado:** ✅ `vanta-memory/src/core/memory_event_log/` (envelope con rechazo en parse de `event_type`/`actor`, `event_id` sha256 estable sobre campos canónicos, store `memevt/<sesión>` cap 100 keep-recent, query ordenada/filtrada, purga GDPR fail-closed). Emisor único en `log_and_mark` (write individual y batch, best-effort, nunca bloquea). `forget`: Soft conserva, Hard borra, Certified suma las claves al rewrite único y las certifica + detalle `EVLOG` en el receipt. Frontera y decisión de slice en `docs/dev/research/memg-26-event-log.md` (5 decisiones + diferidos con triggers). `vanta-memory`: 858 tests verdes; contrato `generation_log` 4/4; clippy/fmt/rustdoc/wasm/docs gates 0; review P2-01 ✅ approve (sin Critical/High; M1/L4/L8a aplicados).
+- **Commit:** `feat(MEMG-26): event log semántico de memoria (frontera + slice mínimo)` (local, sin push)
+- **Dominio:** vanta-memory
+
+### MGR-23: PI-2 memoria de proyecto (ADRs, convenciones, skills) — Cierre MGR
+- **Fecha:** 2026-12-23
+- **Objetivo:** Cerrar MGR-23 (PI-2) como investigación + spec: medir qué de §2 existe en HEAD (recall de ADRs/convenciones priorizado), qué no (`adr_propose`/`adr_approve`, store de convenciones + detector de deriva) y dejar preguntas al owner, sin reabrir §8 (MGR-24) ni duplicar §9 (cierre del track).
+- **Resultado:** ✅ §10 añadido a `docs/dev/research/mgr-23-24-memoria-proyecto.md` (69 líneas; §2/§8/§9 intactos): 7 piezas de §2 medidas (✅ inyección `auto_recall.rs:627-651`, supersession `:1166`, tests del slice, colección MADR, patrón dream; ❌ tools de generación y store de convenciones), 8 cifras de la fila re-medidas (4 stale: 72 ADRs no 70, `src/skills.rs` 1100 L, `SkillRecord` `:674`, TEC-19 parcial), drift documental (template ADR fantasma, TEC-19, «54 ADRs» de la skill) y Q6-Q9 al owner. Verificación: contrato `dreaming` 20 passed + `dream_tests`/`skills_tests` 26 passed; clippy 0; gates de docs con 3 fallos externos atribuidos (2 links ajenos, FIND-1120 ajeno, índice compartido sin regenerar); review P2-01 `vanta-review` (ronda 1 changes-required → ronda 2 approve).
+- **Commit:** este mismo commit, `docs(MGR-23): Cierre MGR de PI-2 - estado medido y preguntas al owner` (local, sin push)
+- **Dominio:** vanta-memory
+
+### MEMG-09: Track PI (memoria de proyecto/ingeniería) — spec medida + Cierre MGR
+- **Fecha:** 2026-12-22
+- **Objetivo:** Cerrar el Track PI (taxonomía de lo memorable + grafo decisión→código→test) sin reimplementar lo ya hecho: re-medir la fila, actualizar la taxonomía §1 contra HEAD y dejar el Cierre MGR con preguntas al owner.
+- **Resultado:** ✅ §9 añadido a `docs/dev/research/mgr-23-24-memoria-proyecto.md` (64 líneas; §8 y §2 intactos): 8 premisas re-medidas (5 refutadas: la spec está en el árbol desde `0c5b0dd74`, `code_files` implementado en `code.rs:189,415` por `d3738ec63`/`68d920898`, `code_index.rs` 9888 B con la tool en `:23`, indexador en `vantadb-code` desde `bb47e4a6c`, y 9 tests en `code_tests.rs` no 23), taxonomía por categoría con evidencia, gaps con fila dueña y 5 preguntas al owner. MGR-23 sigue abierta (su cierre va en el Plan 3). Verificación: contrato `cargo nextest run --profile audit -p vantadb-mcp` → 383 passed/1 skipped; clippy/fmt 0; gates de docs 0/0/0 gaps.
+- **Commit:** este mismo commit, `docs(MEMG-09): Track PI - spec medida y cierre MGR` (local, sin push)
+- **Dominio:** vanta-memory
+
+### MEMG-05: Multi-escritor (CRDT/vector-clock/LWW) — residual cerrado
+- **Fecha:** 2026-12-22
+- **Objetivo:** Cerrar el residual real medido sin implementar CRDTs sin dueño: corregir ADR-0055 (lock por handle superado por FIND-661; transporte HTTP/MCP entregado por FIND-303), resolver el destino de `MergePolicy::Supersede` (documentar su consumidor real) y declarar el techo de vector clocks/event-log con dueño.
+- **Resultado:** ✅ ADR-0055: Decision 5 anotada «engine-owned desde FIND-661»; consecuencias 6 y 8 corregidas con errata fechada (`sdk_supersede_lock` `src/storage/engine/mod.rs:456`, `sdk_merge_lock` `:461`; clones `src/sdk/builder.rs:108-109,238-239`; HTTP/MCP de `af0928aa1`; event-log/vector clocks post-1.0, dueño de diseño `vanta-arch`, sin tarea activa). `MergePolicy` documentado en `src/sdk/merge.rs`: consumido solo por `put_one_with_frame` (`memory.rs:1668-1688`), `Supersede` == default `None`, tokens wire `last_write_wins`/`supersede`; sin cambio de API (golden intacto). `memory.rs` sin tocar → MEMG-03 sin conflicto. Verificación: contrato `memory_multi_writer` 11/11 + lib merge 26/26; lib completa `-p vantadb` 3078/3078; `public_api` 8/8; clippy `-p vantadb --all-targets -D warnings` 0; fmt 0; docs gates 0 (check-links 0 markdown rotos, check-docs gating clear, cobertura 0 gaps); OCR 1 reviewable (docs-only) 0 Critical/High; review P2-01 ✅ approve (`vanta-review`, contexto fresco; 2 Medium + 4 Low aplicados).
+- **Commit:** este mismo commit, `docs(MEMG-05): residual multi-escritor - ADR-0055 corregido y MergePolicy documentado` (local, sin push)
+- **Dominio:** vanta-memory
+
+### MEMG-03: Linaje L1-L3 - query con scope de persona + procedencia a nivel mensaje (residual)
+- **Fecha:** 2026-12-22
+- **Objetivo:** Cerrar el residual real de MEMG-03 sin reimplementar D1b (ya hecho en `5a206d93f`): la query de linaje del layer con scope de persona (ADR-0066 §Relation) y la decisión de la procedencia a nivel mensaje.
+- **Resultado:** ✅ **(a) redefinida con evidencia, con el límite de scope pineado por tests:** la query es la composición pública `profile_namespace` → `memory_node_id` → `get_node`/`graph_bfs(Forward)`. `tests/memory_graph_lineage.rs`: desde una persona de scope A, `Forward` llega al episodio compartido y **nunca** a la persona de scope B, mientras `Both` sí la alcanza (la mitad reverse en el episodio) → el test no es vacuous y la dirección es la propiedad. `vanta-memory/tests/lineage_graph.rs`: la query de `profile/{scope}/persona` devuelve solo sus parents (helper `scoped_lineage`). No se añadió símbolo público: un helper de query tendría que ser `#[doc(hidden)]`/`pub(crate)` (R-2) e inalcanzable desde `tests/`, o una `pub fn` sin caller (superficie semver por nada, Gate D). **(b) decidida y documentada con techo:** sigue diferida; `l0_namespace` es privada (`l0_recorder.rs:667`), cada turno multiplica aristas y exige backfill; los ids quedan canónicos en `source_message_ids`/payload, solo falta navegabilidad. Upgrade path: exportar `l0_namespace`, sumarlo a `provenance_ids`/`declared_parents`, correr `backfill_lineage` y aceptar el flip 0→N. Techo del `ParentResolver` (homónimo global para `profile/*`, que no guarda sesión) documentado junto al código. Verificación: contrato `memory_graph_lineage` 13/13; `-p vanta-memory` 859 passed / 2 skipped; clippy `-p vantadb`/`-p vanta-memory` 0; fmt 0; gates de docs 0/0/0.
+- **Commit:** este mismo commit, `test(MEMG-03): query de linaje con scope de persona pineada` (local, sin push)
+- **Dominio:** vanta-memory
+
+### NOT-04: Poda por entropía L0→L1 — spec, benchmark y bytes→chars
+- **Fecha:** 2026-12-22
+- **Objetivo:** Cerrar la poda por entropía semántica con spec y benchmark medidos, y corregir el bug de unidad (bytes vs chars) que impedía podar texto multi-byte corto.
+- **Resultado:** ✅ `is_trivial_noise` cuenta `chars().count()` en el gate de longitud (`l0_recorder.rs:255`; antes `len()` = bytes UTF-8 → "谢谢谢谢谢谢" 6 chars/18 bytes nunca se podaba); umbrales nombrados `MIN_SIGNIFICANT_CHARS=15`/`ENTROPY_THRESHOLD=2.5` con núcleo parametrizado privado para el sweep. Benchmark con corpus etiquetado a intención (19 ruido + 18 útiles): 15/2.5 → precisión 0.947 · retención 1.000 (antes del fix: 0.842 · 1.000); a entropía 3.0 la retención cae a 0.944 (poda "run tests") → 2.5 es el máximo con retención 1.0; `min_chars` no discrimina en el corpus (10/15/20 idénticos) y 15 se conserva por intención documentada + invariancia ASCII. Spec y limitaciones en `docs/dev/research/not-04-pruning.md`; test de cableado L0→L1 (L0 conserva todo, la vista indexable poda). Verificación: contrato `cargo nextest run -p vanta-memory -E 'test(trivial_noise)'` → 4/4; suite `-p vanta-memory` → 862 passed, 2 skipped; clippy/fmt 0; check-links 0; cobertura de docs 0 gaps; review P2-01 (vanta-review, contexto distinto) → approve.
+- **Commit:** este mismo commit, `fix(memory): NOT-04 pruning gate counts chars not bytes; spec + benchmark` (local, sin push)
+- **Dominio:** vanta-memory
+
+### MGR-07: Curación de skills (D4) — modelo único y política de curación (spec + slice mínimo)
+- **Fecha:** 2026-12-22
+- **Objetivo:** Decidir tras ADR-0070 cuál es el modelo único de skills y su curación (dedup, competición, promoción, poda), con un slice mínimo medido en vez de dos modelos paralelos sin política.
+- **Resultado:** ✅ Spec `docs/dev/research/mgr-07-skill-curation.md`: el registro core (`SkillRecord`/`SkillStore`) es el único modelo y `skills_extract/*` un buffer proyectado (reglas B1-B6: sin campos nuevos que el registro no tenga, hashes locales a su capa, una retención, promoción unidireccional, retiro si no gana consumidor). Medido: 6 tools MCP sobre el registro vs 1 sobre el staging (que siempre degrada con `NoRunner`), `run_skill_extract_once` con 0 llamadores de producción, `existing_skills` nunca poblado (la única defensa anti-drift es el prompt), `_versions` sin poda (0 deletes) y `cleanup_expired_versions` del core sin llamador; 7 de 8 conceptos del staging proyectan al registro, el hash diverge (FNV-1a hex vs SipHash u64) y la retención no existe. Competición: aislada por owner, resuelta solo en adopción (ganador determinístico, nunca borra perdedores). Promoción: unidireccional desde el data plane (`Embedded` no expone `&StorageEngine`), con gate de calidad provisional + aprobación hasta medir precisión. Poda: `KEEP_RECENT` compartido; cabeza intacta. Slice: `curate_staged_skills` privada en `dream/mod.rs` (poda `_versions` al snapshot de cabeza + `KEEP_RECENT` históricos, mide duplicados por hash sin borrarlos, nunca falla el dream) cableada en `consolidate_session`; 0 API pública, 0 DTO nuevo, no duplica el sink. Verificación: contrato `skill_extract` 10/10 · `skills_smoke` 5/5 · lib `-p vanta-memory` 500/500 (4 tests nuevos 4/4) · fmt/clippy 0 · docs coverage 0 gaps; review P2-01 ✅ approve (`vanta-review`, contexto fresco; Medium/Low/Nits aplicados, sin Blocking/High).
+- **Commit:** `818f67d0c` `feat(memory): MGR-07 curar el historial de skills del staging y especificar el modelo unico` (local, sin push)
+- **Dominio:** vanta-memory
+
+### FIND-1166: deuda `vanta-memory` (deprecación de managers, cursor L0 monótono y docs honestos)
+- **Fecha:** 2026-12-26
+- **Objetivo:** designar `MemoryPipelineManager` como canónico, documentar y reforzar cursor L0 single-writer, aclarar `_llm_cap` (`D1 sync`) y medir `sanitize.rs`.
+- **Resultado:** ✅ `StatefulPipelineManager` y `PipelineFactory`/`PipelineComponents` marcados `#[deprecated]` (0 callers prod), `write_cursor` monótono con TOCTOU de `HttpCaptureBridge::trigger` documentado, `_llm_cap` documentado sin bench inventado + test `max_concurrent == 1`, claim «50 % muerto» en `sanitize.rs` refutado (`774 → 783 L`, 9 re-exports activos). `nextest` **44/44** + `write_cursor_is_monotonic` **1/1** (`conversation_hook` exige `--features http-server`), `clippy -D warnings` 0. Review P2-01 (waiver A1): **`APPROVE`**.
+- **Commit:** `e9d96ed19` (local, sin push)
+
+### MEMG-23: evaluación aditiva de mejora con experiencia y olvido selectivo
+- **Fecha:** 2026-12-26
+- **Objetivo:** extender `evals/memory_harness.py` de forma estrictamente aditiva/opt-in con `compute_experience_gain`, `compute_selective_forgetting` y `run_experience_eval` sin alterar el default path de `run_harness`.
+- **Resultado:** ✅ helpers puros con guardas contra división por cero y conjuntos vacíos (`None`), `run_experience_eval` separado de `run_harness`, `forget_supported=False` explícito en `VantaStore`, cero números inventados de STATE-Bench/MemoryAgentBench, y casos deterministas añadidos en `_selftest()`. `memory_harness.py --self-test`, `calibration.py --selftest` y `head_to_head.py --self-test` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `c8b3b9b63` (local, sin push)
+
+### MGR-18: meta-memoria (D8) — fiabilidad calibrada, lagunas y revalidación (spec)
+- **Fecha:** 2026-12-26
+- **Objetivo:** diagnosticar estado real de meta-memoria (D8) en código y redactar spec Nelson-Narens con `reliability_score` determinista vs LLM opt-in, lagunas, revalidación proactiva, protocolo ECE/Brier pendiente de dataset/owner y Cierre MGR.
+- **Resultado:** ✅ creado `docs/dev/research/mgr-18-meta-memory.md` y `MGR-18.md`; corregida premisa (`SceneMeta.heat` es popularidad, no fiabilidad), cita `src/sdk/types.rs:544-649` (`TagVisitor::visit_str`), `snapshot.rs:79-84,102-107` y `vanta-memory/Cargo.toml:24,73,96` (`remote-inference` en `[dev-dependencies]` y opt-in en feature `embeddings`). `check-links` y `check-docs` exit `0`. Review P2-01 Fast R2: **`APPROVE`**.
+- **Commit:** `7883d69ce` (local, sin push)
+
+### MGR-20: plan de adopción (3–5 design partners, modo seguro `B6-A4`)
+- **Fecha:** 2026-12-26
+- **Objetivo:** redactar `docs/dev/research/mgr-20-adoption-plan.md` enlazando el manual estratégico vigente (`§C11`, `M6`, `L20`, Anexo V) sin duplicarlo ni inventar usuarios beta.
+- **Resultado:** ✅ enlazado a `docs/business/manual-estrategico.md` (evitando puntero deprecado `GOV-05`), matriz fase→entregable, plantilla vacía y `## Cierre MGR` con evidencia externa marcada `owner-required` (`B6-A4`). `check-links` y `check-docs` exit `0`. Review P2-01 Fast: **`APPROVE`**.
+- **Commit:** `b30e6e616` (local, sin push)
+
+### MGR-15: promoción de lecciones a skills y retención acotada de `reflection/`
+- **Fecha:** 2026-12-26
+- **Objetivo:** verificar premisas reales (`MGR-07`/`08` cerradas, refs `snapshots`/`export` refutadas), especificar promoción determinista a `SkillStore` y retención de `reflection/`, corregir nodos huérfanos en `record_bugfix` y añadir poda por `KEEP_RECENT` en `consolidate_session`.
+- **Resultado:** ✅ creado `docs/dev/research/mgr-15-lessons-to-skills.md` (`## Cierre MGR`), retorno temprano idempotente en `src/skills.rs::record_bugfix` (+ doc de techo parcial), `prune_reflection_runs` ordenado por `(ended_at_ms, run_id)` DESC con guarda runtime `keep_recent == 0` y wired en `consolidate_session` (`tracing::warn!` en `Err`). Fix cruzado HIGH detectado en R1 y separado en `d3f275cc5` (`vanta-memory/src/seed/md_import.rs` preserva `property_sources` de `MEMG-22`). `fmt` 0, `clippy` 0, **5/5** `skills_smoke`, **24/24** `dreaming`/`adr_bugfix_tests`, **4/4** unit R2, **26/26** MCP, `public-api.txt` intacto. Review P2-01 Adversarial R2 (waiver `B6-A4`): **`APPROVE`**.
+- **Commit:** `483e22393` (local, sin push) · fix cruzado `md_import.rs` en `d3f275cc5`

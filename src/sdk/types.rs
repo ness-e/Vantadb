@@ -12,12 +12,14 @@ mod search;
 
 pub use graph::{EdgeRecord, NodeInput, NodeRecord, QueryResult};
 pub use record::{
-    default_confidence, ConfidenceClass, DedupPolicy, ExportIntegrityVerification, ExportManifest,
-    ExportReport, FilterOp, ImportReport, MemoryExportLine, MemoryFilter, MemoryFilterItem,
-    MemoryInput, MemoryListOptions, MemoryListPage, MemoryRecord, NamespaceStats,
-    NamespaceStatsMap, ReinforceOutcome, ValidWindow, DEFAULT_EXPIRING_SOON_WINDOW_MS,
-    DERIVATION_DISCOUNT, EXPORT_MANIFEST_FORMAT, EXPORT_MANIFEST_SCHEMA_VERSION,
-    MAX_DERIVATION_DEPTH,
+    default_confidence, ConfidenceClass, ContentKind, DedupPolicy, ExportIntegrityVerification,
+    ExportManifest, ExportReport, FilterAny, FilterOp, ImportReport, MemoryExportLine,
+    MemoryFilter, MemoryFilterItem, MemoryInput, MemoryListOptions, MemoryListPage, MemoryRecord,
+    MemoryScope, MemoryScopeProvenance, MemoryScopeRetention, MemoryScopeValidity, NamespaceStats,
+    NamespaceStatsMap, ReinforceOutcome, ScopeAuthority, ScopeRetentionPolicy, ScopeTrust,
+    ScopeVisibility, ValidWindow, DEFAULT_EXPIRING_SOON_WINDOW_MS, DERIVATION_DISCOUNT,
+    EXPORT_MANIFEST_FORMAT, EXPORT_MANIFEST_SCHEMA_VERSION, MAX_DERIVATION_DEPTH,
+    MAX_FILTER_ANY_BRANCHES,
 };
 #[cfg(any(debug_assertions, test))]
 pub use search::MemorySearchDebugReport;
@@ -116,10 +118,17 @@ pub enum StorageTier {
 ///   use the tagged form for datetimes), EXCEPT the bare `"Null"`: `Null`
 ///   is the only unit variant and serde serializes it wrapper-less, so
 ///   `"Null"` reads back as `Null` (like derived) to keep roundtrips.
-///   Mixed-type and empty arrays are rejected: tag them explicitly.
+///   EGO-10: any other array (mixed, nested, empty) becomes [`Value::Array`]
+///   and any plain object becomes [`Value::Map`] (nested objects/arrays
+///   included). An object whose first key is a variant name is still
+///   read as that tagged variant (`{"Int":1}` is `Int`, never a map with the
+///   key `Int`) — that precedence is the one documented ambiguity.
 /// - Binary formats (postcard snapshots): the exact derived
 ///   externally-tagged encoding, byte-identical both ways — storage
-///   bytes written before this change read back unchanged.
+///   bytes written before this change read back unchanged. Variants are
+///   addressed by declaration index, so new variants append at the end
+///   ([`Value::Map`] = 11, [`Value::Array`] = 12, after [`Value::Null`] = 10).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, PartialOrd, Serialize)]
 pub enum Value {
     /// UTF-8 string value.
@@ -150,6 +159,11 @@ pub enum Value {
     ),
     /// Explicit null value.
     Null,
+    /// Nested string-keyed map (JSON object equivalent). `BTreeMap` keeps
+    /// deterministic wire bytes and the derived `PartialOrd` (EGO-10).
+    Map(BTreeMap<String, Value>),
+    /// Nested array of arbitrary values (JSON array equivalent). EGO-10.
+    Array(Vec<Value>),
 }
 
 impl Value {
@@ -165,6 +179,8 @@ impl Value {
             Value::ListBool(l) => l.len(),
             Value::ListDateTime(l) => l.len() * 8,
             Value::Null => 0,
+            Value::Map(map) => map.iter().map(|(k, v)| k.len() + v.estimated_bytes()).sum(),
+            Value::Array(items) => items.iter().map(Value::estimated_bytes).sum(),
         }
     }
 }
@@ -192,7 +208,7 @@ impl<'de> serde::de::Visitor<'de> for ValueVisitor {
     type Value = Value;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("a plain scalar, homogeneous array, or single-key tagged Value object")
+        f.write_str("a plain scalar, array, or Value object (tagged or plain)")
     }
 
     fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Value, E> {
@@ -252,10 +268,9 @@ impl<'de> serde::de::Visitor<'de> for ValueVisitor {
         while let Some(item) = seq.next_element::<Value>()? {
             items.push(item);
         }
+        // EGO-10: an empty array has no scalar family to infer: keep it whole.
         if items.is_empty() {
-            return Err(A::Error::custom(
-                "cannot infer Value variant from empty array; use the tagged form",
-            ));
+            return Ok(Value::Array(items));
         }
         // ponytail: homogeneous-only fold; Int+Float mixes promote to Float
         // (that's exactly what JS `[1, 2.5]` deserializes to: all f64).
@@ -314,9 +329,9 @@ impl<'de> serde::de::Visitor<'de> for ValueVisitor {
                     .collect(),
             ))
         } else {
-            Err(A::Error::custom(
-                "mixed-type arrays have no Value representation; use the tagged form",
-            ))
+            // EGO-10: anything that is not a homogeneous scalar family (maps,
+            // nested arrays, mixed scalars) keeps its full shape.
+            Ok(Value::Array(items))
         }
     }
 
@@ -324,50 +339,49 @@ impl<'de> serde::de::Visitor<'de> for ValueVisitor {
     where
         A: serde::de::MapAccess<'de>,
     {
-        let tag: String = map.next_key()?.ok_or_else(|| {
-            A::Error::custom("expected single-key tagged Value object, found empty map")
-        })?;
-        let value = match tag.as_str() {
-            "String" => Value::String(map.next_value()?),
-            "Int" => Value::Int(map.next_value()?),
-            "Float" => Value::Float(map.next_value::<f64>()?),
-            "Bool" => Value::Bool(map.next_value()?),
-            "DateTime" => Value::DateTime(map.next_value()?),
-            "ListString" => Value::ListString(map.next_value()?),
-            "ListInt" => Value::ListInt(map.next_value()?),
-            "ListFloat" => Value::ListFloat(map.next_value::<Vec<f64>>()?),
-            "ListBool" => Value::ListBool(map.next_value()?),
-            "ListDateTime" => Value::ListDateTime(map.next_value()?),
+        let Some(tag) = map.next_key::<String>()? else {
+            // EGO-10: `{}` is the empty map (it used to be an error when every
+            // object had to be a tag).
+            return Ok(Value::Map(BTreeMap::new()));
+        };
+        let tagged = match tag.as_str() {
+            "String" => Some(Value::String(map.next_value()?)),
+            "Int" => Some(Value::Int(map.next_value()?)),
+            "Float" => Some(Value::Float(map.next_value::<f64>()?)),
+            "Bool" => Some(Value::Bool(map.next_value()?)),
+            "DateTime" => Some(Value::DateTime(map.next_value()?)),
+            "ListString" => Some(Value::ListString(map.next_value()?)),
+            "ListInt" => Some(Value::ListInt(map.next_value()?)),
+            "ListFloat" => Some(Value::ListFloat(map.next_value::<Vec<f64>>()?)),
+            "ListBool" => Some(Value::ListBool(map.next_value()?)),
+            "ListDateTime" => Some(Value::ListDateTime(map.next_value()?)),
             "Null" => {
                 map.next_value::<serde::de::IgnoredAny>()?;
-                Value::Null
+                Some(Value::Null)
             }
-            other => {
-                return Err(A::Error::unknown_variant(
-                    other,
-                    &[
-                        "String",
-                        "Int",
-                        "Float",
-                        "Bool",
-                        "DateTime",
-                        "ListString",
-                        "ListInt",
-                        "ListFloat",
-                        "ListBool",
-                        "ListDateTime",
-                        "Null",
-                    ],
-                ))
-            }
+            "Map" => Some(Value::Map(map.next_value()?)),
+            "Array" => Some(Value::Array(map.next_value()?)),
+            _ => None,
         };
-        // Tagged form is exactly one key; trailing keys are a malformed payload.
-        if map.next_key::<String>()?.is_some() {
-            return Err(A::Error::custom(
-                "tagged Value object must have exactly one key",
-            ));
+        if let Some(value) = tagged {
+            // Tagged form is exactly one key; trailing keys are a malformed payload.
+            if map.next_key::<String>()?.is_some() {
+                return Err(A::Error::custom(
+                    "tagged Value object must have exactly one key",
+                ));
+            }
+            return Ok(value);
         }
-        Ok(value)
+        // EGO-10: the key is not a variant name, so this is a plain JSON object
+        // (transparent JS↔Rust metadata). The first entry is already read; the
+        // rest continues normally. A map key that collides with a variant name
+        // is read as that variant — the documented precedence above.
+        let mut entries = BTreeMap::new();
+        entries.insert(tag, map.next_value()?);
+        while let Some(key) = map.next_key::<String>()? {
+            entries.insert(key, map.next_value()?);
+        }
+        Ok(Value::Map(entries))
     }
 }
 
@@ -399,7 +413,13 @@ const VARIANTS: &[&str] = &[
     "ListBool",
     "ListDateTime",
     "Null",
+    "Map",
+    "Array",
 ];
+
+/// Highest variant index the compact (postcard) decoder accepts. Derived from
+/// [`VARIANTS`] so adding a variant never leaves a stale literal behind.
+const MAX_VARIANT_INDEX: u8 = (VARIANTS.len() - 1) as u8;
 
 /// Compact-enum decoding for binary formats (postcard): variant addressed
 /// by declaration index (`u32`, postcard/bincode style) or by name.
@@ -411,7 +431,10 @@ impl<'de> serde::de::Visitor<'de> for CompactVisitor {
     type Value = Value;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("a tagged Value enum (variant index or name plus payload)")
+        write!(
+            f,
+            "a tagged Value enum (variant index 0..={MAX_VARIANT_INDEX} or name plus payload)"
+        )
     }
 
     fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {
@@ -436,9 +459,13 @@ impl<'de> serde::de::Visitor<'de> for CompactVisitor {
                 payload.unit_variant()?;
                 Ok(Value::Null)
             }
+            11 => Ok(Value::Map(payload.newtype_variant_seed(PhantomData)?)),
+            12 => Ok(Value::Array(payload.newtype_variant_seed(PhantomData)?)),
+            // Unreachable while TagSeed validates against MAX_VARIANT_INDEX:
+            // adding a variant to VARIANTS without its arm lands here.
             other => Err(serde::de::Error::invalid_value(
                 serde::de::Unexpected::Unsigned(u64::from(other)),
-                &"variant index 0..=10",
+                &self,
             )),
         }
     }
@@ -462,20 +489,20 @@ impl serde::de::Visitor<'_> for TagVisitor {
     type Value = u8;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("Value variant index (0..=10) or name")
+        write!(f, "Value variant index (0..={MAX_VARIANT_INDEX}) or name")
     }
 
     fn visit_u32<E: serde::de::Error>(self, v: u32) -> Result<u8, E> {
         u8::try_from(v)
             .ok()
-            .filter(|&i| i <= 10)
+            .filter(|&i| i <= MAX_VARIANT_INDEX)
             .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Unsigned(u64::from(v)), &self))
     }
 
     fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<u8, E> {
         u8::try_from(v)
             .ok()
-            .filter(|&i| i <= 10)
+            .filter(|&i| i <= MAX_VARIANT_INDEX)
             .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Unsigned(v), &self))
     }
 
@@ -489,8 +516,9 @@ impl serde::de::Visitor<'_> for TagVisitor {
 }
 
 impl Value {
-    /// Flatten list variants into individual scalar values for index storage.
-    /// Non-list variants return a single-element vector containing a clone of self.
+    /// Flatten list/array variants into individual scalar values for index
+    /// storage. Nested maps are not scalar index entries and yield nothing;
+    /// other variants return a single-element vector containing a clone of self.
     pub fn to_index_values(&self) -> Vec<Value> {
         match self {
             Value::ListString(vec) => vec.iter().map(|s| Value::String(s.clone())).collect(),
@@ -498,6 +526,8 @@ impl Value {
             Value::ListFloat(vec) => vec.iter().map(|&f| Value::Float(f)).collect(),
             Value::ListBool(vec) => vec.iter().map(|&b| Value::Bool(b)).collect(),
             Value::ListDateTime(vec) => vec.iter().map(|&dt| Value::DateTime(dt)).collect(),
+            Value::Array(items) => items.iter().flat_map(Value::to_index_values).collect(),
+            Value::Map(_) => Vec::new(),
             other => vec![other.clone()],
         }
     }
@@ -612,6 +642,11 @@ pub struct OperationalMetrics {
     pub recall_strategy: u64,
     /// Offload (memory compaction) latency in milliseconds (last observed).
     pub offload_latency_ms: u64,
+    /// FIND-1066: live gauge — records currently in quarantine (all namespaces).
+    /// Computed on read, not a process counter.
+    pub quarantined_records: u64,
+    /// FIND-1066: live gauge — quarantined records past their review deadline.
+    pub quarantine_overdue_records: u64,
 }
 
 /// Stable capabilities summary exposed to external SDKs.
@@ -767,7 +802,7 @@ pub struct SkillWriteResult {
 mod tests {
     use super::*;
 
-    // ΓöÇΓöÇ RuntimeProfile ΓöÇΓöÇ
+    // ── RuntimeProfile ──
 
     #[test]
     fn test_runtime_profile_variants() {
@@ -795,12 +830,124 @@ mod tests {
             Value::ListBool(vec![true, false]),
             Value::ListDateTime(vec![dt]),
             Value::Null,
+            Value::Map(BTreeMap::from([("k".to_string(), Value::Int(1))])),
+            Value::Array(vec![Value::Int(1), Value::Null]),
         ];
         for v in variants {
             let bytes = postcard::to_stdvec(&v).expect("postcard encode");
             let back: Value = postcard::from_bytes(&bytes).expect("postcard decode");
             assert_eq!(v, back);
         }
+    }
+
+    /// EGO-10: the composite variants nest recursively and survive both wire
+    /// formats: JSON (human-readable, tagged) and postcard (storage).
+    #[test]
+    fn test_value_nested_map_array_roundtrips() {
+        let dt: jiff::Timestamp = "2024-05-01T12:00:00Z".parse().expect("fixture datetime");
+        let nested = Value::Map(BTreeMap::from([
+            (
+                "list".to_string(),
+                Value::Array(vec![Value::Int(1), Value::String("s".into())]),
+            ),
+            (
+                "deep".to_string(),
+                Value::Map(BTreeMap::from([("dt".to_string(), Value::DateTime(dt))])),
+            ),
+        ]));
+        let bytes = postcard::to_stdvec(&nested).expect("postcard encode");
+        let back: Value = postcard::from_bytes(&bytes).expect("postcard decode");
+        assert_eq!(nested, back, "postcard roundtrip");
+
+        let json = serde_json::to_string(&nested).expect("json encode");
+        let back: Value = serde_json::from_str(&json).expect("json decode");
+        assert_eq!(nested, back, "json roundtrip");
+    }
+
+    /// EGO-10: postcard addresses variants by declaration index. This pin turns
+    /// an accidental insertion in the middle into a test failure, not a wire
+    /// break: existing indexes never move, new variants append.
+    #[test]
+    fn test_value_postcard_variant_indexes_are_append_only() {
+        assert_eq!(
+            postcard::to_stdvec(&Value::Null).expect("encode"),
+            vec![10],
+            "Null must stay variant index 10"
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Value::Map(BTreeMap::new())).expect("encode"),
+            vec![11, 0],
+            "Map is variant 11 (empty map = index + zero length)"
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Value::Array(Vec::new())).expect("encode"),
+            vec![12, 0],
+            "Array is variant 12 (empty array = index + zero length)"
+        );
+        // An index past the last variant is an unknown tag: rejected, not guessed.
+        let err = postcard::from_bytes::<Value>(&[13]);
+        assert!(
+            err.is_err(),
+            "unknown variant index must be rejected: {err:?}"
+        );
+    }
+
+    /// EGO-10: plain JSON objects/arrays map to `Map`/`Array` (transparent
+    /// JS↔Rust metadata); the tagged form keeps parsing exactly.
+    #[test]
+    fn test_value_plain_and_tagged_composites_parse() {
+        let plain: Value = serde_json::from_str(r#"{"a":1,"b":[1,"x"]}"#).expect("plain object");
+        assert_eq!(
+            plain,
+            Value::Map(BTreeMap::from([
+                ("a".to_string(), Value::Int(1)),
+                (
+                    "b".to_string(),
+                    Value::Array(vec![Value::Int(1), Value::String("x".into())])
+                ),
+            ]))
+        );
+        let tagged: Value = serde_json::from_str(r#"{"Map":{"a":{"Int":1}}}"#).expect("tagged map");
+        assert_eq!(
+            tagged,
+            Value::Map(BTreeMap::from([("a".to_string(), Value::Int(1))]))
+        );
+        let tagged: Value =
+            serde_json::from_str(r#"{"Array":[{"Int":1},{"String":"x"}]}"#).expect("tagged array");
+        assert_eq!(
+            tagged,
+            Value::Array(vec![Value::Int(1), Value::String("x".into())])
+        );
+    }
+
+    /// EGO-10: a known tag with a bad payload is still an error (never a map).
+    #[test]
+    fn test_value_known_tag_with_invalid_payload_is_rejected() {
+        let err = serde_json::from_str::<Value>(r#"{"Int":"not-an-int"}"#);
+        assert!(err.is_err(), "tagged Int with a string payload must fail");
+    }
+
+    #[test]
+    fn test_value_estimated_bytes_covers_composites() {
+        let v = Value::Map(BTreeMap::from([(
+            "k".to_string(),
+            Value::Array(vec![Value::Int(1), Value::Int(2)]),
+        )]));
+        assert!(v.estimated_bytes() >= 16);
+        assert_eq!(Value::Array(Vec::new()).estimated_bytes(), 0);
+    }
+
+    #[test]
+    fn test_value_to_index_values_composites() {
+        // Map is not a scalar index entry; Array flattens like the list variants.
+        assert!(Value::Map(BTreeMap::new()).to_index_values().is_empty());
+        let flattened = Value::Array(vec![
+            Value::Int(1),
+            Value::Array(vec![Value::String("a".into())]),
+            Value::Map(BTreeMap::new()),
+        ])
+        .to_index_values();
+        assert_eq!(flattened, vec![Value::Int(1), Value::String("a".into())]);
     }
 
     #[test]
@@ -816,7 +963,7 @@ mod tests {
         assert_eq!(d, "LowResource");
     }
 
-    // ΓöÇΓöÇ StorageTier ΓöÇΓöÇ
+    // ── StorageTier ──
 
     #[test]
     fn test_storage_tier_variants() {
@@ -829,7 +976,7 @@ mod tests {
         assert_eq!(h, "Hot");
     }
 
-    // ΓöÇΓöÇ Value ΓöÇΓöÇ
+    // ── Value ──
 
     #[test]
     fn test_vanta_value_string() {
@@ -930,7 +1077,7 @@ mod tests {
         assert!(d.contains("Bool") || d.contains("false"));
     }
 
-    // ΓöÇΓöÇ Capabilities ΓöÇΓöÇ
+    // ── Capabilities ──
 
     #[test]
     fn test_capabilities_default() {
@@ -948,7 +1095,7 @@ mod tests {
         assert!(!caps.read_only);
     }
 
-    // ΓöÇΓöÇ OperationalMetrics ΓöÇΓöÇ
+    // ── OperationalMetrics ──
 
     #[test]
     fn test_operational_metrics_defaults() {
@@ -1003,6 +1150,8 @@ mod tests {
             recall_latency_ms: 30,
             recall_strategy: 3,
             offload_latency_ms: 60,
+            quarantined_records: 4,
+            quarantine_overdue_records: 1,
         };
         assert_eq!(m.startup_ms, 100);
         assert_eq!(m.hnsw_nodes_count, 500);
@@ -1062,6 +1211,8 @@ mod tests {
             recall_latency_ms: 41,
             recall_strategy: 42,
             offload_latency_ms: 43,
+            quarantined_records: 44,
+            quarantine_overdue_records: 45,
         };
         let cloned = m.clone();
         assert_eq!(m, cloned);
@@ -1069,7 +1220,7 @@ mod tests {
         assert!(dbg.contains("startup_ms"));
     }
 
-    // ΓöÇΓöÇ Capabilities clone/debug ΓöÇΓöÇ
+    // ── Capabilities clone/debug ──
 
     #[test]
     fn test_capabilities_clone() {
@@ -1098,7 +1249,7 @@ mod tests {
         assert!(dbg.contains("read_only"));
     }
 
-    // ΓöÇΓöÇ Value Debug variant coverage ΓöÇΓöÇ
+    // ── Value Debug variant coverage ──
 
     #[test]
     fn test_vanta_value_debug_variants() {

@@ -5,6 +5,8 @@ status: proposed
 description: "Analisis estatico del dataflow Pathway, identidad de chunks y limites de memoria de Serviette frente a VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\serviette` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `pathwaycom/serviette` en esa ruta (rama `main`, SHA `84e92a33728cf843026f4011d86568b403e38fb4`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Serviette: cambios incrementales y retractions sobre documentos vivos
 

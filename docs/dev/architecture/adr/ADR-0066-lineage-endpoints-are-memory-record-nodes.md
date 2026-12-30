@@ -11,7 +11,7 @@ tags: [vantadb, architecture, vanta-memory, graph]
 ## Status
 
 Accepted by `vanta-arch` (2026-11-26). Spec only — the implementation contract
-is [`FIND-756`](../../tasks/FIND-756.md); acceptance does not mean the edges
+is [`FIND-756`](../../tasks/complete/FIND-756.md); acceptance does not mean the edges
 exist yet. The change touches no `unsafe`, no FFI and no I/O primitive — it is
 five id computations — so the audit stage has nothing to review; the chaos stage
 is the deleted-episode path (the guard, D7); there is no throughput claim to
@@ -373,7 +373,7 @@ absence case is rarer than the FIND-747 comment implies.
   `tokio::spawn` in `services/scheduler.rs:314` suggests a single loop, and the
   `.vanta.lock` file lock keeps one writer per database, but ADR-0065's
   on-demand path can call a pass outside the loop). It is opened as the second
-  proposed row in [`FIND-756`](../../tasks/FIND-756.md), pending an ID from the
+  proposed row in [`FIND-756`](../../tasks/complete/FIND-756.md), pending an ID from the
   lead, because this task may not edit the Backlog (`docs/dev/Backlog.md` is
   machine-appended by the task system).
 - **`add_edge` is a read-modify-write** (`graph.rs:129-151`: `get`, mutate,
@@ -429,7 +429,7 @@ Measured by reading the tree at `HEAD` (2026-11-26), not by running:
 ## Verification
 
 The mechanical contract — exact assertions, the file to create, the command —
-lives in [`FIND-756`](../../tasks/FIND-756.md). At the ADR level:
+lives in [`FIND-756`](../../tasks/complete/FIND-756.md). At the ADR level:
 
 - After an L2 scene pass over two L1 records, the scene's node carries a forward
   `derived_from` edge whose target is the **L1 record's** node id, and that
@@ -458,7 +458,28 @@ gaps remain outside its statement:
   `l0_namespace` is private (`:556`), so wiring it means exporting it first.
   Deferred for scope and volume, not for lack of an address.
 - **`sync_persona_to_scope`'s scoped persona** is linked by D5, but the
-  *scoped* layer has no lineage query of its own yet.
+  *scoped* layer has no lineage query of its own yet. → **Annotated 2026-12-22:
+  answered by composition, see the update below.**
+
+**Update 2026-12-22 (evidence only, no decision change):** the three residuals
+above were re-measured while closing `MEMG-03`.
+
+- **D1b is implemented** (`5a206d93f`): the batch path creates its
+  `derived_from` edges after the commit and the prune (`l1_writer.rs`, Phase 3b).
+- **Message-level provenance stays deferred by decision.** `l0_namespace` is
+  still private (`l0_recorder.rs:667`); linking every L0 turn multiplies edges
+  per record, needs a backfill plus per-namespace addressing at the write sites,
+  and flips the measured zero of A11b on purpose. Ceiling and upgrade path are
+  documented on `provenance_ids` (`l1_writer.rs`).
+- **The scoped lineage query is answered by the existing public API**,
+  forward-only from `profile/<scope>/persona` (`profile_namespace` →
+  `memory_node_id` → `get_node` / `graph_bfs(Forward)`), and pinned by tests in
+  `tests/memory_graph_lineage.rs` and `vanta-memory/tests/lineage_graph.rs`.
+  No symbol was added: a query helper with no external caller would add public
+  semver surface for nothing (Gate D; `core-engine.md` R-2 requires internal
+  helpers to be `#[doc(hidden)]` or `pub(crate)`, which the integration tests
+  cannot reach). Forward is the scope boundary, measured by the tests: the
+  reverse halves on the episodes point at every scope that derives from them.
 
 Whoever closes the row must cite the graph assertions above, not the absence of
 `Node not found` in a log: the log was already silent, by design, since
@@ -466,8 +487,8 @@ Whoever closes the row must cite the graph assertions above, not the absence of
 
 ## References
 
-- [FIND-756](../../tasks/FIND-756.md) — the implementation contract.
-- [`FIND-740-747`](../../tasks/FIND-740-747.md) — where `FIND-747` (the guard, the
+- [FIND-756](../../tasks/complete/FIND-756.md) — the implementation contract.
+- [`FIND-740-747`](../../tasks/complete/FIND-740-747.md) — where `FIND-747` (the guard, the
   measured four facts, and the `FIND-296` note) lives; it has no task file of its
   own.
 - `docs/dev/Backlog.md:801` — the `FIND-756` row (its `cruza a src/` and

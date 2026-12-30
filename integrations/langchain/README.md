@@ -59,7 +59,7 @@ for doc in results:
 
 Persistent [LangGraph](https://docs.langchain.com/oss/python/langgraph/stores)
 adapters — same embedded database, no server. Requires
-`langgraph-checkpoint>=2,<5` (pinned major: upstream API is unstable).
+`langgraph-checkpoint>=4.1.1,<5` (pinned major: upstream API is unstable).
 
 ```python
 from vantadb_langchain import VantaDBCheckpointer, VantaDBStore
@@ -80,6 +80,8 @@ Notes:
 
 - Namespace tuples map to VantaDB namespaces joined with `/`
   (parts must be non-empty strings without `/`).
+- When `langgraph-checkpoint` is not installed, `VantaDBCheckpointer` and
+  `VantaDBStore` resolve to `None` and are omitted from `__all__`.
 - `search(filter=...)` matches scalar value fields exactly; nested
   dicts/lists are payload-only.
 - Semantic `query` needs `embeddings=`; without it raises `ValueError`.
@@ -91,9 +93,12 @@ Notes:
 - **Embedded & local-first:** the storage engine is a Rust library embedded
   in your process — no server to deploy, no network hop; data lives in your
   filesystem.
-- **Persistent vector & opt-in hybrid search:** persisted HNSW vector search
-  by default with optional BM25 RRF fusion via `text_query=`, where
-  LangChain's `InMemoryVectorStore` covers only small single-process sessions.
+- **Persistent vector & opt-in hybrid search (embedding required):**
+  `VantaDBVectorStore` requires a LangChain `Embeddings` instance (no
+  BM25-only fallback — `similarity_search` raises `ValueError` without an
+  embedding function). Pass `text_query=` alongside a query vector for
+  server-side BM25 + vector RRF fusion, where LangChain's
+  `InMemoryVectorStore` covers only small single-process sessions.
 - **Zero-setup alternative to hosted stacks:** unlike Zep (requires a server)
   or Cognee (spins up its own knowledge-graph runtime), VantaDB is a plain
   library you import.

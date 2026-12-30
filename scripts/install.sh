@@ -240,6 +240,38 @@ if [ ! -f "$HOME/.bashrc" ] && [ ! -f "$HOME/.zshrc" ]; then
   add_to_profile "$HOME/.profile" "force"
 fi
 
+# --- Local telemetry (DEF-08 §6): local-only JSONL, never network. ---
+# Opt-out with DO_NOT_TRACK=1 or VANTADB_TELEMETRY=0. Best-effort: never fails
+# the install. Delete the log with: rm ~/.vantadb/telemetry-events.jsonl
+# The subshell body keeps its variables out of the caller and contains errexit.
+emit_install_completed() (
+  case "$(printf '%s' "${DO_NOT_TRACK:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    1|true) return 0 ;;
+  esac
+  case "$(printf '%s' "${VANTADB_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    0|false) return 0 ;;
+  esac
+  [ -n "$HOME" ] || return 0
+  # Closed field set only: validated version, mapped os, detected arch, fixed channel.
+  if printf '%s' "$LATEST_RELEASE" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    VER="${LATEST_RELEASE#v}"
+  else
+    VER="unknown"
+  fi
+  case "$OS" in
+    darwin*) EVENT_OS="macos" ;;
+    linux*) EVENT_OS="linux" ;;
+    *) EVENT_OS="unknown" ;;
+  esac
+  LOG="$HOME/.vantadb/telemetry-events.jsonl"
+  mkdir -p "$HOME/.vantadb" 2>/dev/null || return 0
+  if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -ge 1048576 ]; then return 0; fi
+  printf '%s\n' '{"schema_version":"1.0.0","event":"install_completed","version":"'"$VER"'","os":"'"$EVENT_OS"'","arch":"'"$ARCH_NORM"'","channel":"one-liner"}' >> "$LOG" 2>/dev/null || return 0
+  echo "Local install log: $LOG (never sent; opt out with DO_NOT_TRACK=1; delete: rm $LOG)"
+  return 0
+)
+emit_install_completed || true
+
 echo ""
 echo "💡 To use it immediately in this shell:"
 echo "   export PATH=\"$INSTALL_DIR:\$PATH\""

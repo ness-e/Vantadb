@@ -20,13 +20,15 @@ other gate in this repo stayed green the whole time.
 
 `check-doc-examples.mjs` does two jobs.
 
-**A — extract.** Walk `docs/`, find every ` ```python ` and ` ```rust ` block, and classify it:
+**A — extract.** Walk `docs/`, find every ` ```python `, ` ```rust ` and ` ```ts ` block, and classify it:
 
 | Class | Meaning | Counted |
 |---|---|---|
 | `runnable` | Self-contained: imports what it uses, binds every name it reads, no `...` | **verified** |
 | `fragment` | Illustrative: missing imports, or an object defined in the surrounding prose | reported, not gated |
 | `doc-test` | A Rust block that is really a doctest (`## Testing`/`## Example`, `no_run`/`ignore`, or shaped like `assert!` / `#[test]`) | reported as coverage |
+| `runnable` (TS) | At least one chain (`db.x.y`, `Client.x`) was checked against the committed JS surface inventory | **verified** |
+| `fragment` (TS) | Signature-only fence, placeholder (`...`, `TODO`), `vanta-skip`, or no chain with a known root | reported, not gated |
 
 Fragments are expected and fine — 253 of 307 Python blocks are fragments, most of them
 signature blocks like `db.put(namespace: str, key: str) -> Record` that are illustrations of a
@@ -43,6 +45,13 @@ One extra rule, because it is the one that was silently broken: **`from vantadb 
 checked even in a fragment.** An import either resolves or it does not, on its own — the rest
 of the block is irrelevant. That is where the 0.6.0 class renames show up.
 
+**TS verify.** TypeScript has no reflection and the package is not needed: every `db.x.y` /
+`Client.x` chain in a TS block is resolved against `docs/api/bindings-parity.json`, the member
+snapshot of the three JS surfaces (wasm binding, native binding, TS facade) that
+`dev-tools/check-bindings-parity.mjs` keeps current. Nothing is compiled or executed, and
+`typedoc`/`tsc` are not installed for this. A root that is not a known holder (`this`, `hits`,
+an arbitrary variable) is *unresolved*, never *missing*.
+
 ## What it catches
 
 | Caught | How |
@@ -50,6 +59,7 @@ of the block is irrelevant. That is where the 0.6.0 class renames show up.
 | A documented method that was renamed or removed (`db.search_memory`, `db.get_memory`) | attribute chain resolves to `missing` |
 | A documented class that was removed (`from vantadb import VantaDB`) | import name not on the module |
 | A method called on the wrong sub-client (`db.memory.get_archived`) | chain resolved through the real `MemoryClient` |
+| A TS example naming a member that exists on no JS surface (`db.search_memory`) | chain resolved against `docs/api/bindings-parity.json` + the TS sources |
 | A Rust block importing a crate that is not a workspace member | `use` roots vs `Cargo.toml` `members` |
 | Silent regression of all of the above on any PR | budget; a PR that adds one fails immediately |
 
@@ -68,6 +78,14 @@ of the block is irrelevant. That is where the 0.6.0 class renames show up.
   a compiled index (`rustdoc --output-format json`) that this gate does not have. Rust is
   scoped to crate-name checking plus doctest coverage. Saying so is better than a heuristic
   that invents methods.
+- **TS types, argument shapes, and sub-client precision.** There is no compiler: a chain is
+  checked name by name against the flat union of surfaces, so a method that exists on the
+  wrong sub-client passes, and a call with the wrong arguments is invisible. Only two
+  segments are checked (three below `memory`/`graph`/`wiki`/`system`/`wasm`/`native`), because
+  a property like `db.backend` is a primitive whose own methods are not in any inventory.
+  Signature-only fences (`static open(path: string): Client`) are fragments: they name no
+  root, and most of the TS corpus is exactly that shape. `tsc --noEmit` on the SDK sources
+  itself already runs in `ci-fleet.yml`.
 - **Runtime behaviour, types, and results.** A block can reference only real methods and still
   be wrong. `dev-tools/validate_doc_snippets.py` is the complement: it *executes* the tutorial
   blocks against a real temp database. This gate is the wide, cheap, static sweep; that one is
@@ -82,7 +100,8 @@ of the block is irrelevant. That is where the 0.6.0 class renames show up.
 
 | Budget | Value | Why not zero | Drained in |
 |---|---|---|---|
-| Documented-but-nonexistent API references | **1** | Measured 2026-09-29 against `vantadb` 0.7.0. One entry, in a file that ships to readers: `docs/user/blog/ollama_vantadb_local_memory.md:45` imports `VantaDB`, a class AST-010 removed in 0.6.0. | fix the blog post, then set the budget to 0 |
+| Documented-but-nonexistent API references (Python) | **1** | Measured 2026-09-29 against `vantadb` 0.7.0. One entry, in a file that ships to readers: `docs/user/blog/ollama_vantadb_local_memory.md:45` imports `VantaDB`, a class AST-010 removed in 0.6.0. | fix the blog post, then set the budget to 0 |
+| Documented-but-nonexistent TS members | **0** | Measured 0 when the TS section landed (2026-12-16). There is no pre-existing debt to hold: any entry is new drift. | n/a |
 
 A budget exists so the gate can start non-zero without being switched off, and so a PR that
 **adds** drift fails on the spot. It is a ratchet, not a tolerance. Override without editing
@@ -117,9 +136,10 @@ Every command below was run on 2026-09-29 and exits as described.
 # The gate (what CI runs). Exit 0 while the count is within budget, 1 over.
 node scripts/docs/check-doc-examples.mjs
 
-# The gate's own logic, on synthetic snippets: 17 assertions, no framework.
-# A real method must pass, an invented method must fail, a fragment must
-# classify as a fragment. Exit 0 = OK, 1 = an assertion failed.
+# The gate's own logic, on synthetic snippets: the built-in assertions
+# (extraction, Rust, TS, Python), no framework. A real method must pass, an
+# invented method must fail, a fragment must classify as a fragment, a TS
+# signature must not be treated as a program. Exit 0 = OK, 1 = an assertion failed.
 node scripts/docs/check-doc-examples.mjs --self-test
 
 # Machine-readable.
@@ -182,6 +202,12 @@ The gate reports `file:line`, the full chain, and the attribute that is missing.
   descriptor on a class with no live instance is reported *unresolved*, never *missing*.
 - **The Rust workspace list is read from `Cargo.toml`**, not hardcoded, so adding a member does
   not require editing the gate.
+- **The TS surface is read from the committed snapshot** (`docs/api/bindings-parity.json`)
+  plus the member names in `vantadb/ts/src/*.ts`; it is never taken from an installed package,
+  and the parity gate is what keeps the snapshot honest. If the snapshot is missing the run
+  fails loudly with the command that regenerates it.
+- **No TS snippet is compiled.** The check is name resolution over an inventory; `tsc`
+  type-checks the SDK sources in `ci-fleet.yml`, not the documentation.
 - **`lib.mjs` is not edited by this gate.** Its `segment()` fence regex
   (`/^\s{0,3}(`{3,}|~{3,})(.*)$/`, no `m` flag) can only match a fence on the last line of a
   file, because in JavaScript `$` matches only at `InputLength` and `.` does not cross a

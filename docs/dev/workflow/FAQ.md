@@ -38,7 +38,7 @@ produced a `push` run and a `pull_request` run 6 s apart).
 ## Skipped vs required checks — which is which?
 
 - **Required** (branch protection on `main`/`develop`): the `ci-rust.yml`
-  jobs (fmt, clippy, nextest matrix, ADR gate), `gate-docs.yml`,
+  jobs (fmt, clippy, nextest matrix, ADR gate), `docs-gates.yml`,
   `providers-ci.yml`, CodeQL `Analyze`. A red required check blocks merge.
 - **Fail-closed gate** (FIND-139): `ci-gate.yml` treats a missing or pending
   required check as failure (`*) FAILED=1`). Heavy nightly runs abort

@@ -433,3 +433,70 @@ fn test_soft_mode_cascade(db: &Embedded) {
     // Scene index excludes soft deleted scenes
     assert!(list_scenes(db, session).expect("list scenes").is_empty());
 }
+
+/// FIND-302: the cryptographic receipt of a certified cascade must attest the
+/// scope that actually sealed the removed records, not a `session_id` nobody
+/// registered (which always produced a decoupled `not_found` receipt).
+#[cfg(feature = "erasure")]
+#[test]
+fn certified_cascade_erases_the_real_erasure_scope() {
+    use vanta_memory::utils::erasure::{create_scope, ERASURE_DEK_NAMESPACE};
+    use vantadb::sdk::Value;
+
+    let db = open_db();
+    let session = "gdpr-session-erasure";
+    let scope = "agent-erasure";
+    let master = vantadb::crypto::Cipher::new(&[0x22u8; 32]);
+    create_scope(&db, &master, scope).expect("create scope");
+
+    let now = vantadb::sdk::tsfmt::to_rfc3339(jiff::Timestamp::now());
+    let record = MemoryRecord {
+        id: "ep_erasure".into(),
+        content: "sealed personal data".into(),
+        memory_type: MemoryType::Episodic,
+        priority: 90,
+        scene_name: "intake".into(),
+        source_message_ids: vec![],
+        metadata: serde_json::json!({ "erasure_scope": scope }),
+        timestamps: vec![now.clone()],
+        created_at: now.clone(),
+        updated_at: now,
+        version: 1,
+        session_key: session.into(),
+        session_id: session.into(),
+        task_id: None,
+        team_id: None,
+        user_id: None,
+        agent_id: None,
+        vector: None,
+        heat: 1,
+        superseded_by: None,
+    };
+    let mut metadata = MemoryMetadata::new();
+    metadata.insert("erasure_scope".into(), Value::String(scope.into()));
+    db.put(MemoryInput {
+        namespace: l1_namespace(session),
+        key: "ep_erasure".into(),
+        payload: serde_json::to_string(&record).expect("serialize"),
+        metadata,
+        ..Default::default()
+    })
+    .expect("put scope-declaring record");
+
+    let receipt =
+        forget(&db, session, "ep_erasure", ForgetMode::Certified).expect("certified forget");
+
+    assert_eq!(
+        receipt.erasure_receipts.len(),
+        1,
+        "one receipt for the one real scope"
+    );
+    assert_eq!(receipt.erasure_receipts[0].scope, scope);
+    assert_eq!(receipt.erasure_receipts[0].status, "erased");
+    assert!(
+        db.get(ERASURE_DEK_NAMESPACE, scope)
+            .expect("read dek")
+            .is_none(),
+        "the scope's DEK is destroyed"
+    );
+}

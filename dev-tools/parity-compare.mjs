@@ -3,7 +3,7 @@
 //
 // Reads the per-binding artifacts emitted by the three producer tests
 // (`vantadb-python/tests/test_cross_language_parity.py`,
-// `vantadb-ts/src/__tests__/parity.test.ts`, `vantadb-node/tests/parity.test.ts`)
+// `vantadb/ts/src/__tests__/parity.test.ts`, `vantadb/native/tests/parity.test.ts`)
 // from `target/bindings-parity/`, canonicalizes them under the rules below,
 // prints a canonical SHA-256 per step (across the bindings that ran it), and
 // exits non-zero on any divergence. Per-step hashes stay comparable when a

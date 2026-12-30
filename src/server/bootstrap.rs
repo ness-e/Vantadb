@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::connection_pool::ConnectionPool;
 use crate::error::ChainedError;
 use crate::error::Result;
-use crate::server::router::{app_with_cors, mount_dashboard};
+use crate::server::router::{app_with_extra, mount_dashboard};
 use crate::server::state::{BackgroundService, ServerHooks, ServerState};
 use crate::server::telemetry::init_telemetry;
 use crate::storage::StorageEngine;
@@ -95,7 +95,10 @@ fn log_security_mode(config: &Config) {
         (true, true) => "Bearer token auth ✓ (forced)",
         (true, false) => "Bearer token auth ✓",
         (false, true) => "ERROR: require_auth but no key configured",
-        (false, false) => "No auth (dev mode)",
+        // FIND-1044: without credentials the middleware fails closed unless
+        // the dev override is explicit — say which one is in effect.
+        (false, false) if config.allow_insecure => "No auth (dev mode, --allow-insecure)",
+        (false, false) => "No auth configured: requests will be rejected (401)",
     };
 
     let rate_status = if config.rate_limit_rpm == 0 {
@@ -413,6 +416,7 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
     let ServerHooks {
         conversation_trigger,
         mut background_services,
+        code_index,
         ..
     } = hooks;
 
@@ -439,6 +443,7 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
         jwt_secret,
         rbac_config,
         trusted_proxies: config.trusted_proxies.clone(),
+        allow_insecure: config.allow_insecure,
         conversation_trigger,
         activity_tracker: activity_tracker.clone(),
     });
@@ -481,8 +486,24 @@ pub async fn run_with_hooks(config: Config, mut hooks: ServerHooks) -> Result<()
         background_services.push(Box::new(healer));
     }
 
+    // FIND-1073: live code-index watcher (layer 2). The HTTP server is the
+    // only place it may run — the stdio MCP server must keep its event loop
+    // free (spec §4 decision 4). A debounced filesystem watcher triggers the
+    // same incremental sync as the git hook through the host-injected indexer.
+    // It is a BackgroundService, so the existing drain stops it before the
+    // final flush. `notify` lives behind this repo's `hot-reload` feature;
+    // without it the server simply has no watcher.
+    #[cfg(feature = "hot-reload")]
+    if let Some(index) = code_index {
+        match crate::server::code_watch::start_from_env(&config, &state.db, index) {
+            Ok(Some(watcher)) => background_services.push(Box::new(watcher)),
+            Ok(None) => {}
+            Err(e) => crate::console::warn("Code watcher not started", Some(&e.to_string())),
+        }
+    }
+
     let rpm = config.rate_limit_rpm;
-    let router = app_with_cors(state, rpm, &config.allowed_origins);
+    let router = app_with_extra(state, rpm, &config.allowed_origins, code_index);
     let router = mount_dashboard(router, config.dashboard_dir.as_deref());
     let addr = format!("{}:{}", config.host, config.port);
 

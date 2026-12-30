@@ -36,9 +36,9 @@ the validator happy.
 | `name` | `io.github.ness-e/vantadb` | GitHub namespace — verifiable automatically (`ness-e` owns the GitHub org). |
 | `title` | `VantaDB MCP` | Human-readable display name for clients. |
 | `description` | "MCP server for VantaDB: durable local memory and hybrid vector retrieval (BM25 + HNSW) for AI agents." | Required (max 100 chars per schema). |
-| `version` | `0.8.0` | Synced with `[workspace.package].version` in `Cargo.toml`. Update on every release. |
+| `version` | `0.10.0` | Synced with `[workspace.package].version` in `Cargo.toml` (gated by `node scripts/docs/check-npm-versions.mjs`). Update on every release. |
 | `repository` | `https://github.com/ness-e/Vantadb` (source: `github`) | Required for GitHub namespace verification. |
-| `websiteUrl` | docs/api/MCP.md on develop branch | Directs users to the canonical MCP documentation. |
+| `websiteUrl` | `docs/api/MCP.md` on `main` | Directs users to the canonical MCP documentation (the branch `server.json` links to). |
 | `packages` | **absent** | `vantadb-mcp` is `publish = false` and not on crates.io yet. See [Submission state](#submission-state). |
 | `remotes` | **absent** | No hosted MCP service. `vantadb-mcp` is stdio-only. |
 | `_meta.io.modelcontextprotocol.registry/publisher-provided` | publisher metadata | `build_info.timestamp` records the last `server.json` regenerate. `submission_state` is `pending` until the PR is merged at the registry. |

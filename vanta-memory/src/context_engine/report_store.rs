@@ -157,6 +157,7 @@ mod tests {
                 msgs_before: 4,
                 tokens_before: 800,
                 tokens_after: 250,
+                discarded: Vec::new(),
             },
             mmd_injected: true,
             recall_injected: false,

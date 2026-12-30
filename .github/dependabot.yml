@@ -19,6 +19,16 @@ updates:
       - "dependencies"
       - "rust"
     open-pull-requests-limit: 8
+    # 0.x minor bumps are semver-breaking (lru 0.18 -> 0.19 conflicts with
+    # tantivy's ^0.18 pin; parking_lot 0.13 fails Clippy/snapshot). PRs #281/#277
+    # closed 2026-12-30; migrate manually instead of Dependabot rollups.
+    ignore:
+      - dependency-name: "lru"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "parking_lot"
+        update-types:
+          - "version-update:semver-minor"
     groups:
       rust-patch:
         patterns:
@@ -70,14 +80,14 @@ updates:
   # de seguridad siguen llegando a la pestaña Security. Si además se apaga
   # "Dependabot security updates" (Settings → Code security), cero PRs.
   # Para activar PRs en un directorio, subir su limit (ej: 5).
-  # EXCEPCIÓN 2026-12-06 (AUDIT-2026-12-06-deps): /vantadb-ts y /vantadb-node
+  # EXCEPCIÓN 2026-12-06 (AUDIT-2026-12-06-deps): /vantadb/ts y /vantadb/native
   # pasan a 5. Con el canal en 0 la única vía era enterarse por la pestaña
   # Security y arreglar a mano: 22 alertas se acumularon (2 criticals, 17 high)
   # porque `cargo-deny` no lee package-lock.json. Los PRs de versión son el canal
   # de fix automático; si saturan, agrupar con `groups` en vez de volver a 0.
   # (web/ extraído a ness-e/Vantadb-web Fase 2 — su dependabot vive en ese repo)
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts"
+    directory: "/vantadb/ts"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -93,7 +103,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-node"
+    directory: "/vantadb/native"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -109,7 +119,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts/examples/langchain"
+    directory: "/vantadb/ts/examples/langchain"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -125,7 +135,7 @@ updates:
     open-pull-requests-limit: 0
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts/examples/llamaindex"
+    directory: "/vantadb/ts/examples/llamaindex"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -141,7 +151,7 @@ updates:
     open-pull-requests-limit: 0
 
   - package-ecosystem: "npm"
-    directory: "/vantadb-ts/examples/vercel-ai"
+    directory: "/vantadb/ts/examples/vercel-ai"
     target-branch: "develop"
     schedule:
       interval: "weekly"
@@ -234,11 +244,11 @@ updates:
     # Security. Mismo criterio que npm/pip/providers.
     open-pull-requests-limit: 0
 
-# (docker ecosystem entry removed 2026-10-02 - docker support eliminated repo-wide)
+  # (docker ecosystem entry removed 2026-10-02 - docker support eliminated repo-wide)
 
-# --- pip: providers (alertas de seguridad sí, PRs no) ---
-# Añadido 2026-10-30: providers/* tienen pyproject.toml con deps Python y solo
-# estaban cubiertos como `cargo`, dejando sus deps pip sin alertas.
+  # --- pip: providers (alertas de seguridad sí, PRs no) ---
+  # Añadido 2026-10-30: providers/* tienen pyproject.toml con deps Python y solo
+  # estaban cubiertos como `cargo`, dejando sus deps pip sin alertas.
   - package-ecosystem: "pip"
     directory: "/providers/openai"
     target-branch: "develop"

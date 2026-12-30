@@ -5,6 +5,8 @@ status: active
 description: "Candidatas A–G del informe Supermemory más la frontera condicionada de adapter SaaS: outcomes por brazo, caché revisionada, dedup condicionado por modo, readiness por proyección, olvido planeado, outcome de captura y auth tipada"
 tags: [extraccion, backlog, supermemory]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\supermemory` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `supermemoryai/supermemory` en esa ruta (rama `main`, SHA `16ed414e0e0c61c946b7687ec813b2064fe75dd4`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Backlog de extracción — Supermemory
 

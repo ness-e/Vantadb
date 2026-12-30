@@ -53,7 +53,7 @@ gh api repos/{owner}/{repo}/environments --jq ".environments[].name"
 
 ## `ci-gate` (heavy jobs skipped?)
 
-- `heavy-certification.yml`, `heavy-bench-nightly.yml`, `fuzz.yml`
+- `certification.yml`, `nightly.yml`
   call the reusable `ci-gate.yml` with `event_name`.
 - On `schedule`, the gate checks the 11 required checks on `main` and
   fails the run if any is red (fail-closed, FIND-139).

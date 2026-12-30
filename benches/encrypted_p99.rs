@@ -174,6 +174,134 @@ fn median(values: &mut [Duration]) -> Duration {
     values[values.len() / 2]
 }
 
+/// Samples of the registry-persist probe (FIND-1106).
+#[cfg(feature = "encryption")]
+const EPOCH_SAMPLES: usize = 50;
+
+/// Attribute the fsync cost of the creation path (FIND-1106).
+///
+/// One registry persist is the unit: `KeyRegistry::begin_epoch` allocates a
+/// fresh random epoch and persists the registry (tmp + `sync_all` + rename +
+/// parent-dir fsync) **before** the first encryption under it (ADR-0057 D3).
+/// The creation path pays 1 persist for the fresh registry + 4 for the
+/// `ensure_dek` of the four artefacts (`src/storage/engine/init.rs`) + 4 for
+/// the `begin_epoch` of their write contexts; a plain reopen pays only the 4
+/// epochs.
+///
+/// Three legs, each with an on-disk self-check so a run that stops persisting
+/// fails loudly instead of reporting a fast number:
+/// 1. fresh open → 1 persist;
+/// 2. `begin_epoch` × N → 1 persist each (the per-epoch unit);
+/// 3. `ensure_dek` of an existing entry × N → 0 persists (the entry exists:
+///    the cost belongs to the persist, not to the in-memory bookkeeping).
+#[cfg(feature = "encryption")]
+fn probe_registry_epoch_fsync() {
+    use vantadb::crypto::{Artifact, KeyRegistry};
+
+    let dir = tempdir().expect("tempdir for the fsync probe");
+    let path = KeyRegistry::path_in(dir.path());
+    // 32 raw bytes: the AES-256 master-key path, no PBKDF2 stretch.
+    let key = [0x42u8; 32];
+
+    let start = Instant::now();
+    let mut registry =
+        KeyRegistry::open_or_create(dir.path(), &key).expect("open the probe registry");
+    let fresh_open = start.elapsed();
+    assert!(
+        path.exists()
+            && !std::fs::read(&path)
+                .expect("read the fresh registry")
+                .is_empty(),
+        "a fresh registry must be persisted by its open"
+    );
+
+    let mut epochs: Vec<Duration> = Vec::with_capacity(EPOCH_SAMPLES);
+    for _ in 0..EPOCH_SAMPLES {
+        let before = std::fs::read(&path).expect("registry before the epoch");
+        let start = Instant::now();
+        registry.begin_epoch(Artifact::Wal).expect("begin epoch");
+        epochs.push(start.elapsed());
+        let after = std::fs::read(&path).expect("registry after the epoch");
+        assert_ne!(before, after, "begin_epoch must persist the registry");
+    }
+
+    let mut noops: Vec<Duration> = Vec::with_capacity(EPOCH_SAMPLES);
+    for _ in 0..EPOCH_SAMPLES {
+        let before = std::fs::read(&path).expect("registry before ensure_dek");
+        let start = Instant::now();
+        registry
+            .ensure_dek(Artifact::Wal)
+            .expect("ensure an existing DEK");
+        noops.push(start.elapsed());
+        let after = std::fs::read(&path).expect("registry after ensure_dek");
+        assert_eq!(
+            before, after,
+            "ensure_dek of an existing entry must not persist"
+        );
+    }
+
+    epochs.sort_unstable();
+    noops.sort_unstable();
+    let epoch_med = median(&mut epochs);
+    let epoch_p95 = percentile(&epochs, 0.95);
+    let noop_med = median(&mut noops);
+    report(&format!(
+        "encrypted_p99 FSYNC_PROBE fresh_registry_open_ms={:.4} epoch_persist_med_ms={:.4} \
+         epoch_persist_p95_ms={:.4} ensure_dek_noop_med_ms={:.4} samples={} dir_sync={} \
+         note=epoch_persist_includes_write_rename",
+        fresh_open.as_secs_f64() * 1000.0,
+        epoch_med.as_secs_f64() * 1000.0,
+        epoch_p95.as_secs_f64() * 1000.0,
+        noop_med.as_secs_f64() * 1000.0,
+        EPOCH_SAMPLES,
+        if cfg!(windows) { "noop" } else { "fsynced" },
+    ));
+}
+
+/// Without the `encryption` feature there is no registry to probe.
+#[cfg(not(feature = "encryption"))]
+fn probe_registry_epoch_fsync() {}
+
+/// Time the engine open on a fresh database (creation) against the same open
+/// right after (reopen of an empty database), FIND-1106. The delta is the
+/// creation-only work: the 5 registry persists (1 fresh + 4 `ensure_dek`) plus
+/// the first creation of the backend/WAL/vstore files. Both legs pay the 4
+/// `begin_epoch` persists, so they cancel in the difference.
+#[cfg(feature = "encryption")]
+fn probe_engine_open() {
+    const OPENS: usize = 3;
+    let mut creates: Vec<Duration> = Vec::with_capacity(OPENS);
+    let mut reopens: Vec<Duration> = Vec::with_capacity(OPENS);
+    for _ in 0..OPENS {
+        let dir = tempdir().expect("tempdir for the open probe");
+        let db_path = dir.path().to_str().expect("tempdir path is utf-8");
+        let start = Instant::now();
+        let engine =
+            StorageEngine::open_with_config(db_path, Some(bench_config())).expect("create engine");
+        creates.push(start.elapsed());
+        drop(engine);
+        let start = Instant::now();
+        let engine =
+            StorageEngine::open_with_config(db_path, Some(bench_config())).expect("reopen engine");
+        reopens.push(start.elapsed());
+        drop(engine);
+    }
+    creates.sort_unstable();
+    reopens.sort_unstable();
+    let create_med = creates[creates.len() / 2];
+    let reopen_med = reopens[reopens.len() / 2];
+    report(&format!(
+        "encrypted_p99 OPEN_PROBE create_med_ms={:.4} reopen_empty_med_ms={:.4} delta_ms={:.4} samples={OPENS}",
+        create_med.as_secs_f64() * 1000.0,
+        reopen_med.as_secs_f64() * 1000.0,
+        (create_med.saturating_sub(reopen_med)).as_secs_f64() * 1000.0,
+    ));
+}
+
+/// Without the `encryption` feature the open is the same plaintext path.
+#[cfg(not(feature = "encryption"))]
+fn probe_engine_open() {}
+
 /// Emit a measurement line **and persist it to a file**.
 ///
 /// The file is not a convenience: Rust flushes `println!` at process exit,
@@ -702,6 +830,11 @@ fn bench_encrypted_p99(c: &mut Criterion) {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3);
+
+    // FIND-1106: attribute the fsync cost of the creation path before any
+    // measured phase (isolated tempdirs; the probe reports its own lines).
+    probe_registry_epoch_fsync();
+    probe_engine_open();
 
     let corpus = load_corpus(n, N_QUERIES);
     let queries = corpus.queries.clone();

@@ -46,6 +46,14 @@ pub fn handle_prompts_list() -> Result<Value, Value> {
     }))
 }
 
+fn optional_prompt_str<'a>(args: Option<&'a Value>, key: &str) -> Result<Option<&'a str>, Value> {
+    match args.and_then(|a| a.get(key)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(McpError::invalid_params(format!("'{key}' must be a string")).to_json()),
+    }
+}
+
 /// Handle `prompts/get`, returning the expanded prompt for a given template name.
 pub fn handle_prompts_get(params: Option<&Value>) -> Result<Value, Value> {
     let p = params.ok_or_else(|| McpError::invalid_params("Missing params").to_json())?;
@@ -63,7 +71,7 @@ pub fn handle_prompts_get(params: Option<&Value>) -> Result<Value, Value> {
             let namespace = args
                 .and_then(|a| a["namespace"].as_str())
                 .unwrap_or("default");
-            let query = args.and_then(|a| a["query"].as_str()).unwrap_or("");
+            let query = optional_prompt_str(args, "query")?.unwrap_or_default();
             Ok(json!({
                 "description": "Recall-first memory search: memory_recall, then hybrid memory_search with deterministic temporal ranges",
                 "messages": [{"role": "user", "content": {"type": "text", "text": format!("Recall-first search in VantaDB namespace '{}' for: '{}'. Step 1: call `memory_recall` with this query (scope agent, top_k 5). Step 2: if the question carries a temporal expression (e.g. 'yesterday at 2pm'), translate it to a DETERMINISTIC [from_ms, to_ms] range — never guess; an unresolvable expression falls back to the last 30 days and you must say so. Step 3: run `memory_search` (hybrid vector + text) and, for time-bounded questions, page `memory_list` keeping only records whose created_at_ms falls inside the range (`memory_search` filters are equality-only). Only inject recalled hits into context when recalled is non-empty; when nothing is recalled, say so instead of filling the gap.", namespace, query)}}]
@@ -93,7 +101,7 @@ pub fn handle_prompts_get(params: Option<&Value>) -> Result<Value, Value> {
                 .and_then(|a| a["operation"].as_str())
                 .unwrap_or("SELECT");
             let target = args.and_then(|a| a["target"].as_str()).unwrap_or("nodes");
-            let conditions = args.and_then(|a| a["conditions"].as_str()).unwrap_or("");
+            let conditions = optional_prompt_str(args, "conditions")?.unwrap_or_default();
             Ok(json!({
                 "description": "Build IQL queries with honest temporal rules: no server-side time-travel WHERE on memory records",
                 "messages": [{"role": "user", "content": {"type": "text", "text": format!("Build an IQL query for VantaDB. Operation: {}, Target: {}, Conditions: {}. Rules: IQL is not Cypher and not LISP (LINK does not exist — use RELATE); UPDATE uses SET field = value. Temporal conditions on memory records have NO server-side WHERE filter — express them as a deterministic [from_ms, to_ms] range and apply client-side over created_at_ms from `memory_list` pages (graph edge windows use `graph_traverse` time_range).", operation, target, conditions)}}]

@@ -5,6 +5,8 @@ status: proposed
 description: "Estudio estatico de Mem0 OSS y su frontera con Platform, con candidatos incrementales para VantaDB"
 tags: [research, memory, engineering]
 ---
+> **Clon local eliminado (2026-12-27):** la carpeta `C:\Users\Eros\mem0` se borró para liberar almacenamiento. Para copias, extracción o lectura hay que volver a descargar `mem0ai/mem0` en esa ruta (rama `main`, SHA `f1791daa86d469249c9b002f62644d58a1eb96a0`; ver la sección «Repositorio validado» de `README.md` y `../agent-memory-2026-11-07/clone-manifest.json`).
+
 
 # Mem0: extraccion aditiva, entidades y limites del cliente alojado
 

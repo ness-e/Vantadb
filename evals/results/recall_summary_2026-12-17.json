@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "fecha": "2026-12-17",
+  "maquina": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "ram_gb": 31.78,
+    "python": "3.14.7",
+    "vantadb_py": "0.9.0",
+    "sqlite_vec": "not-installed",
+    "cpu_count": {
+      "logical": 12
+    },
+    "embedder": "fastembed BAAI/bge-small-en-v1.5 (384d)",
+    "vantadb_version": "0.9.0"
+  },
+  "commit": "61bca3b169ede731e4154600701cb20d2d2a425a",
+  "comandos": {
+    "beir_scifact": "python benchmarks/beir_recall_bench.py --summary-out evals/results/recall_summary_2026-12-17.json",
+    "longmemeval": "python evals/memory_harness.py --label subset-5q --summary-out evals/results/recall_summary_2026-12-17.json"
+  },
+  "celdas": {
+    "beir_scifact": {
+      "dataset": {
+        "name": "mteb/scifact",
+        "split": "test",
+        "corpus_size": 5183,
+        "eval_queries": 300,
+        "files_sha256": {
+          "corpus": "f0d32db0d156b526d75921ed7a76f2cb912902631c87248c5c97c617bad0b60c",
+          "queries": "9db7df096f7414435d52bafcbacf814c30cea50eb565c1e8fa6d11440759bba8",
+          "qrels": "da33fc0edc7447d43908ea92bf11de010e361ac43228295f09bdcd33ce14730c"
+        }
+      },
+      "model": {
+        "id": "all-MiniLM-L6-v2",
+        "rev": "1110a24",
+        "dim": 384
+      },
+      "protocol": {
+        "seed": 42,
+        "top_k": 100,
+        "k_values": [1, 10, 100],
+        "metric": "recall@k vs qrels (MTEB/TREC: |top-k \u2229 relevant| / |relevant|)"
+      },
+      "config": {
+        "vanta_search_mode_at_corpus_size": "hnsw",
+        "vanta_flat_threshold_source": "bench-default:FIND-315"
+      },
+      "engines": {
+        "exact-knn": {
+          "recall": {
+            "1": 0.4823,
+            "10": 0.7833,
+            "100": 0.925
+          },
+          "ndcg@10": 0.6451,
+          "index_recall": {
+            "1": 1.0,
+            "10": 1.0,
+            "100": 1.0
+          }
+        },
+        "vanta": {
+          "recall": {
+            "1": 0.4823,
+            "10": 0.7833,
+            "100": 0.925
+          },
+          "ndcg@10": 0.6451,
+          "index_recall": {
+            "1": 1.0,
+            "10": 1.0,
+            "100": 1.0
+          }
+        }
+      }
+    },
+    "longmemeval": {
+      "dataset": {
+        "label": "subset-5q",
+        "data_sha256": "27b3aa1d176a7b12eede23002e43ee5a475dfc83f6b2af4e9fa00594af39cd31",
+        "split_mode": "all",
+        "split_ids_sha256": "e08341b9562b560e97bd8f1f0b03afd51a55b6c76ebb84c800daf310e66ca53c",
+        "questions": 5,
+        "nonabs": 4,
+        "abs": 1
+      },
+      "config": {
+        "top_k": 5,
+        "backend": "vantadb",
+        "vantadb_version": "0.9.0",
+        "embedder": "fastembed BAAI/bge-small-en-v1.5 (384d)"
+      },
+      "recall_all@5": 1.0,
+      "recall_any@5": 1.0,
+      "write_quality": 1.0,
+      "isolation_violations": 0
+    }
+  }
+}

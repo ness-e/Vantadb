@@ -1,55 +1,109 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 static AUTO_TUNE: AutoTune = AutoTune::new();
 
 pub struct AutoTune {
     ef_search: AtomicUsize,
     hit_streak: AtomicUsize,
+    /// `true` once this instance was explicitly mutated via `set_ef_instance`
+    /// or `report_*_instance` (U-30). While `false`, `search_nearest_inner`
+    /// falls back to the process-global `static AUTO_TUNE` so `AutoTune::set_ef`
+    /// and `src/sdk/search/vector.rs` keep working without regressions.
+    active: AtomicBool,
 }
 
 impl AutoTune {
     const MIN_EF: usize = 10;
     const MAX_EF: usize = 2000;
 
+    pub(crate) const fn new_instance() -> Self {
+        Self::new()
+    }
+
     const fn new() -> Self {
         Self {
             ef_search: AtomicUsize::new(50),
             hit_streak: AtomicUsize::new(0),
+            active: AtomicBool::new(false),
+        }
+    }
+
+    /// Current tuned `ef_search` for this instance (U-30).
+    #[inline]
+    pub(crate) fn ef(&self) -> usize {
+        self.ef_search.load(Ordering::Relaxed)
+    }
+
+    /// Returns `Some(ef)` only if this instance has been activated by an
+    /// instance-scoped mutation; otherwise `None` so callers fall back to the
+    /// legacy process-global `static AUTO_TUNE`.
+    #[inline]
+    pub(crate) fn ef_if_active(&self) -> Option<usize> {
+        self.active
+            .load(Ordering::Relaxed)
+            .then(|| self.ef_search.load(Ordering::Relaxed))
+    }
+
+    /// Reset this instance to default state (50/0, inactive).
+    #[allow(dead_code)]
+    pub(crate) fn reset_instance(&self) {
+        self.ef_search.store(50, Ordering::Relaxed);
+        self.hit_streak.store(0, Ordering::Relaxed);
+        self.active.store(false, Ordering::Relaxed);
+    }
+
+    /// Set `ef_search` for this instance without touching process-global state.
+    #[allow(dead_code)]
+    pub(crate) fn set_ef_instance(&self, v: usize) {
+        self.ef_search.store(v, Ordering::Relaxed);
+        self.hit_streak.store(0, Ordering::Relaxed);
+        self.active.store(true, Ordering::Relaxed);
+    }
+
+    /// Record a brute-force fallback on this instance and raise its `ef_search`.
+    #[allow(dead_code)]
+    pub(crate) fn report_brute_fallback_instance(&self) {
+        let current = self.ef_search.load(Ordering::Relaxed);
+        let new = (current + current / 2).min(Self::MAX_EF);
+        self.ef_search.store(new, Ordering::Relaxed);
+        self.hit_streak.store(0, Ordering::Relaxed);
+        self.active.store(true, Ordering::Relaxed);
+        crate::metrics::core::record_auto_tune_ef(new);
+    }
+
+    /// Record an ANN hit on this instance; halves `ef_search` every 10 hits.
+    #[allow(dead_code)]
+    pub(crate) fn report_success_instance(&self) {
+        self.active.store(true, Ordering::Relaxed);
+        let streak = self.hit_streak.fetch_add(1, Ordering::Relaxed);
+        if streak > 0 && streak % 10 == 0 {
+            let current = self.ef_search.load(Ordering::Relaxed);
+            let new = (current / 2).max(Self::MIN_EF);
+            self.ef_search.store(new, Ordering::Relaxed);
+            crate::metrics::core::record_auto_tune_ef(new);
         }
     }
 
     pub fn current_ef() -> usize {
-        AUTO_TUNE.ef_search.load(Ordering::Relaxed)
+        AUTO_TUNE.ef()
     }
 
     /// Reset to default state (50/0). Useful for benchmarks.
     pub fn reset() {
-        AUTO_TUNE.ef_search.store(50, Ordering::Relaxed);
-        AUTO_TUNE.hit_streak.store(0, Ordering::Relaxed);
+        AUTO_TUNE.reset_instance();
     }
 
     /// Set ef_search to any value. Used by benchmarks to bypass auto-tuning.
     pub fn set_ef(v: usize) {
-        AUTO_TUNE.ef_search.store(v, Ordering::Relaxed);
-        AUTO_TUNE.hit_streak.store(0, Ordering::Relaxed);
+        AUTO_TUNE.set_ef_instance(v);
     }
 
     pub fn report_brute_fallback() {
-        let current = AUTO_TUNE.ef_search.load(Ordering::Relaxed);
-        let new = (current + current / 2).min(Self::MAX_EF);
-        AUTO_TUNE.ef_search.store(new, Ordering::Relaxed);
-        AUTO_TUNE.hit_streak.store(0, Ordering::Relaxed);
-        crate::metrics::core::record_auto_tune_ef(new);
+        AUTO_TUNE.report_brute_fallback_instance();
     }
 
     pub fn report_success() {
-        let streak = AUTO_TUNE.hit_streak.fetch_add(1, Ordering::Relaxed);
-        if streak > 0 && streak % 10 == 0 {
-            let current = AUTO_TUNE.ef_search.load(Ordering::Relaxed);
-            let new = (current / 2).max(Self::MIN_EF);
-            AUTO_TUNE.ef_search.store(new, Ordering::Relaxed);
-            crate::metrics::core::record_auto_tune_ef(new);
-        }
+        AUTO_TUNE.report_success_instance();
     }
 }
 
@@ -144,5 +198,34 @@ mod tests {
                 "ef should not drop below MIN_EF, got {after_successes}"
             );
         });
+    }
+
+    /// U-30: per-instance AutoTune state must not cross-contaminate sibling
+    /// indexes or the process-global static.
+    #[test]
+    fn per_instance_auto_tune_is_isolated() {
+        let a = AutoTune::new_instance();
+        let b = AutoTune::new_instance();
+        assert_eq!(a.ef(), 50);
+        assert_eq!(b.ef(), 50);
+
+        a.report_brute_fallback_instance();
+        a.report_brute_fallback_instance();
+        assert_eq!(a.ef(), 112);
+        assert_eq!(
+            b.ef(),
+            50,
+            "instance B must remain unaffected by instance A"
+        );
+
+        b.set_ef_instance(200);
+        assert_eq!(b.ef(), 200);
+        assert_eq!(a.ef(), 112);
+
+        a.reset_instance();
+        assert_eq!(a.ef(), 50);
+        assert_eq!(a.ef_if_active(), None);
+        assert_eq!(b.ef(), 200);
+        assert_eq!(b.ef_if_active(), Some(200));
     }
 }

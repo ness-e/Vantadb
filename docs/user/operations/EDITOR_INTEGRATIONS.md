@@ -96,16 +96,22 @@ OpenCode supports MCP through its AI assistant features.
 ```json
 {
   "mcp": {
-    "servers": {
-      "vantadb": {
-        "command": "vanta-cli",
-        "args": ["server", "--mcp", "--db", "~/.vantadb"],
-        "enabled": true
-      }
+    "vantadb": {
+      "type": "local",
+      "command": ["vanta-cli", "server", "--mcp", "--db", "/absolute/path/to/.vantadb"],
+      "environment": {
+        "VANTADB_MCP_PROFILE": "brain",
+        "VANTADB_STORAGE_PATH": "/absolute/path/to/.vantadb"
+      },
+      "enabled": true
     }
   }
 }
 ```
+
+> Matches the shape written by `vanta-cli mcp init --client opencode`
+> (`src/cli_handlers/mcp_init.rs`): OpenCode uses the top-level `mcp` key
+> (not `mcpServers`), `type: "local"`, array `command`, and `environment`.
 
 ### Claude Code
 
@@ -349,7 +355,7 @@ AI assistant can:
 **Problem**: VantaDB consuming too much memory
 
 **Solutions**:
-1. Configure memory limit in VantaConfig
+1. Configure memory limit in `Config` (`memory_limit` / `VANTADB_MEMORY_LIMIT`)
 2. Use namespace isolation to limit scope
 3. Implement periodic cleanup of old memories
 4. Adjust HNSW parameters for memory efficiency

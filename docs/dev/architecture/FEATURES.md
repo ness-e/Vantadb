@@ -33,7 +33,7 @@ Inventario honesto de las features declaradas en `Cargo.toml` `[features]` (del 
 | `cli` | ✅ default · ✅ ci | `bin/vanta-cli`, `cli`, `cli_handlers`, `console`; 8 tests con `required-features = ["cli"]` (`cli_tests`, `mmap_hnsw`, `file_locking_stress`, …) | `src/lib.rs:68-70,80`, `src/bin/vanta-cli.rs`; CI: `--features "cli,arrow,tls,opentelemetry"` (Linux/Windows/macOS), Miri |
 | `arrow` | 🟡 opt-in · ✅ ci | `columnar` (storage columnar tipado, JSON shredding) | `src/lib.rs:74`; test `columnar` (`required-features = ["arrow"]`); CI: en la string de `--features` de las tres lanes de tests |
 | `fjall` | ✅ default · ✅ ci | Backend de storage Fuji (LSM) | `src/backends/…` (19 gates); CI: default + Miri (`cli,fjall,memmap2,fs2`) |
-| `roaring` | ✅ default · ✅ ci | `FilterBitset` vía `croaring` (C FFI) | `src/node.rs` (9 gates); CI default. ⚠️ Miri corre **sin** `roaring` a propósito (C FFI no ejecutable bajo Miri; fallback `Vec<u64>`) — step `Miri Test (core - unsafe patterns)` y su comentario |
+| `roaring` | ✅ default · ✅ ci | `FilterBitset` vía `croaring` (C FFI) | `src/node/bitset.rs` (9 gates); CI default. ⚠️ Miri corre **sin** `roaring` a propósito (C FFI no ejecutable bajo Miri; fallback `Vec<u64>`) — step `Miri Test (core - unsafe patterns)` y su comentario |
 | `advanced-tokenizer` | 🟡 opt-in · ✅ ci | `tokenizer` (BM25 avanzado vía `tantivy`) | `src/lib.rs:127`, `src/config.rs`, `src/tokenizer.rs` (48 gates); CI: las tres lanes de tests la encienden **por unificación** (`vantadb-server/Cargo.toml:21-30` y `vantadb-mcp/Cargo.toml:14-23` la piden) y `Feature Combo (server-full)` la compila explícita |
 | `memmap2` | ✅ default · ✅ ci | Index mmap (mmap_index / mmap_hnsw) | `src/storage/…` (9 gates); CI: default + Miri |
 | `fs2` | ✅ default · ✅ ci | File locking multi-proceso | `src/storage/…` (5 gates); test `multi_process_lock`; CI: default + Miri |
@@ -57,7 +57,7 @@ Inventario honesto de las features declaradas en `Cargo.toml` `[features]` (del 
 | `wal-shipping` | 🟡 opt-in | Envío async de WAL a réplica remota (`reqwest`) | `src/lib.rs:138` (`wal_shipping`). Feature real, documentada en ADR-0014 como separada de PITR; Candidata Pro |
 | `pitr` | 💀 removed | ~~`wal_archiver` — archivado WAL + point-in-time recovery~~ | **Removido 2026-08-25 (FIND-26):** dead code sin wiring desde el engine (RES-02); el código vive en git history. Ver ADR-0014 (superseded) y backlog CORE-02 si se reviviera PITR |
 | `bayesian_decay` | 🟡 opt-in | Variantes de eviction con decay Bayesian Beta-Binomial | `src/eviction.rs` (17 gates) |
-| `wasm` | 💀 no-op | Sin `#[cfg]` en código del crate core | 0 matches en `src/`/`tests/`; únicamente referenciada por la dependencia de `vantadb-wasm/Cargo.toml:21` (`default-features = false, features = ["wasm"]`). **Candidate for removal** (la dependencia funciona sin ella) — extracción trivial, fuera de alcance de este task |
+| `wasm` | 💀 no-op | Sin `#[cfg]` en código del crate core | 0 matches en `src/`/`tests/`; únicamente referenciada por la dependencia de `vantadb/wasm/Cargo.toml:21` (`default-features = false, features = ["wasm"]`). **Candidate for removal** (la dependencia funciona sin ella) — extracción trivial, fuera de alcance de este task |
 | `embed-local` | 🟡 opt-in · ✅ ci | Embedder local in-process (`ort` + `tokenizers`): inferencia sin proveedor externo | `Cargo.toml:166`, `src/lib.rs:120-121` (`cfg(any(remote-inference, embed-local))`); CI: job `Tests (embeddings features)`, leg `embed-local`, `--lib`. *Fila agregada en `FIND-808` (ronda 2): era la única feature declarada en `Cargo.toml` sin fila* |
 
 ## Cobertura en CI
@@ -99,7 +99,7 @@ regresiones de cobertura.
 
 ## Candidates for removal (no ejecutados en este task)
 
-- `wasm` (💀 no-op): ver tabla. Borrar implica tocar `vantadb-wasm/Cargo.toml`.
+- `wasm` (💀 no-op): ver tabla. Borrar implica tocar `vantadb/wasm/Cargo.toml`.
 
 ## Cross-References
 

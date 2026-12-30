@@ -26,8 +26,10 @@ Known proxies (declared limits — never present these as LLM-judged numbers):
   * token-economy   = whitespace word count of retrieved payloads (no tokenizer).
   * abstention      = score-threshold separation on `_abs` questions; there is
     no generated answer, so this is a retrieval-level proxy.
-  * write-quality   = write→read fidelity: after ingest, every record must be
-    retrievable by exact key (`memory.get`) with a byte-identical payload.
+  * write-quality   = write→read fidelity: after ingest, every non-chunked
+    record must be retrievable from the DB by exact key (`memory.get`) with a
+    byte-identical payload (chunked sessions have no exact-key record: they are
+    counted apart, never scored as recovered).
   * per-user isolation = every hit must belong to the searched namespace and to
     the searched question's session set (per-question namespaces = per-user).
 
@@ -196,12 +198,12 @@ def has_fastembed() -> bool:
 def embed_batch(texts: list[str]) -> list[list[float] | None]:
     """Batch embed multiple texts with in-memory hash cache.
 
-    If fastembed is unavailable, returns [None] * len(texts) without raising.
+    Cache hits are served even when fastembed is unavailable (a precomputed
+    .npz can replay offline); uncached texts get None without raising.
     Uncached texts are embedded in a single batch ONNX call for maximum throughput.
     """
-    embedder = _get_embedder()
-    if embedder is None or not texts:
-        return [None] * len(texts)
+    if not texts:
+        return []
 
     results: list[list[float] | None] = [None] * len(texts)
     missing_indices: list[int] = []
@@ -217,6 +219,9 @@ def embed_batch(texts: list[str]) -> list[list[float] | None]:
             missing_texts.append(text)
 
     if missing_texts:
+        embedder = _get_embedder()
+        if embedder is None:
+            return results
         try:
             raw_embeddings = list(embedder.embed(missing_texts))
             for midx, text, emb in zip(missing_indices, missing_texts, raw_embeddings):
@@ -382,20 +387,28 @@ class VantaStore:
                 )
 
     def get(self, ns: str, key: str) -> dict | None:
-        if (ns, key) in self._raw_sessions:
-            return {
-                "payload": self._raw_sessions[(ns, key)],
-                "namespace": ns,
-                "confidence": 1.0,
-            }
+        # Always hit the real DB first: the in-memory mirror is only a fallback
+        # for chunked sessions (a long session is stored as key#cNNN chunks, so
+        # its exact key has no single record). The old short-circuit returned
+        # the mirror with confidence 1.0 and never touched db.memory.get, which
+        # made write-quality vacuous by construction.
         rec = self.db.memory.get(ns, key)
-        if rec is None:
-            return None
-        return {
-            "payload": rec.payload,
-            "namespace": rec.namespace,
-            "confidence": float(rec.confidence),
-        }
+        if rec is not None:
+            return {
+                "payload": rec.payload,
+                "namespace": rec.namespace,
+                "confidence": float(rec.confidence),
+                "source": "db",
+            }
+        raw = self._raw_sessions.get((ns, key))
+        if raw is not None:
+            return {
+                "payload": raw,
+                "namespace": ns,
+                "confidence": None,
+                "source": "raw-fallback",
+            }
+        return None
 
     def search(self, ns: str, query: str, top_k: int) -> list[dict]:
         q_vec = embed_one(query)
@@ -467,49 +480,99 @@ def run_harness(
     top_k: int = TOP_K,
     namespace_prefix: str = "eval",
     measure_write_quality: bool = True,
+    ingest_once: bool = False,
 ) -> dict:
-    """Core run: ingest per-question namespaces, search, compute metrics."""
+    """Core run: ingest per-question namespaces, search, compute metrics.
+
+    ``ingest_once=True`` ingests the haystack ONCE into a single shared
+    namespace (``namespace_prefix``) instead of one namespace per question, so
+    a benchmark whose questions share one conversation (BEAM: 20 probing
+    questions in chats/1M/1) does not re-ingest the same documents for every
+    question (the O(n^2) path). Search and metrics still run per question;
+    repeated ``(namespace, session)`` puts are skipped and counted as
+    ``reused_docs`` (a repeated key with different content is also counted in
+    ``sid_text_conflicts`` and keeps the first content). One canary document is
+    written to ``<namespace_prefix>/canary`` so the isolation check can still
+    observe a cross-namespace leak. The default path is unchanged: one
+    namespace per question and no extra report keys.
+    """
     ingest_latencies_ms: list[float] = []
     query_latencies_ms: list[float] = []
-    wq_checked = wq_recovered = 0
+    wq_checked = wq_recovered = wq_chunked = wq_chunked_ok = 0
     isolation_checks = isolation_violations = 0
     hits_by_q: list[dict] = []
     session_ids_by_q: dict[str, set] = {}
 
+    # Ingest streaming (no buffering: the default path keeps HEAD's memory shape
+    # and its exact per-doc timing, serialization included). With ingest_once
+    # the same session is written once no matter how many questions share it.
+    seen_docs: dict[tuple[str, str], list] = {}
+    n_reused = n_conflicts = 0
     t_ingest0 = time.perf_counter()
     n_docs = 0
     for q in questions:
         qid = q["question_id"]
-        ns = f"{namespace_prefix}/{qid}"
+        ns = namespace_prefix if ingest_once else f"{namespace_prefix}/{qid}"
         ids = list(q.get("haystack_session_ids", []))
         sessions = list(q.get("haystack_sessions", []))
         session_ids_by_q[qid] = set(ids)
         for sid, sess in zip(ids, sessions):
+            if ingest_once:
+                prev = seen_docs.get((ns, sid))
+                if prev is not None:
+                    n_reused += 1
+                    if prev is not sess and prev != sess:  # identity fast path
+                        n_conflicts += 1
+                    continue
+                seen_docs[(ns, sid)] = sess
             s = time.perf_counter()
             store.put(ns, sid, f"Session {sid}:\n{session_text(sess)}")
             ingest_latencies_ms.append((time.perf_counter() - s) * 1000.0)
             n_docs += 1
     ingest_s = time.perf_counter() - t_ingest0
 
+    # Canary for the shared-namespace mode: the isolation check below can only
+    # catch a leak if there is something to leak. One doc in a foreign
+    # namespace is enough (a correct search never returns it). Untimed and
+    # reported apart (canary_docs) so `ingest.docs` stays document puts.
+    canary_docs = 0
+    if ingest_once:
+        store.put(f"{namespace_prefix}/canary", "canary", "isolation canary: must never be returned")
+        canary_docs = 1
+
     # write-quality: write→read fidelity — exact-key get must return the
-    # byte-identical payload that was written.
+    # byte-identical payload that was written, from the DB (not from the
+    # harness's own mirror).
     if measure_write_quality:
-        for q in questions:
-            qid = q["question_id"]
-            ns = f"{namespace_prefix}/{qid}"
-            ids = list(q.get("haystack_session_ids", []))
-            sessions = list(q.get("haystack_sessions", []))
-            for sid, sess in zip(ids, sessions):
+        if ingest_once:
+            wq_docs = [(ns, sid, sess) for (ns, sid), sess in seen_docs.items()]
+        else:  # same per-question order as the ingest loop
+            wq_docs = [
+                (f"{namespace_prefix}/{q['question_id']}", sid, sess)
+                for q in questions
+                for sid, sess in zip(q.get("haystack_session_ids", []), q.get("haystack_sessions", []))
+            ]
+        for ns, sid, sess in wq_docs:
+            expected = f"Session {sid}:\n{session_text(sess)}"
+            if len(expected.split()) > 300:
+                # Stored as chunks (key#cNNN): no exact-key record exists, so
+                # it cannot be scored as fidelity. The mirror fallback is
+                # still exercised and reported as a weaker, declared check.
+                wq_chunked += 1
                 rec = store.get(ns, sid)
-                wq_checked += 1
-                if rec is not None and rec["payload"] == f"Session {sid}:\n{session_text(sess)}":
-                    wq_recovered += 1
+                if rec is not None and rec.get("source") == "raw-fallback" and rec["payload"] == expected:
+                    wq_chunked_ok += 1
+                continue
+            rec = store.get(ns, sid)
+            wq_checked += 1
+            if rec is not None and rec.get("source") == "db" and rec["payload"] == expected:
+                wq_recovered += 1
 
     # queries + isolation + calibration pairs
     calibration_pairs: list[list] = []
     for q in questions:
         qid = q["question_id"]
-        ns = f"{namespace_prefix}/{qid}"
+        ns = namespace_prefix if ingest_once else f"{namespace_prefix}/{qid}"
         s = time.perf_counter()
         hits = store.search(ns, q["question"], top_k)
         query_latencies_ms.append((time.perf_counter() - s) * 1000.0)
@@ -613,6 +676,23 @@ def run_harness(
     if len(calibration_pairs) >= 2:
         cal = calibration_report(calibration_pairs)
 
+    ingest_report = {
+        "docs": n_docs,
+        "seconds": round(ingest_s, 3),
+        "qps": round(n_docs / ingest_s, 1) if ingest_s else None,
+        "p50_ms": round(statistics.median(ingest_latencies_ms), 4) if ingest_latencies_ms else None,
+        "p99_ms": round(percentile(ingest_latencies_ms, 0.99), 4) if ingest_latencies_ms else None,
+    }
+    if ingest_once:  # only the shared-namespace path adds keys (default report unchanged)
+        ingest_report["ingest_once"] = True
+        ingest_report["reused_docs"] = n_reused
+        ingest_report["sid_text_conflicts"] = n_conflicts
+        ingest_report["canary_docs"] = canary_docs
+        ingest_report["isolation_note"] = (
+            "key-membership isolation is vacuous when every question carries the whole "
+            "haystack; the namespace canary covers cross-namespace leaks only"
+        )
+
     return {
         "meta": {
             "dataset": "longmemeval-schema",
@@ -627,13 +707,7 @@ def run_harness(
             "llm_calls": 0,
             "est_cost_usd": 0.0,
         },
-        "ingest": {
-            "docs": n_docs,
-            "seconds": round(ingest_s, 3),
-            "qps": round(n_docs / ingest_s, 1) if ingest_s else None,
-            "p50_ms": round(statistics.median(ingest_latencies_ms), 4) if ingest_latencies_ms else None,
-            "p99_ms": round(percentile(ingest_latencies_ms, 0.99), 4) if ingest_latencies_ms else None,
-        },
+        "ingest": ingest_report,
         "search": {
             "queries": len(query_latencies_ms),
             "p50_ms": round(statistics.median(query_latencies_ms), 4) if query_latencies_ms else None,
@@ -665,6 +739,8 @@ def run_harness(
             "checked": wq_checked,
             "recovered_top1": wq_recovered,
             "value": (wq_recovered / wq_checked) if wq_checked else None,
+            "chunked_not_checked": wq_chunked,
+            "chunked_fallback_ok": wq_chunked_ok,
         },
         "abstention": abstention,
         "token_economy": {
@@ -693,6 +769,268 @@ def run_harness(
     }
 
 
+# ---------------------------------------- MEMG-23: opt-in experience & forgetting
+def compute_experience_gain(round_metrics: list[dict]) -> dict:
+    """Compute test-time learning gain and token economy across rounds (pure).
+
+    Inspired by STATE-Bench / MemoryAgentBench (external datasets are NOT
+    bundled in this repo; callers supply per-round measurements). Each item in
+    ``round_metrics`` accepts:
+      - ``round`` (optional int; defaults to 1-based position)
+      - ``accuracy`` (float in [0, 1] or None)
+      - ``tokens`` (int/float, default 0; whitespace word-count proxy)
+      - ``est_cost_usd`` (optional float, default 0.0)
+
+    ``cost_per_accuracy_point`` is marginal ``delta_tokens / delta_accuracy``
+    when ``delta_accuracy > 0`` (negative means net token savings per gained
+    unit of accuracy). It is ``None`` when there is no positive gain or when
+    accuracy is missing in round 1 or round N.
+    """
+    if not round_metrics:
+        return {
+            "rounds": 0,
+            "accuracy_round_1": None,
+            "accuracy_round_n": None,
+            "delta_accuracy": None,
+            "tokens_round_1": None,
+            "tokens_round_n": None,
+            "delta_tokens": None,
+            "tokens_total": 0,
+            "cost_per_accuracy_point": None,
+            "economy_pairs": [],
+            "by_round": [],
+            "note": (
+                "STATE-Bench/MemoryAgentBench test-time learning proxy "
+                "(no external dataset bundled; caller supplies round metrics)"
+            ),
+        }
+
+    r1 = round_metrics[0]
+    rn = round_metrics[-1]
+    acc1 = r1.get("accuracy")
+    accn = rn.get("accuracy")
+    tok1 = int(r1.get("tokens", 0))
+    tokn = int(rn.get("tokens", 0))
+    delta_acc = (accn - acc1) if (acc1 is not None and accn is not None) else None
+    delta_tokens = tokn - tok1
+    tokens_total = sum(int(r.get("tokens", 0)) for r in round_metrics)
+    cost_per_point = (
+        (delta_tokens / delta_acc)
+        if (delta_acc is not None and delta_acc > 0)
+        else None
+    )
+
+    economy_pairs: list[dict] = []
+    by_round: list[dict] = []
+    for idx, r in enumerate(round_metrics, start=1):
+        round_num = r.get("round", idx)
+        acc = r.get("accuracy")
+        tok = int(r.get("tokens", 0))
+        cost_usd = float(r.get("est_cost_usd", 0.0))
+        tokens_per_acc = (tok / acc) if (acc is not None and acc > 0) else None
+        delta_vs_r1 = (acc - acc1) if (acc is not None and acc1 is not None) else None
+        economy_pairs.append(
+            {
+                "round": round_num,
+                "accuracy": acc,
+                "tokens": tok,
+                "tokens_per_accuracy": tokens_per_acc,
+                "est_cost_usd": cost_usd,
+            }
+        )
+        by_round.append(
+            {
+                "round": round_num,
+                "accuracy": acc,
+                "tokens": tok,
+                "est_cost_usd": cost_usd,
+                "delta_vs_round_1": delta_vs_r1,
+            }
+        )
+
+    return {
+        "rounds": len(round_metrics),
+        "accuracy_round_1": acc1,
+        "accuracy_round_n": accn,
+        "delta_accuracy": delta_acc,
+        "tokens_round_1": tok1,
+        "tokens_round_n": tokn,
+        "delta_tokens": delta_tokens,
+        "tokens_total": tokens_total,
+        "cost_per_accuracy_point": cost_per_point,
+        "economy_pairs": economy_pairs,
+        "by_round": by_round,
+        "note": (
+            "STATE-Bench/MemoryAgentBench test-time learning proxy "
+            "(no external dataset bundled; tokens use whitespace word-count proxy)"
+        ),
+    }
+
+
+def compute_selective_forgetting(
+    retained_ids,
+    forgotten_ids,
+    recovered_ids,
+) -> dict:
+    """Compute retrieval-level selective forgetting metrics (pure).
+
+    Follows the MemoryAgentBench / GDPR Art. 17 framing:
+      - ``forget_recall = |forgotten ∩ ¬recovered| / |forgotten|``
+        (``None`` if ``forgotten_ids`` is empty)
+      - ``retention_rate = |retained ∩ recovered| / |retained|``
+        (``None`` if ``retained_ids`` is empty)
+    """
+    retained = set(retained_ids)
+    forgotten = set(forgotten_ids)
+    recovered = set(recovered_ids)
+
+    leaked = forgotten & recovered
+    removed = forgotten - recovered
+    kept = retained & recovered
+    overlap = retained & forgotten
+
+    forget_recall = (len(removed) / len(forgotten)) if forgotten else None
+    retention_rate = (len(kept) / len(retained)) if retained else None
+
+    return {
+        "retained_total": len(retained),
+        "retained_recovered": len(kept),
+        "forgotten_total": len(forgotten),
+        "forgotten_removed": len(removed),
+        "forgotten_leaked": len(leaked),
+        "forget_recall": forget_recall,
+        "retention_rate": retention_rate,
+        "input_overlap_count": len(overlap),
+        "leaked_ids": sorted(leaked, key=str),
+        "note": (
+            "MemoryAgentBench / GDPR Art. 17 selective-forgetting proxy "
+            "(retrieval-level only; does not certify erasure in weights or external backups)"
+        ),
+    }
+
+
+def run_experience_eval(
+    store,
+    rounds: list[list[dict]],
+    top_k: int = TOP_K,
+    namespace_prefix: str = "exp",
+    forget_ids: list[str] | set[str] | None = None,
+    retained_ids: list[str] | set[str] | None = None,
+) -> dict:
+    """Opt-in multi-round experience & selective-forgetting protocol (MEMG-23).
+
+    Separate from ``run_harness`` so the default VER-08 path and all existing
+    consumers (``eval_beam.py``, ``adapters.py``, ``head_to_head.py``) remain
+    byte-for-byte unchanged.
+
+    Sessions are accumulated across rounds in a single shared namespace
+    (``namespace_prefix``); each ``(namespace, session_id)`` is put once.
+    After each round, non-``_abs`` questions in that round are evaluated via
+    ``store.search`` for ``recall_any`` (primary ``accuracy``), ``recall_all``,
+    and whitespace token-economy proxy.
+
+    If ``forget_ids`` or ``retained_ids`` is supplied, the store is probed for
+    optional ``forget(ns, key)`` or ``delete(ns, key)``. ``VantaStore`` does
+    not currently expose ``forget``; when absent, ``forget_supported`` is
+    ``False`` and ``selective_forgetting`` is ``None`` (never simulated).
+    """
+    seen_sids: set[str] = set()
+    round_metrics: list[dict] = []
+
+    for round_idx, questions in enumerate(rounds, start=1):
+        new_docs = 0
+        reused_docs = 0
+        for q in questions:
+            ids = list(q.get("haystack_session_ids", []))
+            sessions = list(q.get("haystack_sessions", []))
+            for sid, sess in zip(ids, sessions):
+                if sid in seen_sids:
+                    reused_docs += 1
+                    continue
+                seen_sids.add(sid)
+                store.put(namespace_prefix, sid, f"Session {sid}:\n{session_text(sess)}")
+                new_docs += 1
+
+        any_hits: list[int] = []
+        all_hits: list[int] = []
+        round_tokens = 0
+        for q in questions:
+            hits = store.search(namespace_prefix, q["question"], top_k)
+            round_tokens += sum(len(h.get("payload", "").split()) for h in hits)
+            if question_is_abs(q):
+                continue
+            gold = set(q.get("answer_session_ids", []))
+            top_keys = {h["key"] for h in hits}
+            any_hits.append(1 if (gold & top_keys) else 0)
+            all_hits.append(1 if (bool(gold) and gold.issubset(top_keys)) else 0)
+
+        acc_any = (sum(any_hits) / len(any_hits)) if any_hits else None
+        acc_all = (sum(all_hits) / len(all_hits)) if all_hits else None
+        round_metrics.append(
+            {
+                "round": round_idx,
+                "questions": len(questions),
+                "nonabs": len(any_hits),
+                "new_docs": new_docs,
+                "reused_docs": reused_docs,
+                "accuracy": acc_any,
+                "recall_any": acc_any,
+                "recall_all": acc_all,
+                "tokens": round_tokens,
+                "est_cost_usd": 0.0,
+            }
+        )
+
+    experience = compute_experience_gain(round_metrics)
+
+    forget_supported: bool | None = None
+    selective: dict | None = None
+    forget_note: str | None = None
+    if forget_ids is not None or retained_ids is not None:
+        forget_set = set(forget_ids or ())
+        retained_set = set(retained_ids or ())
+        forget_fn = getattr(store, "forget", None)
+        if not callable(forget_fn):
+            forget_fn = getattr(store, "delete", None)
+        if not callable(forget_fn):
+            forget_supported = False
+            forget_note = (
+                "store does not expose forget/delete; selective forgetting not executed"
+            )
+        else:
+            forget_supported = True
+            for fid in sorted(forget_set, key=str):
+                forget_fn(namespace_prefix, fid)
+            probe_ids = forget_set | retained_set
+            recovered_ids: set = set()
+            for target_id in sorted(probe_ids, key=str):
+                hits = store.search(namespace_prefix, str(target_id), top_k)
+                for h in hits:
+                    if h["key"] in probe_ids:
+                        recovered_ids.add(h["key"])
+            selective = compute_selective_forgetting(retained_set, forget_set, recovered_ids)
+
+    return {
+        "meta": {
+            "protocol": "memg-23-experience-eval",
+            "namespace_prefix": namespace_prefix,
+            "top_k": top_k,
+            "rounds": len(rounds),
+            "llm_calls": 0,
+            "est_cost_usd": 0.0,
+            "dataset_note": (
+                "STATE-Bench / MemoryAgentBench external datasets are not bundled; "
+                "metrics are deterministic retrieval-level proxies"
+            ),
+        },
+        "rounds": round_metrics,
+        "experience_gain": experience,
+        "forget_supported": forget_supported,
+        "forget_note": forget_note,
+        "selective_forgetting": selective,
+    }
+
+
 # ------------------------------------------------------------------ self-test
 class FakeStore:
     """Deterministic store for --self-test (no vantadb, no network)."""
@@ -705,7 +1043,7 @@ class FakeStore:
 
     def get(self, ns: str, key: str) -> dict | None:
         text = self.docs.get((ns, key))
-        return None if text is None else {"payload": text, "namespace": ns, "confidence": 1.0}
+        return None if text is None else {"payload": text, "namespace": ns, "confidence": 1.0, "source": "db"}
 
     def search(self, ns: str, query: str, top_k: int) -> list[dict]:
         out = []
@@ -784,6 +1122,51 @@ def _selftest() -> int:
     rep2 = run_harness(FakeStore(), bad, top_k=2)
     assert rep2["recall_at_k"]["any"] == 0.0, rep2["recall_at_k"]
     assert rep2["recall_at_k"]["all"] == 0.0, rep2["recall_at_k"]
+
+    # ingest_once (BEAM): N questions sharing one haystack ingest it ONCE.
+    puts: list = []
+
+    class _CountingStore(FakeStore):
+        def put(self, ns, key, text):
+            puts.append((ns, key))
+            super().put(ns, key, text)
+
+    shared = [dict(questions[0], question_id=f"shared{i}") for i in range(3)]
+    rep_once = run_harness(_CountingStore(), shared, top_k=2, ingest_once=True)
+    doc_puts = [p for p in puts if p[0] != "eval/canary"]
+    assert len(doc_puts) == 2, puts  # 2 unique sessions, not 3 questions x 2
+    assert ("eval/canary", "canary") in puts  # isolation canary: the check is not vacuous
+    assert rep_once["ingest"]["docs"] == 2 and rep_once["ingest"]["reused_docs"] == 4, rep_once["ingest"]
+    puts.clear()
+    rep_default = run_harness(_CountingStore(), shared, top_k=2)
+    assert len(puts) == 6, puts  # default path unchanged: one namespace per question
+    assert "reused_docs" not in rep_default["ingest"], rep_default["ingest"]
+
+    # The ingest metrics keep their meaning: text serialization stays INSIDE
+    # the timed put (HEAD semantics) and runs once per unique session with
+    # ingest_once (not once per question).
+    import time as _time
+
+    calls: list = []
+    real_session_text = session_text
+
+    def _slow_session_text(sess):
+        calls.append(1)
+        _time.sleep(0.02)
+        return real_session_text(sess)
+
+    try:
+        globals()["session_text"] = _slow_session_text
+        slow_default = run_harness(FakeStore(), [questions[0]], top_k=2, measure_write_quality=False)
+        assert slow_default["ingest"]["p50_ms"] >= 15, slow_default["ingest"]
+        calls.clear()
+        slow_once = run_harness(
+            FakeStore(), shared, top_k=2, measure_write_quality=False, ingest_once=True
+        )
+        assert len(calls) == 2, calls  # 2 unique sessions, not 3 questions x 2
+        assert slow_once["ingest"]["docs"] == 2, slow_once["ingest"]
+    finally:
+        globals()["session_text"] = real_session_text
     assert abs(f1_overlap("a b c", "a b d") - 2 / 3) < 1e-9, f1_overlap("a b c", "a b d")
     assert f1_overlap("", "x") == 0.0 and f1_overlap("x", "") == 0.0
     assert abs(bleu1("a b c", "a b d") - 2 / 3) < 1e-9, bleu1("a b c", "a b d")
@@ -808,8 +1191,235 @@ def _selftest() -> int:
     assert compute_split_ids_sha256(cal2) == h_cal
     assert compute_split_ids_sha256(hold2) == h_hold
 
-    print("memory_harness selftest: OK (20 checks, EVAL-02 verified)")
+    # summary artifact: deterministic cells only, merged into one file
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="mh_summary_")
+    try:
+        sp = pathlib.Path(tmp) / "summary.json"
+        k = rep["recall_at_k"]["k"]
+        cells = summary_cells(rep, "fastembed test")
+        assert cells[f"recall_all@{k}"] == 0.5 and cells[f"recall_any@{k}"] == 1.0, cells
+        blob = json.dumps(cells)
+        assert "p50" not in blob and "latencies" not in blob, blob
+        write_summary(sp, "longmemeval", "python x.py", {"os": "TestOS"}, cells)
+        write_summary(sp, "other", "python y.py", {"os": "TestOS"}, {"x": 1})
+        merged = json.loads(sp.read_text(encoding="utf-8"))
+        assert set(merged["celdas"]) == {"longmemeval", "other"}, merged
+        assert merged["commit"] != "unknown", merged
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    abs_out = os.path.abspath(os.path.join("nested", "out.json"))
+    old_argv = sys.argv
+    sys.argv = ["evals/x.py", "--data", abs_out, "--top-k", "5"]
+    try:
+        cmd = _command_line()
+    finally:
+        sys.argv = old_argv
+    assert abs_out not in cmd and "out.json" in cmd, cmd
+
+    # MEMG-23: default run_harness report remains intact (no opt-in keys)
+    assert "experience_gain" not in rep_default, rep_default.keys()
+    assert "selective_forgetting" not in rep_default, rep_default.keys()
+
+    # MEMG-23: pure helper compute_experience_gain (empty, +, 0, -, token-saving, None)
+    eg_empty = compute_experience_gain([])
+    assert eg_empty["rounds"] == 0 and eg_empty["delta_accuracy"] is None
+    assert eg_empty["cost_per_accuracy_point"] is None and eg_empty["economy_pairs"] == []
+
+    eg_pos = compute_experience_gain([
+        {"round": 1, "accuracy": 0.25, "tokens": 100},
+        {"round": 2, "accuracy": 0.75, "tokens": 150},
+    ])
+    assert abs(eg_pos["delta_accuracy"] - 0.5) < 1e-9, eg_pos
+    assert eg_pos["delta_tokens"] == 50 and eg_pos["tokens_total"] == 250, eg_pos
+    assert abs(eg_pos["cost_per_accuracy_point"] - 100.0) < 1e-9, eg_pos
+    assert len(eg_pos["economy_pairs"]) == 2 and eg_pos["economy_pairs"][1]["tokens_per_accuracy"] == 200.0
+
+    eg_zero = compute_experience_gain([
+        {"accuracy": 0.5, "tokens": 100},
+        {"accuracy": 0.5, "tokens": 120},
+    ])
+    assert eg_zero["delta_accuracy"] == 0.0 and eg_zero["cost_per_accuracy_point"] is None, eg_zero
+
+    eg_neg = compute_experience_gain([
+        {"accuracy": 0.8, "tokens": 100},
+        {"accuracy": 0.4, "tokens": 110},
+    ])
+    assert abs(eg_neg["delta_accuracy"] - (-0.4)) < 1e-9 and eg_neg["cost_per_accuracy_point"] is None, eg_neg
+
+    eg_save = compute_experience_gain([
+        {"accuracy": 0.4, "tokens": 200},
+        {"accuracy": 0.9, "tokens": 150},
+    ])
+    assert abs(eg_save["delta_accuracy"] - 0.5) < 1e-9, eg_save
+    assert eg_save["delta_tokens"] == -50 and abs(eg_save["cost_per_accuracy_point"] - (-100.0)) < 1e-9, eg_save
+
+    eg_none = compute_experience_gain([
+        {"accuracy": None, "tokens": 50},
+        {"accuracy": 0.6, "tokens": 60},
+    ])
+    assert eg_none["delta_accuracy"] is None and eg_none["cost_per_accuracy_point"] is None, eg_none
+
+    # MEMG-23: pure helper compute_selective_forgetting (total, partial, zero, empties, overlap)
+    sf_total = compute_selective_forgetting(["a", "b"], ["c", "d"], ["a", "b"])
+    assert sf_total["forget_recall"] == 1.0 and sf_total["retention_rate"] == 1.0 and sf_total["forgotten_leaked"] == 0
+
+    sf_part = compute_selective_forgetting(["a", "b"], ["c", "d"], ["a", "c"])
+    assert sf_part["forget_recall"] == 0.5 and sf_part["retention_rate"] == 0.5 and sf_part["leaked_ids"] == ["c"]
+
+    sf_zero = compute_selective_forgetting(["a"], ["c", "d"], ["a", "c", "d"])
+    assert sf_zero["forget_recall"] == 0.0 and sf_zero["retention_rate"] == 1.0 and sf_zero["forgotten_leaked"] == 2
+
+    sf_no_f = compute_selective_forgetting(["a"], [], ["a"])
+    assert sf_no_f["forget_recall"] is None and sf_no_f["retention_rate"] == 1.0
+
+    sf_no_r = compute_selective_forgetting([], ["c"], [])
+    assert sf_no_r["forget_recall"] == 1.0 and sf_no_r["retention_rate"] is None
+
+    sf_both_empty = compute_selective_forgetting([], [], [])
+    assert sf_both_empty["forget_recall"] is None and sf_both_empty["retention_rate"] is None
+
+    sf_overlap = compute_selective_forgetting(["a", "b"], ["b", "c"], ["a", "b"])
+    assert sf_overlap["input_overlap_count"] == 1, sf_overlap
+
+    # MEMG-23: opt-in run_experience_eval (multi-round accumulation + optional forget)
+    exp_rounds = [
+        [
+            {
+                "question_id": "exp_q1",
+                "question": "exp-gold",
+                "answer_session_ids": ["s_exp_gold"],
+                "haystack_session_ids": ["s_exp_fill"],
+                "haystack_sessions": [[{"role": "user", "content": "distractor filler"}]],
+            }
+        ],
+        [
+            {
+                "question_id": "exp_q1_r2",
+                "question": "exp-gold",
+                "answer_session_ids": ["s_exp_gold"],
+                "haystack_session_ids": ["s_exp_fill", "s_exp_gold"],
+                "haystack_sessions": [
+                    [{"role": "user", "content": "distractor filler"}],
+                    [{"role": "user", "content": "exp-gold lesson learned"}],
+                ],
+            }
+        ],
+    ]
+    exp_no_forget = run_experience_eval(
+        FakeStore(),
+        exp_rounds,
+        top_k=2,
+        namespace_prefix="exp_st",
+        forget_ids=["s_exp_fill"],
+        retained_ids=["s_exp_gold"],
+    )
+    assert exp_no_forget["experience_gain"]["accuracy_round_1"] == 0.0, exp_no_forget
+    assert exp_no_forget["experience_gain"]["accuracy_round_n"] == 1.0, exp_no_forget
+    assert exp_no_forget["experience_gain"]["delta_accuracy"] == 1.0, exp_no_forget
+    assert exp_no_forget["rounds"][1]["reused_docs"] == 1, exp_no_forget
+    assert exp_no_forget["forget_supported"] is False and exp_no_forget["selective_forgetting"] is None
+
+    class _ForgettableFakeStore(FakeStore):
+        def forget(self, ns: str, key: str) -> None:
+            self.docs.pop((ns, key), None)
+
+    exp_forget = run_experience_eval(
+        _ForgettableFakeStore(),
+        exp_rounds,
+        top_k=2,
+        namespace_prefix="exp_st_f",
+        forget_ids=["s_exp_fill"],
+        retained_ids=["s_exp_gold"],
+    )
+    assert exp_forget["forget_supported"] is True, exp_forget
+    assert exp_forget["selective_forgetting"]["forget_recall"] == 1.0, exp_forget
+    assert exp_forget["selective_forgetting"]["retention_rate"] == 1.0, exp_forget
+
+    print("memory_harness selftest: OK (EVAL-02 + summary + MEMG-23 verified)")
     return 0
+
+
+# ---------------------------------------------------- versioned summary artifact
+# ponytail: ~35 lines duplicated from benchmarks/beir_recall_bench.py §7 (both
+# scripts are standalone by design, no cross-dir imports); keep the two copies
+# in sync. Ceiling: extract to a shared module if a third consumer appears.
+def summary_cells(report: dict, embedder: str) -> dict:
+    """Deterministic cells only: recall (all/any), write-quality, isolation, digests.
+
+    Latencies, ingest QPS and token counts stay in the full report under
+    metricas/ (gitignored) — they vary run-to-run or are proxies.
+    """
+    meta, rec, wq = report["meta"], report["recall_at_k"], report["write_quality"]
+    k = rec["k"]
+    return {
+        "dataset": {
+            "label": meta.get("label"),
+            "data_sha256": meta.get("data_sha256"),
+            "split_mode": meta.get("split_mode"),
+            "split_ids_sha256": meta.get("split_ids_sha256"),
+            "questions": meta["questions"],
+            "nonabs": meta["nonabs"],
+            "abs": meta["abs"],
+        },
+        "config": {
+            "top_k": k,
+            "backend": meta.get("backend"),
+            "vantadb_version": meta.get("vantadb_version"),
+            "embedder": embedder,
+        },
+        f"recall_all@{k}": rec["all"],
+        f"recall_any@{k}": rec["any"],
+        "write_quality": wq["value"],
+        "isolation_violations": report["isolation"]["violations"],
+    }
+
+
+def _command_line() -> str:
+    """The exact invocation, with every absolute path redacted to its basename.
+
+    The artifact must never carry host paths: the script path and any absolute
+    argument (e.g. --data) are reduced. Dataset identity is covered by the
+    sha256 cells, not by a path.
+    """
+    script = sys.argv[0].replace(os.sep, "/")
+    if os.path.isabs(script):
+        try:
+            script = os.path.relpath(script).replace(os.sep, "/")
+        except ValueError:  # different drive on Windows
+            script = os.path.basename(script)
+    args = [os.path.basename(a) if os.path.isabs(a) else a for a in sys.argv[1:]]
+    return " ".join(["python", script, *args])
+
+
+def _git_commit() -> str:
+    import subprocess
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def write_summary(path, bench_id: str, command: str, machine: dict, cells: dict) -> None:
+    """Merge this bench's deterministic cells into the versioned summary artifact.
+
+    One file carries several benches: the entry for `bench_id` is replaced and
+    the other entries are preserved (longmemeval and beir write the same JSON).
+    `machine` fields are unioned across runs of the same host.
+    """
+    path = pathlib.Path(path)
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data["schema"] = 1
+    data["fecha"] = time.strftime("%Y-%m-%d")
+    data.setdefault("maquina", {}).update(machine)
+    data["commit"] = _git_commit()
+    data.setdefault("comandos", {})[bench_id] = command
+    data.setdefault("celdas", {})[bench_id] = cells
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(f"\nSummary: {path}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------- main
@@ -866,6 +1476,8 @@ def main() -> int:
     ap.add_argument("--backend", default="memory", help="vantadb backend (memory default)")
     ap.add_argument("--label", default="", help="label recorded in the report (e.g. subset-5q)")
     ap.add_argument("--output", default=str(DEFAULT_OUTPUT))
+    ap.add_argument("--summary-out", default=None,
+                    help="Versioned summary artifact (deterministic cells only; merged into an existing JSON)")
     ap.add_argument("--no-write-quality", action="store_true", help="skip the per-record self-recovery sweep")
     ap.add_argument(
         "--split",
@@ -874,10 +1486,22 @@ def main() -> int:
         help="EVAL-02 partition mode: all (default), calibration (100q / 20 pct), or holdout (400q / 80 pct)",
     )
     ap.add_argument("--self-test", action="store_true", help="offline self-checks (no vantadb)")
+    ap.add_argument(
+        "--strict-embeddings",
+        action="store_true",
+        help="Falla si fastembed (BAAI/bge-small-en-v1.5) no está disponible en vez de degradar a BM25.",
+    )
     args = ap.parse_args()
 
     if args.self_test:
         return _selftest()
+
+    if args.strict_embeddings and not has_fastembed():
+        raise SystemExit(
+            "[memory_harness] ERROR: --strict-embeddings activado pero fastembed "
+            f"({EMBED_MODEL}) no está disponible: un ablation denso degradaría a BM25 "
+            "y reportaría un número igual."
+        )
 
     data_path = pathlib.Path(args.data)
     questions = _load_questions(data_path)
@@ -937,6 +1561,21 @@ def main() -> int:
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(_markdown(report))
     print(f"\nJSON: {out}", file=sys.stderr)
+
+    if args.summary_out:
+        embedder = (
+            f"fastembed {EMBED_MODEL} ({EMBED_DIMS}d)" if has_fastembed() else "none (text-only BM25)"
+        )
+        machine = dict(report["hardware"])
+        machine["embedder"] = embedder
+        machine["vantadb_version"] = store.version
+        write_summary(
+            args.summary_out,
+            "longmemeval",
+            _command_line(),
+            machine,
+            summary_cells(report, embedder),
+        )
     return 0
 
 

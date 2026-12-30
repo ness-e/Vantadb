@@ -4,7 +4,7 @@ kind: runbook
 status: active
 description: "Escanea la prosa de docs/ (1651 ficheros, incluido README.md) buscando formas de"
 tags: [vantadb, ci, gate-docs, security, documentation]
-related: [.github/workflows/gate-docs-secrets.yml, RULES.md, gate-docs-links.md, gate-docs-21.md]
+related: [.github/workflows/gate-docs-secrets.yml, RULES.md, gate-docs-links.md, docs-gates.md]
 ---
 
 # `gate-docs-secrets.yml` — GATE: Docs — Secret leak

@@ -15,9 +15,11 @@ pub use lexer::*;
 /// clauses document their minimum version — e.g. `PROFILE` (MEM-01) is accepted
 /// from [`IQL_VERSION_MIN_PROFILE`] onwards, `AS OF` (SCH-03) from
 /// [`IQL_VERSION_MIN_AS_OF`], `LIMIT`/`OFFSET` (WIRE-12) from
-/// [`IQL_VERSION_MIN_PAGINATION`], and aggregation (`COUNT`/`SUM`/`GROUP BY`,
-/// WIRE-13) from [`IQL_VERSION_MIN_AGGREGATION`].
-pub const IQL_VERSION: u32 = 4;
+/// [`IQL_VERSION_MIN_PAGINATION`], aggregation (`COUNT`/`SUM`/`GROUP BY`,
+/// WIRE-13) from [`IQL_VERSION_MIN_AGGREGATION`], and the memory-record view
+/// filters (`VALID FROM/TO`, `MIN CONFIDENCE`, `KEEP`/`HIDE QUARANTINED`/
+/// `SUPERSEDED`, FIND-1133) from [`IQL_VERSION_MIN_MEMORY_FILTERS`].
+pub const IQL_VERSION: u32 = 5;
 
 /// Minimum IQL version that accepts the optional `PROFILE` clause (MEM-01).
 pub const IQL_VERSION_MIN_PROFILE: u32 = 1;
@@ -38,6 +40,14 @@ pub const IQL_VERSION_MIN_PAGINATION: u32 = 3;
 /// `LIMIT`/`OFFSET`, mixed plain fields, multi-field `GROUP BY`) are loud
 /// parse errors, never silent drops.
 pub const IQL_VERSION_MIN_AGGREGATION: u32 = 4;
+
+/// Minimum IQL version that accepts the optional memory-record view filters
+/// (FIND-1133) on top-level `FROM`/`MATCH`/`SELECT`: `VALID FROM <a> TO <b>`,
+/// `MIN CONFIDENCE <score>`, `KEEP|HIDE QUARANTINED` and
+/// `KEEP|HIDE SUPERSEDED`. They map 1:1 to the SDK search/list request fields
+/// (`valid_window`, `min_confidence`, `include_quarantined`,
+/// `exclude_superseded`); absent = no filter.
+pub const IQL_VERSION_MIN_MEMORY_FILTERS: u32 = 5;
 
 /// True when syntax whose minimum version is `min_version` is accepted by this
 /// parser (i.e. `min_version <= `[`IQL_VERSION`]). Consumers use it to
@@ -771,9 +781,12 @@ mod tests {
 
     #[test]
     fn test_parse_query_profile_invalid_mode_unconsumed() {
-        // Un mode inválido no consume la cláusula: queda unconsumed (diseño
-        // tolerante del parser, igual que extra_tokens_remain) y search_profile
-        // queda None. El caller (executor) puede rechazar tokens sobrantes.
+        // Diseño nom de la capa baja: un mode inválido no consume la cláusula;
+        // queda en el resto y search_profile queda None. ESTO NO ES EL CONTRATO
+        // DE USUARIO: el gate es statement-level (`parse_statement` →
+        // `reject_trailing_input`, grammar.rs:950), pinado en
+        // `test_audit_iql_cases_are_loud_at_statement_level` y
+        // `test_parse_statement_rejects_trailing_input_on_every_statement`.
         let (remaining, q) = parse_query("FROM Node PROFILE bogus").unwrap();
         assert!(q.search_profile.is_none());
         assert_eq!(remaining.trim(), "PROFILE bogus");
@@ -822,7 +835,10 @@ mod tests {
 
     #[test]
     fn test_parse_query_extra_tokens_remain() {
-        // With an explicit alias, remaining tokens are left unconsumed
+        // Diseño nom de la capa baja: con alias explícito, el resto queda sin
+        // consumir. El contrato de usuario lo aplica `parse_statement`
+        // (`reject_trailing_input`, grammar.rs:950), pinado en
+        // `test_audit_iql_cases_are_loud_at_statement_level`.
         let (remaining, _) = parse_query("FROM Node p extra_stuff").unwrap();
         assert_eq!(remaining.trim(), "extra_stuff");
     }
@@ -1423,12 +1439,13 @@ mod tests {
     fn test_iql_version_defined_and_gated() {
         // A concrete version is defined and exposed (crate root re-export
         // in src/lib.rs).
-        assert_eq!(IQL_VERSION, 4);
+        assert_eq!(IQL_VERSION, 5);
         // The gate is the single source of truth for versioned syntax.
         assert!(iql_supports(IQL_VERSION_MIN_PROFILE));
         assert!(iql_supports(IQL_VERSION_MIN_AS_OF));
         assert!(iql_supports(IQL_VERSION_MIN_PAGINATION));
         assert!(iql_supports(IQL_VERSION_MIN_AGGREGATION));
+        assert!(iql_supports(IQL_VERSION_MIN_MEMORY_FILTERS));
         assert!(
             !iql_supports(IQL_VERSION + 1),
             "syntax from a future version must not be silently enabled"
@@ -1444,6 +1461,12 @@ mod tests {
             (q.limit, q.offset),
             (Some(1), Some(2)),
             "pagination parsed at IQL_VERSION"
+        );
+        let (_, q) = parse_query("FROM Node HIDE QUARANTINED").unwrap();
+        assert_eq!(
+            q.memory_filters.include_quarantined,
+            Some(false),
+            "memory filters parsed at IQL_VERSION"
         );
         let (_, stmt) = parse_statement("SELECT COUNT(*) FROM Node GROUP BY n").unwrap();
         match stmt {
@@ -1860,10 +1883,51 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_select_rejects_multi_field_group_by() {
-        // Multi-field GROUP BY is deferred (FIND-316) - reject loud instead of
-        // silently grouping by the first field only (trailing-drop class).
-        assert!(parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, b").is_err());
+    fn test_parse_select_accepts_multi_field_group_by() {
+        // FIND-316: composite key; legacy `group_by` keeps the first field.
+        let (rest, stmt) = parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, b").unwrap();
+        assert_eq!(rest.trim(), "");
+        match stmt {
+            Statement::Select(sel) => {
+                assert_eq!(sel.group_by.as_deref(), Some("a"));
+                assert_eq!(sel.group_fields(), vec!["a".to_string(), "b".to_string()]);
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
+        // Duplicate keys and output-name collisions stay loud rejections.
+        assert!(parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, a").is_err());
+        assert!(parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY a, count").is_err());
+    }
+
+    #[test]
+    fn test_parse_select_avg_min_max_and_having() {
+        let (rest, stmt) = parse_statement(
+            "SELECT AVG(amount), MIN(amount), MAX(amount) FROM Invoice GROUP BY category HAVING avg_amount > 5 AND max_amount >= 1",
+        )
+        .unwrap();
+        assert_eq!(rest.trim(), "");
+        match stmt {
+            Statement::Select(sel) => {
+                assert_eq!(
+                    sel.aggregates,
+                    vec![
+                        AggregateFunc::Avg("amount".into()),
+                        AggregateFunc::Min("amount".into()),
+                        AggregateFunc::Max("amount".into()),
+                    ]
+                );
+                assert_eq!(sel.having.len(), 2);
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
+        // Unknown HAVING field and HAVING without aggregates fail loud.
+        assert!(parse_statement("SELECT COUNT(*) FROM Invoice HAVING nope > 1").is_err());
+        assert!(parse_statement("SELECT * FROM Invoice HAVING count > 1").is_err());
+        assert!(parse_statement("SELECT AVG(*) FROM Invoice").is_err());
+        // `AND` separator requires a keyword boundary (`ANDcount` is not AND).
+        assert!(
+            parse_statement("SELECT COUNT(*) FROM Invoice HAVING count > 1 ANDcount > 2").is_err()
+        );
     }
 
     #[test]
@@ -1875,11 +1939,23 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_select_rejects_pagination_with_aggregation() {
-        // LIMIT/OFFSET compile post-chain (after the aggregate); applied to the
-        // input they would silently change the count -> reject loud (FIND-316).
-        assert!(parse_statement("SELECT COUNT(*) FROM Invoice LIMIT 5").is_err());
-        assert!(parse_statement("SELECT COUNT(*) FROM Invoice OFFSET 2").is_err());
+    fn test_parse_select_pagination_with_aggregation() {
+        // FIND-316: LIMIT/OFFSET paginate the output groups (first-seen
+        // order), compiled post-aggregate — never applied to the input.
+        let (_, stmt) = parse_statement("SELECT COUNT(*) FROM Invoice LIMIT 5").unwrap();
+        match stmt {
+            Statement::Select(sel) => assert_eq!(sel.limit, Some(5)),
+            other => panic!("expected Select, got {other:?}"),
+        }
+        let (_, stmt) =
+            parse_statement("SELECT COUNT(*) FROM Invoice GROUP BY c LIMIT 5 OFFSET 2").unwrap();
+        match stmt {
+            Statement::Select(sel) => {
+                assert_eq!(sel.limit, Some(5));
+                assert_eq!(sel.offset, Some(2));
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
     }
 
     #[test]
@@ -2014,6 +2090,110 @@ mod tests {
         assert!(parse_statement("INSERT NODE#1 TYPE N { a: 1 } LINK NODE#2").is_err());
         assert!(parse_statement("DELETE NODE#1 garbage").is_err());
         assert!(parse_statement("UPDATE NODE#1 SET a = 1 garbage").is_err());
+    }
+
+    /// FIND-529 (re-definida): el contrato de usuario es **statement-level**.
+    ///
+    /// `parse_query` es nom puro y devuelve `(Query, rest)` a propósito: el
+    /// resto lo valida el caller. `parse_statement` es el entry point de
+    /// producción (`src/executor.rs`, `src/cli_handlers/data.rs`) y aplica
+    /// `reject_trailing_input` (`grammar.rs:950`).
+    ///
+    /// La tabla pina un subconjunto representativo del audit de la gramática
+    /// IQL (2026-10-21); el resto de los casos ya vive en los tests existentes
+    /// de este módulo (`min = inf` en `test_min_score_rejects_non_finite_literals`,
+    /// `SIGUE 5..2` en `test_sigue_clause_fails_loud_when_malformed_or_out_of_range`,
+    /// `PROFILE KEYWORD` / `INSERT ... LINK` en
+    /// `test_parse_statement_rejects_trailing_input_on_every_statement`).
+    ///
+    /// El pin es doble: la capa baja sigue siendo tolerante (parte a) y el
+    /// error statement-level conserva la MISMA clase que consume el executor
+    /// (`ErrorKind`: `Eof` = trailing input, `Verify`/`Float` = cláusula mal
+    /// formada), así una regresión que rechace en otra capa no queda verde.
+    #[test]
+    fn test_audit_iql_cases_are_loud_at_statement_level() {
+        // (a) Casos de trailing input: `parse_query` deja el resto a propósito
+        // (diseño nom) y `parse_statement` lo rechaza con `Eof`.
+        for input in ["FROM Node PROFILE bogus", "FROM Node p extra_stuff"] {
+            let (remaining, _) =
+                parse_query(input).expect("parse_query stays tolerant (nom design)");
+            assert!(
+                !remaining.trim().is_empty(),
+                "rest must stay unconsumed: {input}"
+            );
+            assert_error_kind(parse_statement(input), nom::error::ErrorKind::Eof, input);
+        }
+
+        // (b) Casos que ya fallan en la capa de cláusula o de statement.
+        for (case, input, kind) in [
+            (
+                "FIND-518 WHERE incompleto",
+                "FROM Doc WHERE n =",
+                nom::error::ErrorKind::Verify,
+            ),
+            (
+                "FIND-518 AND incompleto",
+                "FROM Doc WHERE a = 1 AND b =",
+                nom::error::ErrorKind::Verify,
+            ),
+            (
+                "FIND-519 coma como separador",
+                "FROM Doc WHERE a = 1, b = 2",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "FIND-519 min mal formado",
+                r#"FROM Doc WHERE bio ~ "x", min >= 0.88"#,
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "FIND-522 min no finito",
+                r#"FROM Doc WHERE bio ~ "x", min = nan"#,
+                nom::error::ErrorKind::Float,
+            ),
+            (
+                "FIND-526 keyword minúscula",
+                "FROM Doc where x = 1",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "FIND-525 SIGUE overflow",
+                r#"FROM Usuario SIGUE 1..5000000000 "e""#,
+                nom::error::ErrorKind::Verify,
+            ),
+            (
+                "trailing tras DELETE",
+                "DELETE NODE#1 garbage",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "trailing tras UPDATE",
+                "UPDATE NODE#1 SET a = 1 garbage",
+                nom::error::ErrorKind::Eof,
+            ),
+            (
+                "SELECT con coma",
+                "SELECT * FROM Doc WHERE a = 1, b = 2",
+                nom::error::ErrorKind::Eof,
+            ),
+        ] {
+            assert_error_kind(parse_statement(input), kind, case);
+        }
+    }
+
+    /// FIND-529: el parseo loud es un `nom::Err::Failure` con la clase que el
+    /// executor mapea a mensaje (`src/executor.rs`), nunca un `Err::Error`.
+    fn assert_error_kind(
+        result: IResult<&str, Statement>,
+        expected: nom::error::ErrorKind,
+        context: &str,
+    ) {
+        match result {
+            Err(nom::Err::Failure(nom::error::Error { code, input })) => {
+                assert_eq!(code, expected, "wrong ErrorKind for {context} at {input:?}")
+            }
+            other => panic!("expected loud Failure for {context}, got {other:?}"),
+        }
     }
 
     /// Control: el `<alias>` de la superficie `FROM`/`MATCH` es una feature
@@ -2223,5 +2403,167 @@ mod tests {
         ] {
             assert!(parse_statement(q).is_err(), "must fail: {q}");
         }
+    }
+
+    // ─── Memory filters: valid_window / min_confidence / quarantine /
+    // supersession (FIND-1133) ──────────────────────────────────
+
+    /// Parses a statement that must carry memory filters and returns them.
+    fn memory_filters_of(iql: &str) -> MemoryFilters {
+        let (rest, stmt) = parse_statement(iql).unwrap_or_else(|e| panic!("must parse {iql}: {e}"));
+        assert!(rest.trim().is_empty(), "statement fully consumed: {iql}");
+        match stmt {
+            Statement::Query(q) => q.memory_filters,
+            Statement::Select(s) => s.memory_filters,
+            other => panic!("expected a read statement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_memory_filters_absent_is_no_filter() {
+        // Retrocompat: sin cláusula no hay filtro (comportamiento de hoy).
+        assert!(memory_filters_of("FROM Doc").is_empty());
+        assert!(memory_filters_of("SELECT * FROM Doc").is_empty());
+        assert!(memory_filters_of("FROM Doc WHERE n > 1 LIMIT 5 AS OF 9").is_empty());
+    }
+
+    #[test]
+    fn test_parse_memory_filters_full_clause_on_from_and_select() {
+        let filters = memory_filters_of(
+            "FROM Doc VALID FROM 100 TO 200 MIN CONFIDENCE 0.5 HIDE QUARANTINED HIDE SUPERSEDED",
+        );
+        assert_eq!(
+            filters.valid_window,
+            Some(crate::sdk::ValidWindow {
+                from_ms: 100,
+                to_ms: 200
+            })
+        );
+        assert_eq!(filters.min_confidence, Some(0.5));
+        assert_eq!(filters.include_quarantined, Some(false));
+        assert_eq!(filters.exclude_superseded, Some(true));
+
+        // The same clause parses on the SELECT spelling.
+        let filters = memory_filters_of(
+            "SELECT * FROM Doc VALID FROM 1 TO 2 MIN CONFIDENCE 0 KEEP QUARANTINED KEEP SUPERSEDED",
+        );
+        assert_eq!(
+            filters.valid_window,
+            Some(crate::sdk::ValidWindow {
+                from_ms: 1,
+                to_ms: 2
+            })
+        );
+        assert_eq!(filters.min_confidence, Some(0.0));
+        assert_eq!(filters.include_quarantined, Some(true));
+        assert_eq!(filters.exclude_superseded, Some(false));
+    }
+
+    #[test]
+    fn test_parse_memory_filters_keep_hide_map_to_the_sdk_bools() {
+        // `include_quarantined` is a double negative in the SDK: its default
+        // `false` means EXCLUDE, so `HIDE` is the SDK default and `KEEP` the
+        // opt-in. `exclude_superseded` defaults to `false` (KEEP).
+        let hide = memory_filters_of("FROM Doc HIDE QUARANTINED HIDE SUPERSEDED");
+        assert_eq!(hide.include_quarantined, Some(false));
+        assert_eq!(hide.exclude_superseded, Some(true));
+
+        let keep = memory_filters_of("FROM Doc KEEP QUARANTINED KEEP SUPERSEDED");
+        assert_eq!(keep.include_quarantined, Some(true));
+        assert_eq!(keep.exclude_superseded, Some(false));
+    }
+
+    #[test]
+    fn test_parse_memory_filters_reject_inverted_or_incomplete_window() {
+        // `valid_window` is a half-open interval: an empty or inverted window
+        // can never match and is rejected at parse time (the SDK boundary
+        // rejects it too) — never a silent zero-hit query.
+        for q in [
+            "FROM Doc VALID FROM 5 TO 5",
+            "FROM Doc VALID FROM 6 TO 5",
+            "FROM Doc VALID FROM 1",
+            "FROM Doc VALID TO 2",
+            "FROM Doc VALID",
+            "SELECT * FROM Doc VALID FROM 6 TO 5",
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+    }
+
+    #[test]
+    fn test_parse_memory_filters_reject_out_of_range_or_non_finite_confidence() {
+        for q in [
+            "FROM Doc MIN CONFIDENCE",
+            "FROM Doc MIN CONFIDENCE 1.5",
+            "FROM Doc MIN CONFIDENCE -0.1",
+            "FROM Doc MIN CONFIDENCE nan",
+            "FROM Doc MIN CONFIDENCE inf",
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+        // Both ends of the inclusive range are valid.
+        assert_eq!(
+            memory_filters_of("FROM Doc MIN CONFIDENCE 1").min_confidence,
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn test_parse_memory_filters_reject_malformed_duplicated_or_reordered() {
+        for q in [
+            "FROM Doc KEEP",
+            "FROM Doc HIDE",
+            "FROM Doc KEEP BOGUS",
+            // Single-use, canonical order: a duplicate or a reordered clause
+            // is trailing input, never a silent first-wins.
+            "FROM Doc HIDE QUARANTINED KEEP QUARANTINED",
+            "FROM Doc HIDE QUARANTINED VALID FROM 1 TO 2",
+            "FROM Doc LIMIT 5 HIDE QUARANTINED",
+        ] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+    }
+
+    #[test]
+    fn test_parse_memory_filters_rejected_in_subqueries() {
+        // Sub-plans carry no memory view: accepting the clause there would be
+        // a silent scope loss (same rule as AS OF, SCH-03).
+        assert!(parse_statement(
+            "SELECT * FROM ns WHERE x > (SELECT * FROM other HIDE QUARANTINED)"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_parse_memory_filters_rejected_with_aggregation() {
+        // The filters run post-plan over synthetic aggregate rows → silent
+        // no-op, so the combination is a loud parse error (AS OF precedent).
+        assert!(parse_statement("SELECT COUNT(*) FROM ns HIDE QUARANTINED").is_err());
+        assert!(parse_statement("SELECT COUNT(*) FROM ns GROUP BY c MIN CONFIDENCE 0.5").is_err());
+    }
+
+    #[test]
+    fn test_parse_memory_filters_compose_with_as_of_and_pagination() {
+        // Canonical tail order: [AS OF] [memory filters] [LIMIT/OFFSET] [AS OF].
+        let filters = memory_filters_of("FROM Doc AS OF 10 WHERE n > 1 VALID FROM 1 TO 2 LIMIT 5");
+        assert!(filters.valid_window.is_some());
+        let filters = memory_filters_of("FROM Doc VALID FROM 1 TO 2 LIMIT 5 AS OF 20");
+        assert!(filters.valid_window.is_some());
+        // The clause sits between the late AS OF and the pagination; a
+        // clause after LIMIT/OFFSET is trailing input (canonical order).
+        assert!(parse_statement("FROM Doc LIMIT 5 HIDE QUARANTINED").is_err());
+    }
+
+    #[test]
+    fn test_parse_memory_filters_reserved_keywords_side_effects() {
+        // The four clause heads are reserved (same class of change as GROUP
+        // in v4): they stop being valid aliases …
+        for q in ["FROM Doc VALID", "FROM Doc KEEP", "FROM Doc HIDE"] {
+            assert!(parse_statement(q).is_err(), "must fail: {q}");
+        }
+        // … while the nouns after KEEP/HIDE are not reserved and stay valid
+        // aliases.
+        let (_, q) = parse_query("FROM Doc QUARANTINED").unwrap();
+        assert_eq!(q.target_alias, "QUARANTINED");
     }
 }

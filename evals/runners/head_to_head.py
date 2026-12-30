@@ -334,7 +334,7 @@ def _selftest() -> int:
         store = adapters.Mem0Store(mode="raw", data_dir=tmp)
         store.put("ns", "s1", "hello world evidence")
         rec = store.get("ns", "s1")
-        assert rec is not None and rec["payload"] == "hello world evidence", rec
+        assert rec is not None and rec["payload"] == "hello world evidence" and rec.get("source") == "db", rec
         assert store.memory.last_get_all["top_k"] >= 1000, store.memory.last_get_all
         hits = store.search("ns", "hello", 5)
         assert hits and hits[0]["key"] == "s1" and hits[0]["score"] == 1.0, hits

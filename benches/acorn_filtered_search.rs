@@ -7,11 +7,16 @@
 //! once, untimed) + Criterion search latency per category (the tracked
 //! signal in estimates.json for bench_regression.py).
 //!
+//! Scale (FIND-679): N = 20 000 vectors (> 10K) so the filtered graph is
+//! measured above the flat-search threshold. The vectors stay synthetic
+//! (seeded iid) because a Rust bench has no embedding model: the
+//! real-corpus multi-domain side lives in benchmarks/beir_recall_bench.py
+//! (`--dataset local-mixed`). Numbers are not comparable with runs before
+//! FIND-679 (N changed from 10 000).
+//!
 //! Run: cargo bench --bench acorn_filtered_search
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::hint::black_box;
 use vantadb::index::{auto_tune::AutoTune, cosine_sim_f32, CPIndex, HnswConfig, IndexType};
 use vantadb::node::{DistanceMetric, FilterBitset, VectorRepresentations};
@@ -19,27 +24,11 @@ use vantadb::node::{DistanceMetric, FilterBitset, VectorRepresentations};
 mod common;
 
 const DIMS: usize = 128;
-const N_VECTORS: usize = 10_000;
+const N_VECTORS: usize = 20_000;
 const N_QUERIES: usize = 200;
 const TOP_K: usize = 10;
 const CORPUS_SEED: u64 = 42;
 const QUERY_SEED: u64 = 1042;
-
-fn generate_vectors(count: usize, dims: usize, seed: u64) -> Vec<Vec<f32>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut vectors = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut vec: Vec<f32> = (0..dims).map(|_| rng.random_range(-1.0..1.0)).collect();
-        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for v in &mut vec {
-                *v /= norm;
-            }
-        }
-        vectors.push(vec);
-    }
-    vectors
-}
 
 fn brute_force_filtered_knn(
     query: &[f32],
@@ -60,8 +49,9 @@ fn brute_force_filtered_knn(
 fn bench_acorn(c: &mut Criterion) {
     AutoTune::set_ef(100);
 
-    let raw_vectors = generate_vectors(N_VECTORS, DIMS, CORPUS_SEED);
-    let queries = generate_vectors(N_QUERIES, DIMS, QUERY_SEED);
+    // Deterministic centered unit-norm vectors shared via `common::gen_unit_f32` (U-140).
+    let raw_vectors = common::gen_unit_f32(N_VECTORS, DIMS, CORPUS_SEED);
+    let queries = common::gen_unit_f32(N_QUERIES, DIMS, QUERY_SEED);
 
     // Bitsets encode selectivity levels (nested: bit0 ⊂ bit1 ⊂ bit2 ⊂ bit3).
     let mut dataset = Vec::with_capacity(N_VECTORS);
@@ -114,6 +104,11 @@ fn bench_acorn(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("acorn_filtered_search");
     common::apply_fixed_profile(&mut group);
+    // Deliberate sample cap (FIND-679): at N=20K one iteration is 200 queries and
+    // measures 36.7 s (1 %), 7.7 s (5 %), 4.2 s (10 %), 0.95 s (50 %), 0.48 s (100 %)
+    // → 100 samples would take ~1 h. Recall is computed outside the timed region,
+    // so it is unaffected; the estimates just get a coarser CI.
+    group.sample_size(10);
     let mut cells: Vec<String> = Vec::new();
     for (name, bit_idx) in categories {
         let mask = match bit_idx {

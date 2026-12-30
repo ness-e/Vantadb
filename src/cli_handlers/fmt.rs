@@ -88,6 +88,12 @@ pub fn field_value_to_json(value: &crate::node::FieldValue) -> serde_json::Value
                 .collect(),
         ),
         FieldValue::Null => J::Null,
+        FieldValue::Map(map) => J::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), field_value_to_json(v)))
+                .collect(),
+        ),
+        FieldValue::Array(items) => J::Array(items.iter().map(field_value_to_json).collect()),
     }
 }
 

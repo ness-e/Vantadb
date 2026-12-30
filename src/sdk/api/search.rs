@@ -22,7 +22,7 @@ impl Embedded {
             return Ok(Vec::new());
         }
         let engine = self.engine_handle()?;
-        let hnsw = engine.hnsw.load();
+        let hnsw = engine.indexes.hnsw.load();
         // ERR-028: mirror the AUDREP-55 up-front guard using the index's own
         // metric (matches `search_nearest` exactly) so the legacy K-NN path
         // also reports InvalidInput instead of a silent empty result.
@@ -46,24 +46,24 @@ impl Embedded {
         // store whose segment registry holds no L0 segment crashed the SDK
         // K-NN path instead of erroring. `.first()` + the same error the
         // storage layer reports (`vstore0`) keeps the failure loud.
-        let Some(l0) = engine.vector_store.first() else {
+        let Some(l0) = engine.persistence.vector_store.first() else {
             return Err(crate::error::Error::generic_error(
                 "corrupt storage: vector_store has no segment 0".to_string(),
             ));
         };
-        let results = {
-            // ponytail: search reads from L0 only. Multi-level search
-            // will need a segment-merged view.
-            let vs = l0.read();
-            hnsw.search_nearest(
-                vector,
-                None,
-                None,
-                &crate::node::ALL_BITSET,
-                top_k,
-                Some(&*vs),
-            )
-        };
+        // ponytail: search reads from L0 only. Multi-level search
+        // will need a segment-merged view.
+        // FIND-1179: acquire L0 read guard per candidate batch via LockedVectorStore.
+        let access = crate::storage::engine::LockedVectorStore(l0);
+        let results = hnsw.search_nearest_with_access(
+            vector,
+            None,
+            None,
+            &crate::node::ALL_BITSET,
+            top_k,
+            Some(&access),
+            hnsw.distance_metric(),
+        );
         Ok(results
             .into_iter()
             .map(|(node_id, distance)| SearchHit { node_id, distance })

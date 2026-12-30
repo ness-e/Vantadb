@@ -9,7 +9,7 @@
 
 use super::super::builder::Embedded;
 use super::super::serialization::{
-    is_scalar_indexable, matches_memory_filters, memory_record_from_node_include_expired, now_ms,
+    is_scalar_indexable, matches_list_filters, memory_record_from_node_include_expired, now_ms,
     validate_namespace,
 };
 use super::super::types::*;
@@ -52,11 +52,39 @@ impl Embedded {
     /// Paginates directly over candidate IDs instead of loading all records into memory,
     /// preventing OOM on namespaces with 100K+ records. Records are returned in
     /// namespace-index order (stable by insertion/ID), not key-sorted.
+    ///
+    /// This is [`Self::list_with_filter_any`] without the `$or` group.
+    #[tracing::instrument(skip(self), err)]
+    pub fn list(&self, namespace: &str, options: MemoryListOptions) -> Result<MemoryListPage> {
+        self.list_with_filter_any(namespace, options, None)
+    }
+
+    /// [`Self::list`] plus an optional `$or` group (FIND-180).
+    ///
+    /// `filter_any` is an OR of AND-clauses, ANDed with
+    /// `options.filter_ops` (or the legacy `options.filters`). The group is
+    /// validated before any scan (at most `MAX_FILTER_ANY_BRANCHES` branches,
+    /// no empty branch); a record is counted once no matter how many branches
+    /// it matches.
     #[tracing::instrument(skip(self), err)]
     #[allow(deprecated)] // options.filters is legacy path kept for backward compatibility
-    pub fn list(&self, namespace: &str, options: MemoryListOptions) -> Result<MemoryListPage> {
+    pub fn list_with_filter_any(
+        &self,
+        namespace: &str,
+        options: MemoryListOptions,
+        filter_any: Option<FilterAny>,
+    ) -> Result<MemoryListPage> {
         validate_namespace(namespace)?;
-        super::super::serialization::validate_metadata(&options.filters)?;
+        super::super::serialization::validate_filter_metadata(&options.filters)?;
+        if let Some(ops) = &options.filter_ops {
+            super::super::serialization::validate_filter_ops(ops)?;
+        }
+        if let Some(any) = &filter_any {
+            any.validate()?;
+            for branch in any.branches() {
+                super::super::serialization::validate_filter_ops(branch)?;
+            }
+        }
         if let Some(window) = &options.valid_window {
             // SCH-03: the query window is half-open `[from_ms, to_ms)`; an
             // empty or inverted window would silently match nothing.
@@ -144,11 +172,7 @@ impl Embedded {
         let mut records: Vec<MemoryRecord> = Vec::with_capacity(window_ids.len());
         for node in engine.get_many(&window_ids)? {
             if let Some(record) = super::super::serialization::record_from_node(&node) {
-                let matches = if let Some(ops) = &options.filter_ops {
-                    crate::sdk::serialization::matches_advanced_filters(&record, ops)
-                } else {
-                    matches_memory_filters(&record, &options.filters)
-                };
+                let matches = matches_list_filters(&record, &options, filter_any.as_ref());
                 if record.namespace == namespace && matches {
                     records.push(record);
                 }
@@ -161,11 +185,7 @@ impl Embedded {
             let mut skipped = 0usize;
             for node in engine.scan_nodes()? {
                 if let Some(record) = super::super::serialization::record_from_node(&node) {
-                    let matches = if let Some(ops) = &options.filter_ops {
-                        crate::sdk::serialization::matches_advanced_filters(&record, ops)
-                    } else {
-                        matches_memory_filters(&record, &options.filters)
-                    };
+                    let matches = matches_list_filters(&record, &options, filter_any.as_ref());
                     if record.namespace == namespace && matches {
                         if skipped < cursor {
                             skipped += 1;
@@ -214,17 +234,19 @@ impl Embedded {
         }
 
         let end_cursor = cursor.saturating_add(limit);
-        // A trailing cursor is only valid when this page was actually FULL after
-        // the post-filter/dedup pass. Pre-FIND-24 we compared against
-        // `unique_ids.len()` (pre-filter candidate count), which can over-count
-        // (dedup, filters, TTL) and emit a phantom cursor at an empty page that
-        // loops a client forever. Post-FIND-24 the scan early-exits at `limit`,
-        // so `candidate_ids.len() == limit` is the right "more rows may exist"
-        // signal — when the scan returned fewer than `limit` IDs, we hit the
-        // end of the namespace. Invariant: a page with fewer than `limit`
-        // records is last (clients fall out of the loop on an empty next page).
-        let page_full = records.len() == limit;
-        let next_cursor = (page_full && scan_returned_full).then_some(end_cursor);
+        // FIND-180 (review H1): the trailing cursor follows SCAN EXHAUSTION, not
+        // post-filter fullness. Requiring a full page hid every match behind a
+        // selective window: with a filter that drops entries (operators or an
+        // `$or` group, which never uses the Eq index) a short page ended the
+        // walk while later candidates still matched, so `count`/`delete_by_filter`
+        // silently returned a subset. `scan_returned_full` is exact: the scan
+        // returned a full window, so more candidates may exist. A client that
+        // follows `next_cursor` until `None` traverses every window the main
+        // scan yields (the legacy full-scan fallback below keeps its own
+        // skip-based pagination); the cursor advances by `limit` per call, so an
+        // all-filtered window yields an empty page WITH a cursor and the walk
+        // still terminates.
+        let next_cursor = scan_returned_full.then_some(end_cursor);
 
         Ok(MemoryListPage {
             records,
@@ -252,9 +274,22 @@ impl Embedded {
     /// execution time scales linearly. Optimise to direct scan in V2 if needed.
     #[tracing::instrument(skip(self, filter), err)]
     pub fn delete_by_filter(&self, namespace: &str, filter: MemoryFilter) -> Result<u64> {
+        self.delete_by_filter_with_any(namespace, filter, None)
+    }
+
+    /// [`Self::delete_by_filter`] plus an optional `$or` group (FIND-180): a
+    /// record is deleted when it matches the flat filter AND any `$or` branch.
+    /// The empty-filter guard applies only when there is no `$or` group.
+    #[tracing::instrument(skip(self, filter, filter_any), err)]
+    pub fn delete_by_filter_with_any(
+        &self,
+        namespace: &str,
+        filter: MemoryFilter,
+        filter_any: Option<FilterAny>,
+    ) -> Result<u64> {
         self.check_read_only()?;
         validate_namespace(namespace)?;
-        if filter.is_empty() {
+        if filter.is_empty() && filter_any.is_none() {
             return Err(crate::error::Error::InvalidInput(
                 "delete_by_filter requires at least one filter item to prevent accidental \
                  full-namespace deletion. Use delete() to remove individual records."
@@ -269,7 +304,7 @@ impl Embedded {
 
         // Phase 1: collect all matching keys via paginated scan.
         loop {
-            let page = self.list(
+            let page = self.list_with_filter_any(
                 namespace,
                 MemoryListOptions {
                     #[allow(deprecated)]
@@ -286,6 +321,7 @@ impl Embedded {
                     include_quarantined: true,
                     min_confidence: None,
                 },
+                filter_any.clone(),
             )?;
             for record in &page.records {
                 keys_to_delete.push(record.key.clone());
@@ -328,6 +364,18 @@ impl Embedded {
     ///   to count all records in the namespace.
     #[tracing::instrument(skip(self, filter), err)]
     pub fn count(&self, namespace: &str, filter: Option<MemoryFilter>) -> Result<u64> {
+        self.count_with_filter_any(namespace, filter, None)
+    }
+
+    /// [`Self::count`] plus an optional `$or` group (FIND-180): records are
+    /// counted once when they match the flat filter AND any `$or` branch.
+    #[tracing::instrument(skip(self, filter, filter_any), err)]
+    pub fn count_with_filter_any(
+        &self,
+        namespace: &str,
+        filter: Option<MemoryFilter>,
+        filter_any: Option<FilterAny>,
+    ) -> Result<u64> {
         validate_namespace(namespace)?;
 
         const PAGE_SIZE: usize = 1000;
@@ -335,7 +383,7 @@ impl Embedded {
         let mut total: u64 = 0;
 
         loop {
-            let page = self.list(
+            let page = self.list_with_filter_any(
                 namespace,
                 MemoryListOptions {
                     #[allow(deprecated)]
@@ -352,6 +400,7 @@ impl Embedded {
                     include_quarantined: true,
                     min_confidence: None,
                 },
+                filter_any.clone(),
             )?;
             total += page.records.len() as u64;
             cursor = page.next_cursor;

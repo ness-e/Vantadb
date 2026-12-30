@@ -1,6 +1,7 @@
 ---
 title: "FIND-632 — Honrar `read_only` en el backend Fjall (ADR-0001)"
 kind: task
+status: active
 ---
 
 # FIND-632 — Honrar `read_only` en el backend Fjall (ADR-0001)

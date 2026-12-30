@@ -19,7 +19,9 @@ use rand::SeedableRng;
 use crate::error::Error;
 use crate::index::graph::{CPIndex, IndexBackend};
 use crate::index::VecIndex;
-use crate::index_port::{FreshHnswReport, IndexPort, IndexType, MmapBackend, VectorStoreRef};
+use crate::index_port::{
+    FreshHnswReport, IndexPort, IndexType, MmapBackend, VectorStoreAccess, VectorStoreRef,
+};
 use crate::node::{DistanceMetric, FilterBitset, VectorRepresentations};
 
 // Sealed-trait impls (H3): the ONLY in-crate implementors (see `index_port::sealed`).
@@ -182,9 +184,11 @@ impl IndexPort for CPIndex {
 
             let mut new_index = match &payload {
                 // The encrypted image: the payload was decrypted in RAM.
-                Some(payload) => {
-                    CPIndex::deserialize_payload(payload, crate::index::graph::VECTOR_INDEX_VERSION)
-                }
+                Some(payload) => CPIndex::deserialize_payload_with_schema(
+                    payload,
+                    crate::index::graph::VECTOR_INDEX_VERSION,
+                    crate::index::graph::VECTOR_INDEX_COMPACT_SCHEMA,
+                ),
                 // The plaintext image: the bytes are the file's own.
                 None => CPIndex::deserialize_from_bytes(&data, false),
             }
@@ -228,6 +232,28 @@ impl IndexPort for CPIndex {
             query_mask,
             top_k,
             vector_store,
+        )
+    }
+
+    fn search_nearest_with_access(
+        &self,
+        query_vec: &[f32],
+        q_1bit: Option<&[u64]>,
+        q_3bit: Option<(&[u8], f32)>,
+        query_mask: &FilterBitset,
+        top_k: usize,
+        vector_store: Option<&dyn VectorStoreAccess>,
+        distance_metric: DistanceMetric,
+    ) -> Vec<(u128, f32)> {
+        CPIndex::search_nearest_with_access(
+            self,
+            query_vec,
+            q_1bit,
+            q_3bit,
+            query_mask,
+            top_k,
+            vector_store,
+            distance_metric,
         )
     }
 
@@ -341,8 +367,8 @@ impl IndexPort for CPIndex {
 
     fn layer_neighbors(&self, id: u128, layer: usize) -> Vec<u128> {
         self.neighbor_index
-            .get_neighbors_ref(id, layer)
-            .map(|r| r.iter().copied().collect())
+            .get_neighbors(id, layer)
+            .map(|r| r.into_vec())
             .unwrap_or_default()
     }
 
@@ -424,12 +450,9 @@ impl IndexPort for CPIndex {
 
     fn remove_node(&self, id: u128) -> bool {
         // Does NOT touch `total_nodes` — legacy pairing (only vacuum decrements).
-        let removed = self.nodes.remove(&id).is_some();
-        if removed {
-            // FIND-411 (R4): an empty index has no vector dimension.
-            self.forget_vector_dimension_if_empty();
-        }
-        removed
+        // FIND-1177: delegate to `CPIndex::remove_node_checked` so neighbor
+        // lists and entry_point stay consistent instead of leaving dangling refs.
+        self.remove_node_checked(id)
     }
 
     fn add_node(
