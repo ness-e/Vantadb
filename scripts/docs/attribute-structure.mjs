@@ -24,7 +24,7 @@ function defects(text) {
   const blankish = (l) =>
     !l.trim() ||
     /^\s*[-*_]{3,}\s*$/.test(l) ||
-    /^\s*(<!--|-->)/.test(l) ||
+    /^\s*(?:<!--|-->|--!>)/.test(l) ||
     /^[A-Za-z_][\w-]*\s*:/.test(l) ||
     /^---\s*$/.test(l);
 

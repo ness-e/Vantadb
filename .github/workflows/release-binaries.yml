@@ -112,15 +112,37 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
+          # g++ needed by esaxx-rs (cc crate looks for aarch64-linux-gnu-g++) - run 52701319801.
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
       # TOOL-AUDITABLE-01: wrap release builds so shipped binaries carry their
       # dependency manifest (auditable with `cargo audit bin`).
-      - name: Install cargo-auditable
+      - name: Install cargo-auditable (Unix)
+        if: runner.os != 'Windows'
         uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-auditable
+
+      # taiki-e/install-action extracts the Windows zip with `unzip`, absent on
+      # windows-latest (run 52701319801); use PowerShell Expand-Archive instead.
+      - name: Install cargo-auditable (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "v0.7.8"
+          $url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/$version/cargo-auditable-x86_64-pc-windows-msvc.zip"
+          $sha256 = "c6c104a0f9d9ca84d907eff894a07ac8d21072fd30b243b989849548da46904f"
+          $zip = Join-Path $env:RUNNER_TEMP "cargo-auditable.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "cargo-auditable"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha256) { throw "cargo-auditable zip sha256 mismatch" }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $exe = Get-ChildItem -Path $dir -Filter cargo-auditable.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "cargo-auditable.exe not found in archive" }
+          $binDir = Join-Path $env:USERPROFILE ".cargo\bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item $exe.FullName (Join-Path $binDir "cargo-auditable.exe") -Force
 
       - name: Build release
         shell: bash

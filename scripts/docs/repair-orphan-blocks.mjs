@@ -21,7 +21,7 @@ const EXCLUDE = argv
   .filter((a) => a.startsWith("--exclude="))
   .map((a) => a.slice("--exclude=".length));
 
-const isProse = (l) => l.trim() && !/^---$|^[A-Za-z_-]+:\s|^<!--|^\s*-->|^\|/.test(l);
+const isProse = (l) => l.trim() && !/^---$|^[A-Za-z_-]+:\s|^<!--|^\s*(?:-->|--!>)|^\|/.test(l);
 
 const rows = [];
 for (const rel of listDocs({ includeArchive: true })) {

@@ -84,7 +84,7 @@ export function parseTomlSectionVersions(text, sectionHeader) {
 }
 
 export function transformTomlSectionVersion(text, sectionHeader, newVersion) {
-  const escaped = sectionHeader.replace(/[[\].]/g, "\\$&");
+  const escaped = sectionHeader.replace(/[[\]\\.]/g, "\\$&");
   const sectionRe = new RegExp(
     `(^\\s*${escaped}\\s*\\r?\\n(?:(?!\\s*\\[)[^\\r\\n]*(?:\\r?\\n|$))*)`,
     "gm",

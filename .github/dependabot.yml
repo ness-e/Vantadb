@@ -19,6 +19,16 @@ updates:
       - "dependencies"
       - "rust"
     open-pull-requests-limit: 8
+    # 0.x minor bumps are semver-breaking (lru 0.18 -> 0.19 conflicts with
+    # tantivy's ^0.18 pin; parking_lot 0.13 fails Clippy/snapshot). PRs #281/#277
+    # closed 2026-12-30; migrate manually instead of Dependabot rollups.
+    ignore:
+      - dependency-name: "lru"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "parking_lot"
+        update-types:
+          - "version-update:semver-minor"
     groups:
       rust-patch:
         patterns:

@@ -51,6 +51,15 @@ try {
         }
     }
 
+    function Get-NormalizedTextHash([string]$path) {
+        $text = [System.IO.File]::ReadAllText($path) -replace "`r`n", "`n"
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+            return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    }
+
     $stale = @()
     foreach ($name in $names.Values) {
         $gen = Join-Path $tmp $name
@@ -59,8 +68,11 @@ try {
             $stale += "$name (falta en completions/)"
             continue
         }
-        $a = (Get-FileHash $gen -Algorithm SHA256).Hash
-        $b = (Get-FileHash $cur -Algorithm SHA256).Hash
+        # Normalize CRLF -> LF before hashing: .gitattributes checks out *.ps1
+        # with eol=crlf (Linux included) while clap_complete emits LF; raw-byte
+        # hashes made _vanta-cli.ps1 fail only on the Linux runner (run 52701325281).
+        $a = Get-NormalizedTextHash $gen
+        $b = Get-NormalizedTextHash $cur
         if ($a -ne $b) { $stale += "$name (desactualizado)" }
     }
 

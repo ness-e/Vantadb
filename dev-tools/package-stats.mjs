@@ -857,9 +857,14 @@ console.log(
 
 if (OPEN) {
   const { spawn } = await import("node:child_process");
-  const cmd = process.platform === "win32" ? "cmd" : "open";
-  const args = process.platform === "win32" ? ["/c", "start", "", htmlPath] : [htmlPath];
-  spawn(cmd, args, { detached: true, stdio: "ignore" }).unref();
+  // Direct opener, no `cmd /c start`: avoids shell interpretation of the path.
+  const cmd =
+    process.platform === "win32"
+      ? "explorer.exe"
+      : process.platform === "darwin"
+        ? "open"
+        : "xdg-open";
+  spawn(cmd, [htmlPath], { detached: true, stdio: "ignore" }).unref();
 }
 
 process.exit(collected.length ? 0 : 1);
