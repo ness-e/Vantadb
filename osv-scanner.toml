@@ -217,3 +217,75 @@ reason = "npm dev-only minimatch 9.x/10.x (electron-builder chain + test tooling
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = "2027-06-21T00:00:00Z"
 reason = "npm dev-only minimatch 9.x/10.x (electron-builder chain + test tooling). Fix is 11.x, outside parents' declared ranges; no in-range fix exists. Owner: @ness-e (vanta-lead). Ratification pending (2026-12-21). Tracked: AUDIT-2026-12-06-deps."
+
+# tar advisories nuevas (2026-12-30, dev-only): tar 7.5.24 en
+# examples/typescript y tar 8.1.4 en vantadb/native (cadena electron-builder ->
+# @electron/rebuild/node-gyp -> tar). Sin fix in-range: tar 8.2.1 exige subir
+# node-gyp/electron-builder fuera de los rangos declarados y rompe el CJS que
+# usa el empaquetado Electron. Ratificado por owner 2026-12-30 (respuesta a
+# question de integracion) | Revision obligatoria: 2027-06-30 | Tracked:
+# AUDIT-2026-12-06-deps.
+[[IgnoredVulns]]
+id = "GHSA-2h56-6pjq-xv8m"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar dev-only (electron-builder packaging chain; tar 7.5.24 examples/typescript, 8.1.4 vantadb/native). No in-range fix; only extracts trusted build-time tarballs. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-5mp5-f8vr-fwgg"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-5vw7-xqq4-x9hg"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-8282-h5g3-523j"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-844h-fxvq-x544"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-9pfw-68pj-348w"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-fv35-hr65-fh5c"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-hjrx-998g-jwmr"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-p4w4-63wp-74wq"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-q375-c72j-q2hj"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar dev-only (electron-builder packaging chain; tar 7.5.24 examples/typescript, 8.1.4 vantadb/native). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-qm2x-gh7j-rqqf"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 7.5.24 dev-only (examples/typescript -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-4fq2-59rh-c7cw"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 8.1.4 dev-only (vantadb/native -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."
+
+[[IgnoredVulns]]
+id = "GHSA-qxp6-2fh7-hvwj"
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "tar 8.1.4 dev-only (vantadb/native -> electron-builder chain). No in-range fix. Owner: @ness-e (vanta-lead). Ratified 2026-12-30. Tracked: AUDIT-2026-12-06-deps."

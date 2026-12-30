@@ -398,6 +398,10 @@ $feats = Get-CoreFeatures
 # Regla 2 / CI_POLICY §"Fast Gate Test Exclusions" — FIND-22). Definición canónica en
 # gate-common.ps1 — compartida con coverage-budget.ps1 (nightly) para que no deriven.
 $fastGateFilter = Get-FastGateFilter
+# 2026-12-30 (owner decision): self_index_end_to_end (vantadb-code) takes >1000s
+# on a cold Windows local target and consumed the pre-push 30m global-timeout.
+# Excluded ONLY on Windows local; CI Linux (Tests Linux / downstream) still runs it.
+$winDownstreamFilter = if ($env:OS -eq 'Windows_NT') { @("-E", "not test(self_index_end_to_end)") } else { @() }
 $pass = 0; $fail = 0
 
 # ── Downstream consumers (2026-11-28) ────────────────────────────────────────
@@ -575,7 +579,7 @@ try {
             $prevEAP = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             Write-Host "  downstream ($($consumers.Count) consumers, $downstreamWhy)..." -ForegroundColor Yellow -NoNewline
-            $out = & cargo nextest run --profile audit @pkgArgs --build-jobs $Jobs --no-tests fail 2>&1
+            $out = & cargo nextest run --profile audit @pkgArgs --build-jobs $Jobs --no-tests fail @winDownstreamFilter 2>&1
             $code = $LASTEXITCODE
             $ErrorActionPreference = $prevEAP
             $dsecs = "{0:n0}s" -f $dsw.Elapsed.TotalSeconds
@@ -676,7 +680,7 @@ try {
                     $dStart = (Get-Date).ToUniversalTime()
                     $prevEAP = $ErrorActionPreference
                     $ErrorActionPreference = "Continue"
-                    $out2 = & cargo nextest run --profile audit @hp --build-jobs $Jobs --no-tests fail 2>&1
+                    $out2 = & cargo nextest run --profile audit @hp --build-jobs $Jobs --no-tests fail @winDownstreamFilter 2>&1
                     $dCode = $LASTEXITCODE
                     $ErrorActionPreference = $prevEAP
                     if ($dCode -ne 0) {

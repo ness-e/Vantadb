@@ -14,5 +14,12 @@
   "dependencies": {
     "vantadb": "file:../../vantadb/ts",
     "vantadb-wasm": "file:../../vantadb/wasm/pkg-node"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "^14.0.2",
+      "minimatch": ">=11.0.7"
+    },
+    "minimatch": ">=11.0.25"
   }
 }
