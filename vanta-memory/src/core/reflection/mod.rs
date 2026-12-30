@@ -30,7 +30,7 @@
 //! 4. **Bounded retention via dream maintenance (MGR-15)** — every pass mints
 //!    a new `reflection/<sanitized_session>/<run_id>` (`generate_run_id` hashes
 //!    `now_ms`). `reflect_session` itself does not delete on write; retention is
-//!    enforced by [`prune_reflection_runs`] (invoked by `consolidate_session`
+//!    enforced by `prune_reflection_runs` (invoked by `consolidate_session`
 //!    with `vantadb::skills::KEEP_RECENT`, ordered by `(ended_at_ms, run_id)`
 //!    descending because `generate_run_id` truncates `now_ms` to 32 bits).
 //!    Hosts that run reflection on a schedule without running dream must call
@@ -423,7 +423,7 @@ pub(crate) fn prune_reflection_runs(
 /// [`ReflectionRun`] under `reflection/<session>/<run_id>`. Pull-based — the
 /// owner calls it (same shape as `run_decay_pass` / `TimerScanner::run_once`);
 /// `reflect_session` never deletes on write, and `consolidate_session` bounds
-/// stored runs via [`prune_reflection_runs`] (invariant 4 above).
+/// stored runs via `prune_reflection_runs` (invariant 4 above).
 pub fn reflect_session(
     db: &vantadb::sdk::Embedded,
     session_id: &str,

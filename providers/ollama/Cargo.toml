@@ -16,7 +16,7 @@ default = ["python"]
 python = ["pyo3"]
 
 [dependencies]
-vantadb = { path = "../..", default-features = false, features = ["fjall", "memmap2"] }
+vantadb = { path = "../..", default-features = false, features = ["fjall", "memmap2", "fs2"] }
 pyo3 = { version = "0.30", optional = true, features = ["extension-module", "abi3-py311"] }
 
 [workspace]

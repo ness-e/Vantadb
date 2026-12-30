@@ -92,7 +92,7 @@ pub fn parse_retry_after(headers: &reqwest::header::HeaderMap, max_secs: u64) ->
 /// Deterministic exponential base backoff for failover attempt `attempt`
 /// (0-based): `min(base_ms * 2^attempt, max_ms)`, saturating. Pure — exact
 /// values unit-tested. Runtime retries layer bounded ±25% jitter via
-/// [`backoff_delay_with_jitter`].
+/// `backoff_delay_with_jitter`.
 pub fn backoff_delay(attempt: u32, base_ms: u64, max_ms: u64) -> Duration {
     let scaled = base_ms.saturating_mul(1u64 << attempt.min(31));
     Duration::from_millis(scaled.min(max_ms))

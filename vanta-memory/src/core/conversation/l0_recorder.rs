@@ -238,7 +238,7 @@ const ENTROPY_THRESHOLD: f64 = 2.5;
 /// Evaluate whether an L0 message is trivial noise that should be kept in volatile L0 buffer
 /// without being indexed into HNSW L1 (NOT-04).
 ///
-/// If message length is < [`MIN_SIGNIFICANT_CHARS`] characters and has no entities
+/// If message length is < `MIN_SIGNIFICANT_CHARS` characters and has no entities
 /// (e.g. "ok", "gracias", "vale", "bien", "thanks"), it returns `true`.
 pub fn is_trivial_noise(text: &str) -> bool {
     is_trivial_noise_with(text, MIN_SIGNIFICANT_CHARS, ENTROPY_THRESHOLD)

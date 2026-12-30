@@ -426,7 +426,7 @@ impl CPIndex {
     /// An existing id is updated **in place** (FIND-831: the entry never
     /// leaves the index, so a txn rollback restores the KV bytes with the
     /// entry still present) and, when its vector changed, re-connected to
-    /// the graph by [`Self::relink_node`] (FIND-1127).
+    /// the graph by `Self::relink_node` (FIND-1127).
     #[tracing::instrument(skip(self, vec_data), level = "debug")]
     pub fn add(
         &self,

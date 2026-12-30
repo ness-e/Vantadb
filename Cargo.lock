@@ -6273,7 +6273,6 @@ name = "vantadb_py"
 version = "0.10.0"
 dependencies = [
  "jiff",
- "lru",
  "pyo3",
  "rayon",
  "serde_json",

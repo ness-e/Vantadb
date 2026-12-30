@@ -138,7 +138,7 @@ pub fn is_process_alive(pid: u32) -> bool {
 
 /// Read and parse `LockMetadata` from a `.vanta.lock` file path.
 ///
-/// Returns `None` if the file exceeds [`MAX_LOCK_METADATA_BYTES`], cannot be
+/// Returns `None` if the file exceeds `MAX_LOCK_METADATA_BYTES`, cannot be
 /// read, or does not contain valid `LockMetadata` JSON.
 pub fn read_lock_metadata(path: &Path) -> Option<LockMetadata> {
     let file = File::open(path).ok()?;
