@@ -125,9 +125,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -149,9 +146,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -193,9 +187,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -212,9 +203,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -231,9 +219,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -267,9 +252,6 @@ jobs:
     # cycle is broken. Fix the test, do not mask the job.
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     # 30 min. The e2e is measured (1.45 s local; MEM-73 recorded 3.5-4.2 s wall
     # for the whole test binary). The build is NOT: 525 s is a local WARM run of
@@ -299,9 +281,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -334,9 +313,6 @@ jobs:
     # CI-08: schedule/dispatch only — never on PR (see header).
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -362,9 +338,6 @@ jobs:
     name: "Nightly: synthetic bench smoke (purge_expired, code_index, memory_governance)"
     if: github.event_name != 'pull_request'
     needs: ci-gate
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -588,9 +561,6 @@ jobs:
     # Run-only concurrency (same form as failpoint-tests / hnsw-validation):
     # a merge to main must not kill a 2h30 bench mid-flight. Distinct group,
     # never the workflow-level group (that collision is FIND-716).
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     # FIND-317 budget (measured, not estimated): max observed 159m39s
     # (2026-11-18, run 44228761011; main's 1536d bench: insert 698.16 s/iter x
