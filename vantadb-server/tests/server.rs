@@ -579,6 +579,7 @@ async fn code_index_route_is_503_without_host_indexer() {
 
 // ─── TSK-16: TLS/HTTPS (requires --features tls) ─────────────────────────
 #[cfg(feature = "tls")]
+#[allow(deprecated)] // rustls >=0.23.48 deprecates ring::default_provider (no post-quantum); test feature explicitly enables ring.
 fn setup_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

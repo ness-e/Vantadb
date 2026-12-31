@@ -373,7 +373,7 @@ jobs:
       - name: Run synthetic benches in test mode (no timing noise)
         run: |
           cargo test -p vantadb --bench purge_expired --locked
-          cargo test -p vantadb --bench code_index --locked
+          cargo test -p vantadb-code --bench code_index --locked
           cargo test -p vantadb --bench memory_governance --locked
 
   # TOOL-CARGO-HACK-01: each feature of the MCP crate in isolation. Scope is
