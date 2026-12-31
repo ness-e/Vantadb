@@ -1344,8 +1344,10 @@ jobs:
     name: Fuzz PR gate ${{ matrix.target }}
     if: github.actor != 'dependabot[bot]' && ((github.event_name == 'pull_request') && (github.event_name != 'push'))
     # Unico pesado en PRs: se cancela al pushear (el top es cancel:false).
+    # include matrix.target: github.job is "fuzz-pr" for every matrix entry, so
+    # without it each target cancelled its siblings.
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.job }}-${{ matrix.target }}
       cancel-in-progress: true
     needs: ci-gate
     runs-on: ubuntu-latest
