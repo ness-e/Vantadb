@@ -63,16 +63,49 @@ BASELINE_PATH = Path(__file__).resolve().parent.parent / "benchmarks" / "criteri
 PLACEHOLDER_COMMIT = "TBH-02-initial-seed"
 
 
+def _cpu_model() -> str:
+    """CPU model string, so ephemeral runners with different CPUs don't compare."""
+    try:
+        if platform.system() == "Linux":
+            with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if line.lower().startswith("model name"):
+                        return line.split(":", 1)[1].strip()
+        elif platform.system() == "Darwin":
+            import subprocess
+
+            out = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if out.returncode == 0:
+                return out.stdout.strip()
+    except Exception:
+        pass
+    return (platform.processor() or "").strip()
+
+
 def host_id() -> str:
-    """Coarse host identity: OS + architecture.
+    """Host identity: OS + architecture + CPU model + core count.
 
     Benchmark numbers are not portable across hosts (7-9% spread on the same
-    branch, 16-42% on the vector/hybrid families - BENCHMARKS.md §11/§20), so a
-    baseline captured elsewhere is not this host's baseline. Deliberately
-    coarse: it separates runner classes (ubuntu, windows, macos/arm), not
-    individual machines.
+    branch, 16-42% on the vector/hybrid families - BENCHMARKS.md §11/§20), and
+    GitHub-hosted `ubuntu-latest` runners span different CPU families (seen
+    2026-12-31: param_sweep +60% with identical code on two runners). OS+arch
+    alone treated those as one host and produced false regressions, so the CPU
+    model is part of the identity; a baseline from another model is ignored
+    and re-seeded instead of failing the gate.
     """
-    return f"{platform.system() or 'unknown'}-{platform.machine() or 'unknown'}"
+    parts = [platform.system() or "unknown", platform.machine() or "unknown"]
+    cpu = " ".join(_cpu_model().split())
+    if cpu:
+        parts.append(cpu)
+    cores = os.cpu_count()
+    if cores:
+        parts.append(f"{cores}cpu")
+    return "-".join(parts)
 
 
 def placeholder_reason(metadata: dict) -> str | None:

@@ -606,8 +606,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: metricas/benchmarks/baseline
-          key: bench-p99-baseline-${{ github.run_id }}
-          restore-keys: bench-p99-baseline-
+          key: bench-p99-baseline-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: bench-p99-baseline-${{ github.ref_name }}-
 
       # FIND-317: the perf-path gate (skip unless src/index|src/storage|benches
       # changed) was removed with the PR trigger it guarded - it is unreachable
