@@ -17,12 +17,15 @@
 # signal this file's header warns about. Re-add only if the advisory matches
 # the lock again.
 
-# RUSTSEC-2024-0436: paste unmaintained (transitive tikv-jemalloc-ctl, build-time
-# proc macro only). Mirror of .cargo/audit.toml triage. Owner: vanta-lead.
+# RUSTSEC-2024-0436: paste unmaintained (transitive optional deps
+# tikv-jemalloc-ctl 0.6.1 and tokenizers 0.23.2, build-time proc macro only).
+# Renewed 2026-12-31 with owner sign-off (question 2026-12-31) until 2027-06-30:
+# no patched release exists; tikv-jemalloc-ctl 0.8.0 and tokenizers 1.0.1 drop it.
+# Mirror of .cargo/audit.toml triage. Owner: vanta-lead.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = "2027-01-01T00:00:00Z"
-reason = "Mirror of audit.toml triage: build-time only, no runtime impact. Tracked: tikv/jemalloc-ctl#60. Owner: vanta-lead."
+ignoreUntil = "2027-06-30T00:00:00Z"
+reason = "Renewed 2026-12-31 (owner sign-off): paste 1.0.15 is unmaintained, build-time proc-macro only, no runtime impact, no patched release. Enters via optional tikv-jemalloc-ctl 0.6.1 (0.8.0 drops paste) and tokenizers 0.23.2 (1.0.1 drops paste). Tracked: tikv/jemalloc-ctl#60 + tokenizers 1.x migration. Owner: @ness-e (vanta-lead)."
 
 # RUSTSEC-2026-0543: chrono unmaintained (informational; no patched version).
 # FIND-652 landed: all direct deps migrated to jiff 0.2; chrono survives only
