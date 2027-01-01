@@ -32,7 +32,9 @@ $CoverageBudget = @{
     "src (root files)" = 90.0
     "src/vector"       = 94.7
     "src/index"        = 86.4
-    "src/storage"      = 88.0
+    # Recalibrado 2026-12-31 (revision trimestral, owner sign-off): nightly
+    # artifact run 53055551942 midio 84.3% (6525/7736 lineas) -> budget 83.3%.
+    "src/storage"      = 83.3
     "src/sdk"          = 89.1
     "src/parser"       = 96.2
 }

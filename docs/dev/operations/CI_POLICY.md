@@ -1000,9 +1000,18 @@ uploaded `coverage-report` artifact and record it here):
 | `src (root files)` | 91.0%            | 90.0%  | command above (via `coverage-budget.ps1`) |
 | `src/vector`       | 95.7%            | 94.7%  | idem                                      |
 | `src/index`        | 87.4%            | 86.4%  | idem                                      |
-| `src/storage`      | 89.0%            | 88.0%  | idem                                      |
+| `src/storage`      | 84.3%            | 83.3%  | idem                                      |
 | `src/sdk`          | 90.1%            | 89.1%  | idem                                      |
 | `src/parser`       | 97.2%            | 96.2%  | idem                                      |
+
+**2026-12-31 recalibration (`src/storage` only):** the first enforced nightly run after the
+nightly concurrency repair (`53055551942`, job `coverage-budget`) measured `src/storage` at 84.3%
+(6525/7736 lines) against the 88.0% budget calibrated on 2026-09-26. In the 3 months since, the
+directory grew to 7736 lines with low-coverage new code (`snapshot.rs` 66.2%, `init.rs` 77.4%,
+`coordinators.rs` 61.3%, `probe.rs` 24.1%). The quarterly review was due 2026-12-26; the owner
+signed off (question 2026-12-31) recalibrating the baseline to the measured 84.3% and the budget
+to 83.3% (baseline -1.0 pt), recorded from the uploaded `coverage-report` artifact. All other
+buckets were within budget and unchanged. Next review: 2027-03-31.
 
 **History / supersession:** this replaces the P2-06 local wiring (`--fail-under-lines 60` blocking
 in `verify.ps1`, removed 2026-09-27 by HARD-02), re-anchors the TBH-21 review cadence (previously
@@ -1017,8 +1026,8 @@ gate.
 | ------------------- | ------------------------------------------------------------------ |
 | **Budgets**         | per-directory table above (baseline − 1.0 pt)                      |
 | **Review cadence**  | **Quarterly** (every 90 days)                                      |
-| **Last reviewed**   | 2026-09-27 (HARD-02 — owner decisions (a)+(c))                     |
-| **Next review due** | 2026-12-26 (or earlier if a budget violation is observed)          |
+| **Last reviewed**   | 2026-12-31 (revision trimestral vencida 2026-12-26; owner sign-off) |
+| **Next review due** | 2027-03-31 (or earlier if a budget violation is observed)          |
 | **Owner**           | `vanta-lead` (release/CI orchestrator)                             |
 | **Source of truth** | This section + `dev-tools/coverage-budget.ps1` (`$CoverageBudget`) |
 
